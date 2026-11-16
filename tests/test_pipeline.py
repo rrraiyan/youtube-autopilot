@@ -1,0 +1,131 @@
+import json
+import subprocess
+import wave
+
+import httpx
+import pytest
+
+from autopilot.__main__ import main
+from autopilot.checks import ffmpeg_exe
+from autopilot.models import Clip
+from autopilot.pipeline import make_video
+from autopilot.package import slugify
+from fakes import FakeLLM
+
+URL = "http://example.com/a"
+TEXT = (
+    "The Event Horizon is the boundary beyond which nothing can escape - not even light. "
+    "Another sentence about stars and their long lives in the galaxy. "
+    "A third sentence describing how telescopes collect faint light over many hours."
+)
+QUOTES = ["boundary beyond which nothing can escape", "Another sentence about stars", "telescopes collect faint light"]
+
+
+def sentences(tag: str, n: int) -> str:
+    return " ".join(f"Sentence {tag} number {j} says something distinct." for j in range(n))
+
+
+def script_json(topic="Black holes", tag="a") -> str:
+    # 2 short sections of 98 words, 4 long ones of 196: 980 words, within 850-1600
+    sections = [
+        {
+            "narration": sentences(f"{tag}{i}", 14 if i < 2 else 28),
+            "visual_query": "space",
+            "claims": [{"text": "c", "source_url": URL, "quote": QUOTES[i % 3]}],
+        }
+        for i in range(6)
+    ]
+    return json.dumps({
+        "topic": topic, "title": "Black holes explained", "description": "All about black holes.",
+        "tags": ["space"], "thumbnail_text": "BLACK HOLES", "sections": sections, "shorts": [0, 1],
+    })
+
+
+class FakeVoice:
+    def __init__(self):
+        self.calls = 0
+
+    def speak(self, text, out_path):
+        self.calls += 1
+        with wave.open(str(out_path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(24000)
+            w.writeframes(b"\0\0" * 24000)
+        return 1.0
+
+
+def client():
+    return httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, text=f"<p>{TEXT}</p>")))
+
+
+def run(tmp_path, llm, voice, find=lambda query, seconds: None, topic="Black holes"):
+    return make_video(topic, [URL], tmp_path / "out", tmp_path / "cache", "playbook", llm, voice, find, client())
+
+
+def test_slugify_removes_illegal_characters():
+    assert slugify('What? A:B/C "x"') == "what-a-b-c-x"
+
+
+def test_slugify_empty_gives_video():
+    assert slugify("???") == "video"
+
+
+def test_happy_path_writes_video_shorts_and_metadata(tmp_path):
+    llm = FakeLLM([script_json(), "[]"])
+    out_dir, issues = run(tmp_path, llm, FakeVoice())
+    assert issues == []
+    assert out_dir == tmp_path / "out" / "black-holes"
+    for name in ("video.mp4", "short_0.mp4", "short_1.mp4", "script.json", "issues.json", "metadata.json", "sources/0.txt"):
+        assert (out_dir / name).exists(), name
+    assert not (out_dir / "work").exists()
+    metadata = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))
+    assert metadata["title"] == "Black holes explained"
+    assert metadata["tags"] == ["space"]
+    assert metadata["thumbnail_text"] == "BLACK HOLES"
+    assert metadata["altered_or_synthetic"] is True
+    assert metadata["llm_calls"] == 2
+
+
+def test_script_issue_skips_rendering(tmp_path):
+    earlier = tmp_path / "out" / "other"
+    earlier.mkdir(parents=True)
+    (earlier / "script.json").write_text(script_json("Other"), encoding="utf-8")
+    voice = FakeVoice()
+    out_dir, issues = run(tmp_path, FakeLLM([script_json(), "[]"]), voice)
+    assert [i.check for i in issues] == ["similarity"]
+    assert voice.calls == 0
+    assert not (out_dir / "video.mp4").exists()
+    assert json.loads((out_dir / "issues.json").read_text(encoding="utf-8"))[0]["check"] == "similarity"
+
+
+def test_metadata_lists_sources_and_footage_credits(tmp_path):
+    clip_file = tmp_path / "clip.mp4"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=320x240:r=30", "-t", "2", str(clip_file)],
+        check=True,
+    )
+    clip = Clip(clip_file, "http://pexels.example/v/1", "Ann Author")
+    out_dir, issues = run(tmp_path, FakeLLM([script_json(), "[]"]), FakeVoice(), lambda query, seconds: clip)
+    assert issues == []
+    description = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))["description"]
+    assert description.startswith("All about black holes.")
+    assert f"Sources:\n{URL}" in description
+    assert "Footage:\nAnn Author - http://pexels.example/v/1" in description
+
+
+def test_rerun_overwrites_cleanly(tmp_path):
+    out_dir, issues = run(tmp_path, FakeLLM([script_json(), "[]"]), FakeVoice())
+    assert issues == []
+    (out_dir / "short_5.mp4").write_bytes(b"stale")
+    out_dir, issues = run(tmp_path, FakeLLM([script_json(), "[]"]), FakeVoice())
+    assert issues == []
+    assert sorted(p.name for p in out_dir.glob("short_*.mp4")) == ["short_0.mp4", "short_1.mp4"]
+    assert not (out_dir / "work").exists()
+
+
+def test_missing_key_exits_2_and_names_variable(monkeypatch, capsys):
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+    assert main(["topic"]) == 2
+    assert "PEXELS_API_KEY" in capsys.readouterr().err

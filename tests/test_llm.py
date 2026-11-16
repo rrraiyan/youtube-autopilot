@@ -1,0 +1,67 @@
+import json
+
+import httpx
+import pytest
+
+from autopilot.llm import GeminiLLM
+
+OK = {"candidates": [{"content": {"parts": [{"text": "hello"}]}}]}
+
+
+def make(handler, waits=None):
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    sleep = waits.append if waits is not None else (lambda s: None)
+    return GeminiLLM("secret-key", "gem-model", client=client, sleep=sleep)
+
+
+def test_returns_text():
+    llm = make(lambda r: httpx.Response(200, json=OK))
+    assert llm.complete("hi") == "hello"
+
+
+def test_sends_key_in_header_not_url():
+    seen = []
+
+    def handler(r):
+        seen.append(r)
+        return httpx.Response(200, json=OK)
+
+    make(handler).complete("hi")
+    r = seen[0]
+    assert r.headers["x-goog-api-key"] == "secret-key"
+    assert "secret-key" not in str(r.url)
+    assert str(r.url) == (
+        "https://generativelanguage.googleapis.com/v1beta/models/gem-model:generateContent"
+    )
+    assert json.loads(r.content) == {
+        "contents": [{"parts": [{"text": "hi"}]}],
+        "generationConfig": {"responseMimeType": "application/json"},
+    }
+
+
+def test_retries_429_then_succeeds():
+    responses = iter([429, 429, 200])
+
+    def handler(r):
+        code = next(responses)
+        return httpx.Response(code, json=OK if code == 200 else {})
+
+    waits = []
+    assert make(handler, waits).complete("hi") == "hello"
+    assert waits == [5, 20]
+
+
+def test_gives_up_after_three_retries():
+    waits = []
+    llm = make(lambda r: httpx.Response(503), waits)
+    with pytest.raises(RuntimeError, match="503"):
+        llm.complete("hi")
+    assert waits == [5, 20, 60]
+    assert llm.calls == 4
+
+
+def test_counts_calls():
+    responses = iter([500, 200])
+    llm = make(lambda r: httpx.Response(next(responses), json=OK))
+    llm.complete("hi")
+    assert llm.calls == 2

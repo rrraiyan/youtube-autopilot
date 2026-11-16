@@ -14,6 +14,7 @@ MIN_CLAIMS = 3
 MIN_WORDS, MAX_WORDS = 850, 1600
 MAX_TITLE, MAX_DESCRIPTION, MAX_TAG_CHARS = 100, 5000, 500
 MIN_SECTIONS, MAX_SECTIONS = 6, 10
+MAX_SHORT_WORDS = 140  # a Short is cut at 59 seconds
 SHINGLE_WORDS = 5
 
 POLICY_PROMPT = """Review this YouTube video script. List problems in these areas: medical, legal or \
@@ -78,6 +79,7 @@ def check_limits(script: Script) -> list[Issue]:
         issues.append(Issue("limits", f"title is {len(script.title)} characters, max {MAX_TITLE}"))
     if len(script.description) > MAX_DESCRIPTION:
         issues.append(Issue("limits", f"description is {len(script.description)} characters, max {MAX_DESCRIPTION}"))
+    # shortcut: counts tag characters only, YouTube also counts separators; tighten if uploads are rejected
     tag_chars = sum(len(t) for t in script.tags)
     if tag_chars > MAX_TAG_CHARS:
         issues.append(Issue("limits", f"tags total {tag_chars} characters, max {MAX_TAG_CHARS}"))
@@ -86,6 +88,10 @@ def check_limits(script: Script) -> list[Issue]:
     for i in script.shorts:
         if not 0 <= i < len(script.sections):
             issues.append(Issue("limits", f"shorts index {i} out of range"))
+        else:
+            n = len(script.sections[i].narration.split())
+            if n > MAX_SHORT_WORDS:
+                issues.append(Issue("limits", f"short section {i} is {n} words, max {MAX_SHORT_WORDS}"))
     return issues
 
 
@@ -105,10 +111,13 @@ def ffmpeg_exe() -> str:
 def check_media(path: Path) -> list[Issue]:
     if not path.exists():
         return [Issue("media", f"file missing: {path}")]
-    r = subprocess.run(
-        [ffmpeg_exe(), "-v", "error", "-i", str(path), "-f", "null", "-"],
-        capture_output=True, text=True,
-    )
+    try:
+        r = subprocess.run(
+            [ffmpeg_exe(), "-v", "error", "-i", str(path), "-f", "null", "-"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+        )
+    except subprocess.TimeoutExpired:
+        return [Issue("media", f"ffmpeg timed out checking {path}")]
     if r.returncode != 0 or r.stderr.strip():
         return [Issue("media", f"ffmpeg reported a problem: {r.stderr.strip()[:200] or r.returncode}")]
     return []

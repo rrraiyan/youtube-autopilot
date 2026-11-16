@@ -28,6 +28,12 @@ def test_strips_code_fence():
     assert write_script("t", SOURCES, "p", llm).title == "Title"
 
 
+def test_strips_single_line_fence():
+    for fence in ("```json {}```", "```{}```"):
+        llm = FakeLLM([fence.format(json.dumps(script_dict()))])
+        assert write_script("t", SOURCES, "p", llm).title == "Title"
+
+
 def test_retries_once_on_bad_json():
     llm = FakeLLM(["not json", json.dumps(script_dict())])
     assert write_script("t", SOURCES, "p", llm).title == "Title"

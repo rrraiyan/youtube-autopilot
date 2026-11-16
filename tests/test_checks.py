@@ -14,7 +14,7 @@ def script(claims=None, narration="word " * 1000, **kw):
         claims = [Claim("c", "http://a", GOOD_QUOTE)] * 3
     d = dict(
         topic="t", title="Title", description="Desc", tags=["tag"], thumbnail_text="T",
-        sections=[Section(narration, "q", claims)] + [Section("", "q", [])] * 5, shorts=[0, 1],
+        sections=[Section(narration, "q", claims)] + [Section("", "q", [])] * 5, shorts=[1, 2],
     )
     d.update(kw)
     return Script(**d)
@@ -74,7 +74,13 @@ def test_word_count_outside_850_1600_fails():
 
 
 def test_short_index_out_of_range_fails():
-    assert len(check_limits(script(shorts=[0, 6]))) == 1
+    assert len(check_limits(script(shorts=[1, 6]))) == 1
+
+
+def test_short_section_over_140_words_fails():
+    issues = check_limits(script(shorts=[0]))
+    assert [i.check for i in issues] == ["limits"]
+    assert "140" in issues[0].detail
 
 
 def test_policy_issues_returned():

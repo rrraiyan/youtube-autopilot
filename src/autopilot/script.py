@@ -21,7 +21,7 @@ Rules:
 - Each claim's "quote" must be copied word for word from the text of the source at its "source_url".
 - Use only the sources given.
 - "visual_query" is 2 to 4 plain words for a stock-video search.
-- "shorts" lists 2 or 3 section indexes that stand alone.
+- "shorts" lists 2 or 3 section indexes that stand alone; each of those sections must be at most 130 words.
 
 Answer with JSON only, in this shape:
 {shape}
@@ -47,7 +47,7 @@ SHAPE = {
 def _parse(answer: str) -> Script:
     text = answer.strip()
     if text.startswith("```"):
-        text = text.split("\n", 1)[1] if "\n" in text else ""
+        text = text.split("\n", 1)[1] if "\n" in text else text.removeprefix("```").removeprefix("json")
     if text.endswith("```"):
         text = text[:-3]
     return Script.from_dict(json.loads(text))

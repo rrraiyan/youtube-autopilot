@@ -68,3 +68,25 @@ def test_key_sent_in_authorization_header(tmp_path):
     assert requests[0].headers["Authorization"] == "secret-key"
     assert requests[0].url.params["query"] == "sea"
     assert requests[0].url.params["orientation"] == "landscape"
+
+
+def test_null_width_is_skipped(tmp_path):
+    files = [
+        {"width": None, "file_type": "video/mp4", "link": "https://cdn/null.mp4"},
+        {"width": 1280, "file_type": "video/mp4", "link": "https://cdn/720.mp4"},
+    ]
+    requests = []
+    clip = find_clip("sea", 8, tmp_path, "key", _client([_video(files=files)], requests))
+    assert requests[-1].url == "https://cdn/720.mp4"
+    assert clip is not None
+
+
+def test_interrupted_download_leaves_no_final_file(tmp_path):
+    def handler(request):
+        if request.url.host == "api.pexels.com":
+            return httpx.Response(200, json={"videos": [_video()]})
+        raise httpx.ReadError("connection dropped")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    assert find_clip("sea", 8, tmp_path, "key", client) is None
+    assert not (tmp_path / "pexels_1.mp4").exists()

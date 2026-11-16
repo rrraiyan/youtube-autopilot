@@ -129,3 +129,34 @@ def test_missing_key_exits_2_and_names_variable(monkeypatch, capsys):
     monkeypatch.delenv("PEXELS_API_KEY", raising=False)
     assert main(["topic"]) == 2
     assert "PEXELS_API_KEY" in capsys.readouterr().err
+
+
+def test_exception_exits_1_with_plain_message(monkeypatch, tmp_path, capsys):
+    import autopilot.__main__ as cli
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("ffmpeg failed: oops")
+
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-gemini")
+    monkeypatch.setenv("PEXELS_API_KEY", "secret-pexels")
+    monkeypatch.setattr(cli, "KokoroVoice", lambda: None)
+    monkeypatch.setattr(cli, "make_video", boom)
+    folder = tmp_path / "out" / "topic"
+    folder.mkdir(parents=True)
+    assert main(["topic", "--out", str(tmp_path / "out")]) == 1
+    captured = capsys.readouterr()
+    assert "Run failed: RuntimeError: ffmpeg failed: oops" in captured.err + captured.out
+    assert "secret" not in captured.err + captured.out
+    issues = json.loads((folder / "issues.json").read_text(encoding="utf-8"))
+    assert issues == [{"check": "run", "detail": "RuntimeError: ffmpeg failed: oops"}]
+
+
+def test_rerun_removes_stale_issues_and_metadata(tmp_path):
+    out_dir = tmp_path / "out" / "black-holes"
+    out_dir.mkdir(parents=True)
+    (out_dir / "issues.json").write_text("[]", encoding="utf-8")
+    (out_dir / "metadata.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError):
+        run(tmp_path, FakeLLM(["not json", "still not json"]), FakeVoice())
+    assert not (out_dir / "issues.json").exists()
+    assert not (out_dir / "metadata.json").exists()

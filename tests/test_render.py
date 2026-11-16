@@ -104,7 +104,7 @@ def test_render_failure_raises_with_stderr(tmp_path, media):
     audio, _ = media
     out = tmp_path / "out" / "bad.mp4"
     out.parent.mkdir()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="ffmpeg failed"):
         render_section(audio, tmp_path / "missing.mp4", "Hi.", "T", out)
 
 

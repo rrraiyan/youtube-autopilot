@@ -21,18 +21,20 @@ def find_clip(query: str, min_seconds: float, cache_dir: Path, api_key: str, cli
                 continue
             files = [
                 f for f in video["video_files"]
-                if f["width"] <= 1920 and f["file_type"] == "video/mp4"
+                if (f["width"] or 0) <= 1920 and f["file_type"] == "video/mp4"
             ]
             if not files:
                 continue
-            best = max(files, key=lambda f: f["width"])
+            best = max(files, key=lambda f: f["width"] or 0)
             path = cache_dir / f"pexels_{video['id']}.mp4"
             if not path.exists():
                 d = client.get(best["link"])
                 d.raise_for_status()
                 cache_dir.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(d.content)
+                part = path.with_name(path.name + ".part")
+                part.write_bytes(d.content)
+                part.replace(path)
             return Clip(path, page_url=video["url"], author=video["user"]["name"])
-    except (httpx.HTTPError, KeyError, ValueError):
+    except (httpx.HTTPError, KeyError, ValueError, TypeError):
         return None
     return None

@@ -33,7 +33,10 @@ class GeminiLLM:
             )
             if r.status_code != 429 and r.status_code < 500:
                 r.raise_for_status()
-                return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                try:
+                    return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                except (KeyError, IndexError, TypeError):
+                    raise ValueError("Gemini returned no text") from None
             if wait is None:
                 raise RuntimeError(f"Gemini request failed with status {r.status_code}")
             self._sleep(wait)

@@ -14,7 +14,7 @@ def script(claims=None, narration="word " * 1000, **kw):
         claims = [Claim("c", "http://a", GOOD_QUOTE)] * 3
     d = dict(
         topic="t", title="Title", description="Desc", tags=["tag"], thumbnail_text="T",
-        sections=[Section(narration, "q", claims)] + [Section("", "q", [])] * 5, shorts=[1, 2],
+        sections=[Section(narration, "q", claims)] + [Section("filler", "q", [Claim("c", "http://a", GOOD_QUOTE)])] * 5, shorts=[1, 2],
     )
     d.update(kw)
     return Script(**d)
@@ -25,7 +25,7 @@ def test_exact_quote_passes():
 
 
 def test_quote_differing_in_case_whitespace_curly_quotes_passes():
-    text = "She said “no way” — it’s   a   huge\nchange in the world."
+    text = "She said “no way” — it’s   a   huge\nchange in the world. " + TEXT
     sources = [Source("http://a", "A", text)]
     quote = "SHE SAID \"no way\" - it's a huge change in the world."
     assert check_claims(script([Claim("c", "http://a", quote)] * 3), sources) == []
@@ -48,7 +48,8 @@ def test_short_quote_fails():
 
 
 def test_fewer_than_three_claims_fails():
-    issues = check_claims(script([Claim("c", "http://a", GOOD_QUOTE)] * 2), SOURCES)
+    two = [Section("one", "q", [Claim("c", "http://a", GOOD_QUOTE)])] * 2
+    issues = check_claims(script(sections=two), SOURCES)
     assert len(issues) == 1
 
 
@@ -68,9 +69,10 @@ def test_title_over_100_chars_fails():
 
 
 def test_word_count_outside_850_1600_fails():
-    assert len(check_limits(script(narration="word " * 849))) == 1
-    assert len(check_limits(script(narration="word " * 1601))) == 1
-    assert check_limits(script(narration="word " * 850)) == []
+    # the five filler sections add 5 words to the first section's narration
+    assert len(check_limits(script(narration="word " * 844))) == 1
+    assert len(check_limits(script(narration="word " * 1596))) == 1
+    assert check_limits(script(narration="word " * 845)) == []
 
 
 def test_short_index_out_of_range_fails():
@@ -78,7 +80,7 @@ def test_short_index_out_of_range_fails():
 
 
 def test_short_section_over_140_words_fails():
-    issues = check_limits(script(shorts=[0]))
+    issues = check_limits(script(shorts=[0, 1]))
     assert [i.check for i in issues] == ["limits"]
     assert "140" in issues[0].detail
 
@@ -102,3 +104,25 @@ def test_corrupt_media_file_fails(tmp_path):
     bad = tmp_path / "bad.mp4"
     bad.write_bytes(b"not a video")
     assert len(check_media(bad)) == 1
+
+
+def test_section_without_claim_fails():
+    s = script()
+    s.sections[2] = Section("filler", "q", [])
+    issues = check_claims(s, SOURCES)
+    assert len(issues) == 1
+    assert "section 2" in issues[0].detail
+
+
+def test_shorts_count_must_be_2_or_3():
+    assert len(check_limits(script(shorts=[1]))) == 1
+    assert len(check_limits(script(shorts=[1, 2, 3, 4]))) == 1
+    assert check_limits(script(shorts=[1, 2, 3])) == []
+
+
+def test_empty_section_narration_fails():
+    s = script()
+    s.sections[4] = Section("   ", "q", s.sections[4].claims)
+    issues = check_limits(s)
+    assert len(issues) == 1
+    assert "section 4" in issues[0].detail

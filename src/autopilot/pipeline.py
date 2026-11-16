@@ -34,11 +34,12 @@ def make_video(
     out_dir = out_root / slugify(topic)
     work = out_dir / "work"
     shutil.rmtree(work, ignore_errors=True)
-    for stale in (out_dir / "video.mp4", *out_dir.glob("short_*.mp4")):
+    for stale in (out_dir / "video.mp4", out_dir / "issues.json", out_dir / "metadata.json", *out_dir.glob("short_*.mp4")):
         stale.unlink(missing_ok=True)
 
     sources = fetch_sources(topic, urls, cache_dir, client)
     script = write_script(topic, sources, playbook, llm)
+    # shortcut: compares only against packages still in out/, which is empty on every cloud run; real history arrives with Phase 3 storage
     issues = [
         *check_claims(script, sources),
         *check_similarity(script, _earlier_narrations(out_root, out_dir)),

@@ -48,6 +48,9 @@ def check_claims(script: Script, sources: list[Source]) -> list[Issue]:
             issues.append(Issue("claims", f"quote too short: {c.quote!r}"))
         elif quote not in texts[c.source_url]:
             issues.append(Issue("claims", f"quote not found in source: {c.quote!r}"))
+    for n, section in enumerate(script.sections):
+        if not section.claims:
+            issues.append(Issue("claims", f"section {n} has no claim"))
     if len(claims) < MIN_CLAIMS:
         issues.append(Issue("claims", f"only {len(claims)} claims, need {MIN_CLAIMS}"))
     return issues
@@ -85,6 +88,11 @@ def check_limits(script: Script) -> list[Issue]:
         issues.append(Issue("limits", f"tags total {tag_chars} characters, max {MAX_TAG_CHARS}"))
     if not MIN_SECTIONS <= len(script.sections) <= MAX_SECTIONS:
         issues.append(Issue("limits", f"{len(script.sections)} sections, need {MIN_SECTIONS} to {MAX_SECTIONS}"))
+    if len(script.shorts) not in (2, 3):
+        issues.append(Issue("limits", f"{len(script.shorts)} shorts, need 2 or 3"))
+    for n, section in enumerate(script.sections):
+        if not section.narration.strip():
+            issues.append(Issue("limits", f"section {n} has empty narration"))
     for i in script.shorts:
         if not 0 <= i < len(script.sections):
             issues.append(Issue("limits", f"shorts index {i} out of range"))

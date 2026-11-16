@@ -65,3 +65,11 @@ def test_counts_calls():
     llm = make(lambda r: httpx.Response(next(responses), json=OK))
     llm.complete("hi")
     assert llm.calls == 2
+
+
+@pytest.mark.parametrize("body", [{}, {"candidates": []}, {"candidates": [{}]}, {"candidates": [{"content": {}}]},
+                                  {"candidates": [{"content": {"parts": [{}]}}]}])
+def test_empty_answer_raises_valueerror(body):
+    llm = make(lambda r: httpx.Response(200, json=body))
+    with pytest.raises(ValueError, match="Gemini returned no text"):
+        llm.complete("hi")

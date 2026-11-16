@@ -41,7 +41,10 @@ def captions_srt(narration: str, seconds: float, max_words: int = MAX_CAPTION_WO
 
 
 def _run(args: list, cwd: Path) -> None:
-    r = subprocess.run([ffmpeg_exe(), "-y", "-hide_banner", *map(str, args)], cwd=cwd, capture_output=True, text=True)
+    r = subprocess.run(
+        [ffmpeg_exe(), "-y", "-nostdin", "-hide_banner", *map(str, args)],
+        cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
     if r.returncode != 0:
         raise RuntimeError(f"ffmpeg failed: {r.stderr[-500:]}")
 

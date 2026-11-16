@@ -1,0 +1,56 @@
+# YouTube Autopilot
+
+Give it a topic. It reads sources, writes a script, speaks it, adds stock footage and captions, and saves a video package.
+The package holds one long video, 2 or 3 Shorts (vertical clips under a minute), and the title, description and tags to paste into YouTube.
+It never uploads anything. You watch the video and upload it yourself.
+
+## Set up on your computer
+
+1. Install [uv](https://docs.astral.sh/uv/) (a Python tool manager).
+2. In this folder run `uv sync --extra voice`. This installs everything, including the speech voice.
+3. Get a free Gemini key (the AI that writes the script) and a free Pexels key (stock videos). Set them as environment variables, which are settings your computer keeps for programs:
+   - `GEMINI_API_KEY`
+   - `PEXELS_API_KEY`
+
+   In PowerShell: `$env:GEMINI_API_KEY = "your-key"`. Keys are never saved to files by this project.
+
+## Make a video
+
+```
+uv run python -m autopilot "Why black holes are not holes"
+```
+
+Optional: `--url https://example.com/page` (use that page as a source; repeat for more pages), `--out out` (where packages go), `--cache cache` (where downloads are kept).
+
+When it finishes it prints the package folder, how many AI calls it used, how many minutes it took, and any problems. It exits with code 1 if there are problems, 0 if not.
+
+## What is in a package
+
+The folder is `out/<topic-as-words-and-hyphens>/`.
+
+| File | What it is |
+| --- | --- |
+| `video.mp4` | The long video |
+| `short_<n>.mp4` | A vertical Short, made from section number n |
+| `metadata.json` | Title, description (with source and footage credits), tags, thumbnail text, and a note that the video uses AI voice |
+| `script.json` | The full script and the quotes backing each claim |
+| `issues.json` | Problems found by the checks. An empty list `[]` means none |
+| `sources/` | The text of every source used |
+
+## Run it on GitHub
+
+1. In your GitHub repository open Settings, then Secrets and variables, then Actions.
+2. Choose "New repository secret" and add `GEMINI_API_KEY`, then add `PEXELS_API_KEY`.
+3. Open the Actions tab, choose "Make video", press "Run workflow", type the topic (and optional source URLs separated by spaces) and run it.
+4. When it finishes, open the run and download the `video-package` artifact (a zip of the output, kept for 14 days).
+
+## When a run fails
+
+1. Open `issues.json` in the package (or read the lines the run printed). Each entry says which check failed and why.
+2. If the script was rejected, no video is made, so no time is wasted. Running again writes a new script.
+3. Running again is always safe: it overwrites the old package for that topic.
+4. If you see a message about a missing variable, add that key (see above).
+
+## Not in this plan
+
+These are left out on purpose: charts and text-card graphics beyond a plain fallback card, background music, thumbnail images, using your own voice, any database, and any upload.

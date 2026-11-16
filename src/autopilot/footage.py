@@ -1,3 +1,6 @@
+import hashlib
+import json
+import time
 from pathlib import Path
 
 import httpx
@@ -5,6 +8,8 @@ import httpx
 from autopilot.models import Clip
 
 SEARCH_URL = "https://api.pexels.com/videos/search"
+PIXABAY_URL = "https://pixabay.com/api/videos/"
+PIXABAY_CACHE_SECONDS = 24 * 3600
 
 
 def find_clip(query: str, min_seconds: float, cache_dir: Path, api_key: str, client: httpx.Client) -> Clip | None:
@@ -36,5 +41,43 @@ def find_clip(query: str, min_seconds: float, cache_dir: Path, api_key: str, cli
                 part.replace(path)
             return Clip(path, page_url=video["url"], author=video["user"]["name"])
     except (httpx.HTTPError, KeyError, ValueError, TypeError):
+        return None
+    return None
+
+
+def find_clip_pixabay(query: str, min_seconds: float, cache_dir: Path, api_key: str, client: httpx.Client) -> Clip | None:
+    # The key is in the request URL, so nothing here may raise or print the URL or error text.
+    query = query[:100]
+    search = cache_dir / f"pixabay_search_{hashlib.sha1(query.encode('utf-8')).hexdigest()}.json"
+    try:
+        if search.exists() and time.time() - search.stat().st_mtime < PIXABAY_CACHE_SECONDS:
+            data = json.loads(search.read_text(encoding="utf-8"))
+        else:
+            r = client.get(PIXABAY_URL, params={"key": api_key, "q": query, "per_page": 5, "safesearch": "true"})
+            r.raise_for_status()
+            data = r.json()
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            search.write_text(json.dumps(data), encoding="utf-8")
+        needed = min(min_seconds, 5)
+        for hit in data["hits"]:
+            if hit["duration"] < needed:
+                continue
+            files = [
+                f for f in hit["videos"].values()
+                if f["url"] and (f["width"] or 0) <= 1920
+            ]
+            if not files:
+                continue
+            best = max(files, key=lambda f: f["width"] or 0)
+            path = cache_dir / f"pixabay_{hit['id']}.mp4"
+            if not path.exists():
+                d = client.get(best["url"])
+                d.raise_for_status()
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                part = path.with_name(path.name + ".part")
+                part.write_bytes(d.content)
+                part.replace(path)
+            return Clip(path, page_url=hit["pageURL"], author=hit["user"])
+    except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError, OSError):
         return None
     return None

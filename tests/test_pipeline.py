@@ -125,10 +125,31 @@ def test_rerun_overwrites_cleanly(tmp_path):
 
 
 def test_missing_key_exits_2_and_names_variable(monkeypatch, capsys):
-    monkeypatch.setenv("GEMINI_API_KEY", "x")
-    monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     assert main(["topic"]) == 2
-    assert "PEXELS_API_KEY" in capsys.readouterr().err
+    assert "GEMINI_API_KEY" in capsys.readouterr().err
+
+
+def test_runs_without_any_clip_key(tmp_path, capsys):
+    from autopilot.__main__ import choose_finder
+
+    finder = choose_finder({"GEMINI_API_KEY": "x"}, tmp_path, None)
+    assert finder("sea", 8) is None
+    assert "plain title cards" in capsys.readouterr().out
+
+
+def test_pixabay_key_preferred_over_pexels(monkeypatch, tmp_path):
+    import autopilot.__main__ as cli
+
+    calls = []
+    monkeypatch.setattr(cli, "find_clip_pixabay", lambda *a: calls.append(("pixabay", a)) or "p")
+    monkeypatch.setattr(cli, "find_clip", lambda *a: calls.append(("pexels", a)) or "x")
+    env = {"PIXABAY_API_KEY": "pk", "PEXELS_API_KEY": "xk"}
+    assert cli.choose_finder(env, tmp_path, "client")("sea", 8) == "p"
+    assert calls == [("pixabay", ("sea", 8, tmp_path, "pk", "client"))]
+    calls.clear()
+    assert cli.choose_finder({"PEXELS_API_KEY": "xk"}, tmp_path, "client")("sea", 8) == "x"
+    assert calls == [("pexels", ("sea", 8, tmp_path, "xk", "client"))]
 
 
 def test_exception_exits_1_with_plain_message(monkeypatch, tmp_path, capsys):
@@ -138,7 +159,7 @@ def test_exception_exits_1_with_plain_message(monkeypatch, tmp_path, capsys):
         raise RuntimeError("ffmpeg failed: oops")
 
     monkeypatch.setenv("GEMINI_API_KEY", "secret-gemini")
-    monkeypatch.setenv("PEXELS_API_KEY", "secret-pexels")
+    monkeypatch.setenv("PIXABAY_API_KEY", "secret-pixabay")
     monkeypatch.setattr(cli, "KokoroVoice", lambda: None)
     monkeypatch.setattr(cli, "make_video", boom)
     folder = tmp_path / "out" / "topic"

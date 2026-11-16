@@ -90,3 +90,93 @@ def test_interrupted_download_leaves_no_final_file(tmp_path):
     client = httpx.Client(transport=httpx.MockTransport(handler))
     assert find_clip("sea", 8, tmp_path, "key", client) is None
     assert not (tmp_path / "pexels_1.mp4").exists()
+
+
+import json
+import os
+import time
+
+from autopilot.footage import find_clip_pixabay
+
+
+def _hit(id=7, duration=10, videos=None):
+    return {
+        "id": id,
+        "pageURL": f"https://pixabay.com/videos/id-{id}/",
+        "duration": duration,
+        "user": "Bob",
+        "videos": videos
+        or {
+            "large": {"url": "https://cdn/4k.mp4", "width": 3840, "height": 2160, "size": 1},
+            "medium": {"url": "https://cdn/1080.mp4", "width": 1920, "height": 1080, "size": 1},
+            "small": {"url": "https://cdn/720.mp4", "width": 1280, "height": 720, "size": 1},
+            "tiny": {"url": "https://cdn/360.mp4", "width": 640, "height": 360, "size": 1},
+        },
+    }
+
+
+def _pix_client(hits, requests, status=200):
+    def handler(request):
+        requests.append(request)
+        if request.url.host == "pixabay.com":
+            return httpx.Response(status, json={"hits": hits})
+        return httpx.Response(200, content=b"video-bytes")
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_pixabay_picks_widest_rendition_up_to_1920(tmp_path):
+    requests = []
+    clip = find_clip_pixabay("sea", 8, tmp_path, "secret-key", _pix_client([_hit()], requests))
+    assert requests[-1].url == "https://cdn/1080.mp4"
+    assert requests[0].url.params["key"] == "secret-key"
+    assert requests[0].url.params["q"] == "sea"
+    assert requests[0].url.params["per_page"] == "5"
+    assert requests[0].url.params["safesearch"] == "true"
+    assert clip.path == tmp_path / "pixabay_7.mp4"
+    assert clip.path.read_bytes() == b"video-bytes"
+    assert clip.page_url == "https://pixabay.com/videos/id-7/"
+    assert clip.author == "Bob"
+
+
+def test_pixabay_skips_empty_large_url(tmp_path):
+    videos = {
+        "large": {"url": "", "width": 1920, "height": 1080, "size": 0},
+        "medium": {"url": "https://cdn/720.mp4", "width": 1280, "height": 720, "size": 1},
+    }
+    requests = []
+    clip = find_clip_pixabay("sea", 8, tmp_path, "k", _pix_client([_hit(videos=videos)], requests))
+    assert requests[-1].url == "https://cdn/720.mp4"
+    assert clip is not None
+
+
+def test_pixabay_cached_clip_not_downloaded_again(tmp_path):
+    (tmp_path / "pixabay_7.mp4").write_bytes(b"old")
+    requests = []
+    clip = find_clip_pixabay("sea", 8, tmp_path, "k", _pix_client([_hit()], requests))
+    assert [r.url.host for r in requests] == ["pixabay.com"]
+    assert clip.path.read_bytes() == b"old"
+
+
+def test_pixabay_search_cached_for_24_hours(tmp_path):
+    requests = []
+    client = _pix_client([_hit()], requests)
+    assert find_clip_pixabay("sea", 8, tmp_path, "secret", client) is not None
+    searches = [r for r in requests if r.url.host == "pixabay.com"]
+    assert len(searches) == 1
+    assert find_clip_pixabay("sea", 8, tmp_path, "k", client) is not None
+    assert len([r for r in requests if r.url.host == "pixabay.com"]) == 1
+    cache = next(tmp_path.glob("pixabay_search_*.json"))
+    assert "secret" not in cache.read_text(encoding="utf-8")
+    old = time.time() - 25 * 3600
+    os.utime(cache, (old, old))
+    find_clip_pixabay("sea", 8, tmp_path, "k", client)
+    assert len([r for r in requests if r.url.host == "pixabay.com"]) == 2
+
+
+def test_pixabay_http_error_returns_none(tmp_path):
+    assert find_clip_pixabay("sea", 8, tmp_path, "k", _pix_client([_hit()], [], status=500)) is None
+
+
+def test_pixabay_no_hits_returns_none(tmp_path):
+    assert find_clip_pixabay("sea", 8, tmp_path, "k", _pix_client([], [])) is None

@@ -8,11 +8,26 @@ It never uploads anything. You watch the video and upload it yourself.
 
 1. Install [uv](https://docs.astral.sh/uv/) (a Python tool manager).
 2. In this folder run `uv sync --extra voice`. This installs everything, including the speech voice.
-3. Get a free Gemini key (the AI that writes the script) and a free Pexels key (stock videos). Set them as environment variables, which are settings your computer keeps for programs:
-   - `GEMINI_API_KEY`
-   - `PEXELS_API_KEY`
+3. Get a free Gemini key (the AI that writes the script). This one is required.
+4. Optional but recommended: a free Pixabay key for stock video clips. Sign up at pixabay.com, then open pixabay.com/api/docs while logged in and the key is shown there.
+   - Already have a Pexels key? It still works (`PEXELS_API_KEY`). If you set both, Pixabay is used.
+   - With neither key, the video still works: sections use plain title cards instead of clips.
+5. Give the keys to the program as environment variables (settings your computer keeps for programs): `GEMINI_API_KEY`, `PIXABAY_API_KEY`.
 
-   In PowerShell: `$env:GEMINI_API_KEY = "your-key"`. Keys are never saved to files by this project.
+   In PowerShell: `$env:GEMINI_API_KEY = "your-key"`.
+
+### Keeping keys in a file
+
+Create a file named `.env` in the project folder (git already ignores it) with lines like:
+
+```
+GEMINI_API_KEY=your-key
+PIXABAY_API_KEY=your-key
+```
+
+Then run: `uv run --env-file .env python -m autopilot "<topic>"`
+
+Never paste keys into chats and never commit them.
 
 ## Make a video
 
@@ -40,7 +55,7 @@ The folder is `out/<topic-as-words-and-hyphens>/`.
 ## Run it on GitHub
 
 1. In your GitHub repository open Settings, then Secrets and variables, then Actions.
-2. Choose "New repository secret" and add `GEMINI_API_KEY`, then add `PEXELS_API_KEY`.
+2. Choose "New repository secret" and add `GEMINI_API_KEY`, then add `PIXABAY_API_KEY` (or `PEXELS_API_KEY`) if you want stock clips.
 3. Open the Actions tab, choose "Make video", press "Run workflow", type the topic (and optional source URLs separated by spaces) and run it.
 4. When it finishes, open the run and download the `video-package` artifact (a zip of the output, kept for 3 days).
 

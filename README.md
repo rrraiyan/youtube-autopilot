@@ -42,7 +42,7 @@ The folder is `out/<topic-as-words-and-hyphens>/`.
 1. In your GitHub repository open Settings, then Secrets and variables, then Actions.
 2. Choose "New repository secret" and add `GEMINI_API_KEY`, then add `PEXELS_API_KEY`.
 3. Open the Actions tab, choose "Make video", press "Run workflow", type the topic (and optional source URLs separated by spaces) and run it.
-4. When it finishes, open the run and download the `video-package` artifact (a zip of the output, kept for 14 days).
+4. When it finishes, open the run and download the `video-package` artifact (a zip of the output, kept for 3 days).
 
 ## When a run fails
 
@@ -50,6 +50,11 @@ The folder is `out/<topic-as-words-and-hyphens>/`.
 2. If the script was rejected, no video is made, so no time is wasted. Running again writes a new script.
 3. Running again is always safe: it overwrites the old package for that topic.
 4. If you see a message about a missing variable, add that key (see above).
+5. If the program crashes, it prints one line starting "Run failed:" and writes the same text to `issues.json`.
+
+## Known limits
+
+- The check for a script too similar to an earlier video only looks at packages still in `out/`, which is empty on every GitHub run. A real history comes later with stored packages.
 
 ## Not in this plan
 

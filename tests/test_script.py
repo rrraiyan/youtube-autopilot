@@ -8,7 +8,7 @@ from fakes import FakeLLM
 
 
 def script_dict(topic="whatever"):
-    section = Section("Some narration.", "black hole", [Claim("a fact", "http://a", "a quote")])
+    section = Section("word " * 900, "black hole", [Claim("a fact", "http://a", "a quote")])
     return Script(topic, "Title", "Desc", ["tag"], "THUMB", [section], [0]).to_dict()
 
 
@@ -52,7 +52,7 @@ def test_prompt_contains_playbook_and_source_text():
     llm = FakeLLM([json.dumps(script_dict())])
     write_script("black holes", SOURCES, "MY PLAYBOOK", llm)
     prompt = llm.prompts[0]
-    for part in ("MY PLAYBOOK", "black holes", "http://a", "alpha text", "850 to 1,600 words"):
+    for part in ("MY PLAYBOOK", "black holes", "http://a", "alpha text", "each 120 to 170 words"):
         assert part in prompt
 
 
@@ -61,3 +61,20 @@ def test_source_text_cut_to_6000_chars():
     write_script("t", [Source("http://a", "A", "x" * 6000 + "TAILMARK")], "p", llm)
     assert "x" * 6000 in llm.prompts[0]
     assert "TAILMARK" not in llm.prompts[0]
+
+
+def test_short_script_gets_one_expansion_retry():
+    short = script_dict()
+    short["sections"][0]["narration"] = "Too short."
+    llm = FakeLLM([json.dumps(short), json.dumps(script_dict())])
+    script = write_script("whatever", [], "playbook", llm)
+    assert llm.calls == 2
+    assert "only 2 words" in llm.prompts[1]
+    assert len(script.narration().split()) >= 850
+
+
+def test_still_short_after_retry_is_returned_for_the_checks_to_report():
+    short = script_dict()
+    short["sections"][0]["narration"] = "Too short."
+    llm = FakeLLM([json.dumps(short), json.dumps(short)])
+    assert write_script("whatever", [], "playbook", llm).sections[0].narration == "Too short."

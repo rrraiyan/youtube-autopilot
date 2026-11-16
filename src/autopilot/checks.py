@@ -14,7 +14,6 @@ MIN_CLAIMS = 3
 MIN_WORDS, MAX_WORDS = 850, 1600
 MAX_TITLE, MAX_DESCRIPTION, MAX_TAG_CHARS = 100, 5000, 500
 MIN_SECTIONS, MAX_SECTIONS = 6, 10
-MAX_SHORT_WORDS = 140  # a Short is cut at 59 seconds
 SHINGLE_WORDS = 5
 
 POLICY_PROMPT = """Review this YouTube video script. List problems in these areas: medical, legal or \
@@ -33,7 +32,8 @@ PLAIN = str.maketrans(
 
 
 def _normalise(text: str) -> str:
-    return " ".join(text.translate(PLAIN).lower().split())
+    # Words only: models re-punctuate quotes (an added comma, ' for "), which is not invention.
+    return " ".join(re.sub(r"[^\w\s]", "", text.translate(PLAIN).lower()).split())
 
 
 def check_claims(script: Script, sources: list[Source]) -> list[Issue]:
@@ -96,10 +96,6 @@ def check_limits(script: Script) -> list[Issue]:
     for i in script.shorts:
         if not 0 <= i < len(script.sections):
             issues.append(Issue("limits", f"shorts index {i} out of range"))
-        else:
-            n = len(script.sections[i].narration.split())
-            if n > MAX_SHORT_WORDS:
-                issues.append(Issue("limits", f"short section {i} is {n} words, max {MAX_SHORT_WORDS}"))
     return issues
 
 

@@ -79,10 +79,21 @@ def test_short_index_out_of_range_fails():
     assert len(check_limits(script(shorts=[1, 6]))) == 1
 
 
-def test_short_section_over_140_words_fails():
-    issues = check_limits(script(shorts=[0, 1]))
-    assert [i.check for i in issues] == ["limits"]
-    assert "140" in issues[0].detail
+def test_quote_differing_only_in_punctuation_passes():
+    src = [Source("http://a", "t", 'The largest ships measure about 400 metres (1,300 ft) and carry "dry freight" boxes.')]
+    quote = "The largest ships, measure about 400 metres (1,300 ft) and carry 'dry freight' boxes"
+    s = script()
+    for sec in s.sections:
+        sec.claims = [Claim("c", "http://a", quote)]
+    assert check_claims(s, src) == []
+
+
+def test_quote_with_a_changed_word_still_fails():
+    src = [Source("http://a", "t", "The largest ships measure about 400 metres in length.")]
+    s = script()
+    for sec in s.sections:
+        sec.claims = [Claim("c", "http://a", "The largest ships measure about 500 metres in length")]
+    assert check_claims(s, src) != []
 
 
 def test_policy_issues_returned():

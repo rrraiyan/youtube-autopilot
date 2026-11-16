@@ -42,8 +42,9 @@ def script_json(topic="Black holes", tag="a") -> str:
 
 
 class FakeVoice:
-    def __init__(self):
+    def __init__(self, seconds=()):
         self.calls = 0
+        self.seconds = list(seconds)  # reported length per call; 1.0 once exhausted
 
     def speak(self, text, out_path):
         self.calls += 1
@@ -52,7 +53,7 @@ class FakeVoice:
             w.setsampwidth(2)
             w.setframerate(24000)
             w.writeframes(b"\0\0" * 24000)
-        return 1.0
+        return self.seconds.pop(0) if self.seconds else 1.0
 
 
 def client():
@@ -181,3 +182,10 @@ def test_rerun_removes_stale_issues_and_metadata(tmp_path):
         run(tmp_path, FakeLLM(["not json", "still not json"]), FakeVoice())
     assert not (out_dir / "issues.json").exists()
     assert not (out_dir / "metadata.json").exists()
+
+
+def test_short_pick_longer_than_59_seconds_is_replaced_by_a_shorter_section(tmp_path):
+    llm = FakeLLM([script_json(), "[]"])
+    out_dir, issues = run(tmp_path, llm, FakeVoice(seconds=[70.0]))  # section 0, an AI pick, is too long
+    assert issues == []
+    assert sorted(p.name for p in out_dir.glob("short_*.mp4")) == ["short_1.mp4", "short_2.mp4"]

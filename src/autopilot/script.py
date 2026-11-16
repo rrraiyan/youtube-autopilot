@@ -23,7 +23,7 @@ Rules:
 - Use only the sources given.
 - Every section needs at least one claim.
 - "visual_query" is 2 to 4 plain words for a stock-video search.
-- "shorts" lists 2 or 3 section indexes that stand alone; each of those sections must be 120 to 130 words.
+- "shorts" lists 2 or 3 section indexes that stand alone without the rest of the video; make those the shortest sections.
 
 Answer with JSON only, in this shape:
 {shape}

@@ -14,6 +14,8 @@ from autopilot.research import fetch_sources
 from autopilot.script import write_script
 from autopilot.voice import Voice
 
+MAX_SHORT_SECONDS = 59
+
 
 def _earlier_narrations(out_root: Path, out_dir: Path) -> list[str]:
     earlier = []
@@ -51,7 +53,7 @@ def make_video(
         return out_dir, issues
 
     work.mkdir(parents=True)
-    parts, audios, clips = [], [], []
+    parts, audios, clips, lengths = [], [], [], []
     for i, section in enumerate(script.sections):
         audio = work / f"section_{i}.wav"
         seconds = voice.speak(section.narration, audio)
@@ -61,10 +63,18 @@ def make_video(
         parts.append(part)
         audios.append(audio)
         clips.append(clip)
+        lengths.append(seconds)
     concat(parts, work / "video.mp4")
     shutil.move(work / "video.mp4", out_dir / "video.mp4")
     outputs = [out_dir / "video.mp4"]
-    for n in script.shorts:
+    # A Short is cut at 59 s, so choose by real audio length: the AI's picks that fit, topped up to 2 from the shortest sections.
+    shorts = [n for n in script.shorts if lengths[n] <= MAX_SHORT_SECONDS]
+    for n in sorted(range(len(lengths)), key=lengths.__getitem__):
+        if len(shorts) >= 2 or lengths[n] > MAX_SHORT_SECONDS:
+            break
+        if n not in shorts:
+            shorts.append(n)
+    for n in shorts:
         clip = clips[n]
         short = work / f"short_{n}.mp4"
         render_section(

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from autopilot.checks import ffmpeg_exe
-from autopilot.render import captions_srt, concat, render_section, render_short
+from autopilot.render import captions_srt, concat, render_section
 
 TIME = r"(\d\d):(\d\d):(\d\d),(\d\d\d)"
 
@@ -40,6 +40,11 @@ def test_srt_splits_long_sentence_to_12_words():
 def test_srt_keeps_apostrophes_colons_percent():
     text = _cues(captions_srt("It's 50%: done.", 2.0))[0][2]
     assert text == "It's 50%: done."
+
+
+def test_srt_max_words_5():
+    cues = _cues(captions_srt(" ".join(f"w{i}" for i in range(12)) + ".", 6.0, max_words=5))
+    assert [len(c[2].split()) for c in cues] == [5, 5, 2]
 
 
 @pytest.fixture
@@ -116,14 +121,24 @@ def test_concat_adds_durations(tmp_path, media):
     assert _info(joined)[0] == pytest.approx(4.0, abs=0.3)
 
 
-def test_short_is_1080x1920_and_under_60s(tmp_path, media):
+def test_vertical_section_is_1080x1920(tmp_path, media):
     audio, clip = media
-    out_dir = tmp_path / "out"
-    out_dir.mkdir()
-    section = out_dir / "s.mp4"
-    render_section(audio, clip, "Hi there.", "T", section)
-    short = out_dir / "short.mp4"
-    render_short(section, short)
-    seconds, w, h = _info(short)
+    out = tmp_path / "out" / "v.mp4"
+    out.parent.mkdir()
+    render_section(audio, clip, "Hi there.", "T", out, vertical=True)
+    seconds, w, h = _info(out)
     assert (w, h) == (1080, 1920)
-    assert seconds < 60
+    assert seconds == pytest.approx(2.0, abs=0.2)
+
+
+def test_vertical_caps_at_59_seconds(tmp_path):
+    audio = tmp_path / "long.wav"
+    with wave.open(str(audio), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x00\x00" * 8000 * 61)
+    out = tmp_path / "out" / "v.mp4"
+    out.parent.mkdir()
+    render_section(audio, None, "Hi there.", "T", out, vertical=True)
+    assert _info(out)[0] == pytest.approx(59.0, abs=0.3)

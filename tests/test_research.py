@@ -70,3 +70,13 @@ def test_failed_url_is_skipped(tmp_path):
 def test_no_sources_raises(tmp_path):
     with pytest.raises(RuntimeError, match="no sources found for t"):
         fetch_sources("t", ["http://bad.test/"], tmp_path, client(lambda r: httpx.Response(500)))
+
+
+def test_empty_text_source_is_skipped_and_not_cached(tmp_path):
+    def handler(request):
+        text = "   " if "empty" in str(request.url) else "<p>good</p>"
+        return httpx.Response(200, text=text)
+
+    out = fetch_sources("t", ["http://empty.test/", "http://ok.test/"], tmp_path, client(handler))
+    assert [s.url for s in out] == ["http://ok.test/"]
+    assert len(list(tmp_path.glob("*.txt"))) == 1

@@ -44,6 +44,8 @@ def _cached(cache_dir: Path, url: str, load) -> str:
     if path.exists():
         return path.read_text(encoding="utf-8")
     text = load()
+    if not text.strip():
+        raise ValueError(f"empty text for {url}")
     path.write_text(text, encoding="utf-8")
     return text
 

@@ -13,7 +13,7 @@ sources (Wikipedia or `--url`) → AI script with a quoted source per section (G
 
 - 88 tests pass: `uv run pytest -q`.
 - Verified with real keys: research, script writing, fact-check.
-- **Check before relying on it:** a full real run through voice, clips and rendering. The third real run was in progress when this was written. Look in `out/` for `video.mp4`; if it is missing, run the command in "Run it" and read the printed issues.
+- Verified end to end on Windows on 2026-11-17: "How a container ship is loaded" produced a 6 min 47 s 1080p video (195 MB) and two vertical Shorts (55 s and 46 s) in 3.2 minutes with 2 AI calls and no issues. Nobody has watched it in full yet for quality; that is the Phase 2 gate in the design doc.
 - Never run: the GitHub Actions job `.github/workflows/make-video.yml`.
 
 ## Run it
@@ -53,3 +53,8 @@ Also skipped on purpose: background music, charts, thumbnail images, the owner's
 ## Layout
 
 `src/autopilot/` one module per stage · `tests/` · `playbook.md` channel rules fed into every script · `docs/` design and build plan · `.github/workflows/` tests on push, video on demand.
+
+## Known quality gaps from the first real video
+
+- **Clips match loosely.** A section about cranes and carriages showed a sunset canal over a town, and 8 sections used only 4 different clips. The first search hit is taken as is; picking by tags and avoiding repeats is the next improvement to `footage.py`.
+- **File size:** about 30 MB a minute. Fine for hand upload, large for the cloud job's free storage.

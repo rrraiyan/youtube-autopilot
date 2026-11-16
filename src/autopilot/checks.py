@@ -1,0 +1,114 @@
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import imageio_ffmpeg
+
+from autopilot.llm import LLM
+from autopilot.models import Issue, Script, Source
+
+MIN_QUOTE_CHARS = 20
+MIN_CLAIMS = 3
+MIN_WORDS, MAX_WORDS = 850, 1600
+MAX_TITLE, MAX_DESCRIPTION, MAX_TAG_CHARS = 100, 5000, 500
+MIN_SECTIONS, MAX_SECTIONS = 6, 10
+SHINGLE_WORDS = 5
+
+POLICY_PROMPT = """Review this YouTube video script. List problems in these areas: medical, legal or \
+financial advice; a misleading title; hate or harassment; content unsafe for advertisers.
+Answer with a JSON list of {{"detail": "..."}} objects, one per problem, or [] if there are none.
+
+TITLE: {title}
+
+NARRATION:
+{narration}
+"""
+
+PLAIN = str.maketrans(
+    {"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-"}
+)
+
+
+def _normalise(text: str) -> str:
+    return " ".join(text.translate(PLAIN).lower().split())
+
+
+def check_claims(script: Script, sources: list[Source]) -> list[Issue]:
+    texts = {s.url: _normalise(s.text) for s in sources}
+    claims = [c for s in script.sections for c in s.claims]
+    issues = []
+    for c in claims:
+        quote = _normalise(c.quote)
+        if c.source_url not in texts:
+            issues.append(Issue("claims", f"unknown source: {c.source_url}"))
+        elif len(quote) < MIN_QUOTE_CHARS:
+            issues.append(Issue("claims", f"quote too short: {c.quote!r}"))
+        elif quote not in texts[c.source_url]:
+            issues.append(Issue("claims", f"quote not found in source: {c.quote!r}"))
+    if len(claims) < MIN_CLAIMS:
+        issues.append(Issue("claims", f"only {len(claims)} claims, need {MIN_CLAIMS}"))
+    return issues
+
+
+def _shingles(text: str) -> set[tuple[str, ...]]:
+    words = _normalise(text).split()
+    return {tuple(words[i : i + SHINGLE_WORDS]) for i in range(len(words) - SHINGLE_WORDS + 1)}
+
+
+def check_similarity(script: Script, earlier_narrations: list[str], threshold: float = 0.5) -> list[Issue]:
+    mine = _shingles(script.narration())
+    issues = []
+    for n, earlier in enumerate(earlier_narrations):
+        theirs = _shingles(earlier)
+        union = mine | theirs
+        overlap = len(mine & theirs) / len(union) if union else 0.0
+        if overlap > threshold:
+            issues.append(Issue("similarity", f"overlap {overlap:.2f} with earlier video {n}"))
+    return issues
+
+
+def check_limits(script: Script) -> list[Issue]:
+    issues = []
+    words = len(script.narration().split())
+    if not MIN_WORDS <= words <= MAX_WORDS:
+        issues.append(Issue("limits", f"narration is {words} words, need {MIN_WORDS} to {MAX_WORDS}"))
+    if len(script.title) > MAX_TITLE:
+        issues.append(Issue("limits", f"title is {len(script.title)} characters, max {MAX_TITLE}"))
+    if len(script.description) > MAX_DESCRIPTION:
+        issues.append(Issue("limits", f"description is {len(script.description)} characters, max {MAX_DESCRIPTION}"))
+    tag_chars = sum(len(t) for t in script.tags)
+    if tag_chars > MAX_TAG_CHARS:
+        issues.append(Issue("limits", f"tags total {tag_chars} characters, max {MAX_TAG_CHARS}"))
+    if not MIN_SECTIONS <= len(script.sections) <= MAX_SECTIONS:
+        issues.append(Issue("limits", f"{len(script.sections)} sections, need {MIN_SECTIONS} to {MAX_SECTIONS}"))
+    for i in script.shorts:
+        if not 0 <= i < len(script.sections):
+            issues.append(Issue("limits", f"shorts index {i} out of range"))
+    return issues
+
+
+def check_policy(script: Script, llm: LLM) -> list[Issue]:
+    answer = llm.complete(POLICY_PROMPT.format(title=script.title, narration=script.narration()))
+    text = re.sub(r"^```\w*\s*|\s*```$", "", answer.strip())
+    try:
+        return [Issue("policy", str(item["detail"])) for item in json.loads(text)]
+    except (ValueError, TypeError, KeyError):
+        return [Issue("policy", "policy check unreadable")]
+
+
+def ffmpeg_exe() -> str:
+    return shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def check_media(path: Path) -> list[Issue]:
+    if not path.exists():
+        return [Issue("media", f"file missing: {path}")]
+    r = subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-i", str(path), "-f", "null", "-"],
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0 or r.stderr.strip():
+        return [Issue("media", f"ffmpeg reported a problem: {r.stderr.strip()[:200] or r.returncode}")]
+    return []

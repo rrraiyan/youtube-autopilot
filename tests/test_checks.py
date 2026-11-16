@@ -1,0 +1,98 @@
+import json
+
+from autopilot.checks import check_claims, check_limits, check_media, check_policy, check_similarity
+from autopilot.models import Claim, Script, Section, Source
+from fakes import FakeLLM
+
+TEXT = "The Event Horizon is the boundary beyond which nothing can escape - not even light."
+SOURCES = [Source("http://a", "A", TEXT)]
+GOOD_QUOTE = "boundary beyond which nothing can escape"
+
+
+def script(claims=None, narration="word " * 1000, **kw):
+    if claims is None:
+        claims = [Claim("c", "http://a", GOOD_QUOTE)] * 3
+    d = dict(
+        topic="t", title="Title", description="Desc", tags=["tag"], thumbnail_text="T",
+        sections=[Section(narration, "q", claims)] + [Section("", "q", [])] * 5, shorts=[0, 1],
+    )
+    d.update(kw)
+    return Script(**d)
+
+
+def test_exact_quote_passes():
+    assert check_claims(script(), SOURCES) == []
+
+
+def test_quote_differing_in_case_whitespace_curly_quotes_passes():
+    text = "She said “no way” — it’s   a   huge\nchange in the world."
+    sources = [Source("http://a", "A", text)]
+    quote = "SHE SAID \"no way\" - it's a huge change in the world."
+    assert check_claims(script([Claim("c", "http://a", quote)] * 3), sources) == []
+
+
+def test_invented_quote_fails():
+    issues = check_claims(script([Claim("c", "http://a", "this was never said anywhere")] * 3), SOURCES)
+    assert len(issues) == 3
+    assert issues[0].check == "claims"
+
+
+def test_unknown_source_url_fails():
+    issues = check_claims(script([Claim("c", "http://zzz", GOOD_QUOTE)] * 3), SOURCES)
+    assert len(issues) == 3
+
+
+def test_short_quote_fails():
+    issues = check_claims(script([Claim("c", "http://a", "nothing can")] * 3), SOURCES)
+    assert len(issues) == 3
+
+
+def test_fewer_than_three_claims_fails():
+    issues = check_claims(script([Claim("c", "http://a", GOOD_QUOTE)] * 2), SOURCES)
+    assert len(issues) == 1
+
+
+def test_identical_narration_is_too_similar():
+    s = script()
+    assert len(check_similarity(s, [s.narration()])) == 1
+
+
+def test_different_narration_passes():
+    other = " ".join(f"unique{i}" for i in range(200))
+    assert check_similarity(script(narration=" ".join(f"w{i}" for i in range(200))), [other]) == []
+
+
+def test_title_over_100_chars_fails():
+    issues = check_limits(script(title="x" * 101))
+    assert [i.check for i in issues] == ["limits"]
+
+
+def test_word_count_outside_850_1600_fails():
+    assert len(check_limits(script(narration="word " * 849))) == 1
+    assert len(check_limits(script(narration="word " * 1601))) == 1
+    assert check_limits(script(narration="word " * 850)) == []
+
+
+def test_short_index_out_of_range_fails():
+    assert len(check_limits(script(shorts=[0, 6]))) == 1
+
+
+def test_policy_issues_returned():
+    llm = FakeLLM([json.dumps([{"detail": "gives medical advice"}])])
+    issues = check_policy(script(), llm)
+    assert [(i.check, i.detail) for i in issues] == [("policy", "gives medical advice")]
+
+
+def test_policy_unreadable_answer_fails_closed():
+    issues = check_policy(script(), FakeLLM(["no idea"]))
+    assert [i.detail for i in issues] == ["policy check unreadable"]
+
+
+def test_missing_media_file_fails(tmp_path):
+    assert len(check_media(tmp_path / "nope.mp4")) == 1
+
+
+def test_corrupt_media_file_fails(tmp_path):
+    bad = tmp_path / "bad.mp4"
+    bad.write_bytes(b"not a video")
+    assert len(check_media(bad)) == 1

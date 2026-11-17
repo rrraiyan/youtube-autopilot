@@ -10,8 +10,13 @@ from autopilot.pipeline import _Footage, _names
 def test_only_licences_without_conditions_on_the_video():
     for ok in ("pd", "PD-old", "cc0", "cc-by-4.0", "cc-by-2.0", "Public domain"):
         assert allowed_licence(ok), ok
-    for no in ("cc-by-sa-4.0", "cc-by-nc-2.0", "cc-by-nd-3.0", "", "gfdl"):
+    # changed with Step 1: share-alike (cc-by-sa) photos are now allowed, see test_cc_by_sa_allowed
+    for no in ("cc-by-nc-2.0", "cc-by-nc-sa-4.0", "cc-by-nd-3.0", "", "gfdl"):
         assert not allowed_licence(no), no
+
+
+def test_cc_by_sa_allowed():
+    assert allowed_licence("cc-by-sa-4.0") and allowed_licence("CC-BY-SA-3.0")
 
 
 def _page(n, title, licence="cc-by-4.0", width=2000, mime="image/jpeg", description=""):
@@ -36,9 +41,10 @@ def _client(pages):
     return httpx.Client(transport=httpx.MockTransport(handler))
 
 
+# changed with Step 1: the filtered-out photo is now cc-by-nc, since cc-by-sa is allowed
 def test_search_filters_licence_size_and_type(tmp_path):
     pages = [
-        _page(1, "Gatun Lake.jpg"), _page(2, "Gatun Lake SA.jpg", licence="cc-by-sa-4.0"),
+        _page(1, "Gatun Lake.jpg"), _page(2, "Gatun Lake NC.jpg", licence="cc-by-nc-4.0"),
         _page(3, "Small.jpg", width=400), _page(4, "Map.svg", mime="image/svg+xml"),
     ]
     found = search("Gatun Lake", tmp_path, _client(pages))

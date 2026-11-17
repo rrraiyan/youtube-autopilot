@@ -170,7 +170,7 @@ def test_exception_exits_1_with_plain_message(monkeypatch, tmp_path, capsys):
 
     monkeypatch.setenv("GEMINI_API_KEY", "secret-gemini")
     monkeypatch.setenv("PIXABAY_API_KEY", "secret-pixabay")
-    monkeypatch.setattr(cli, "KokoroVoice", lambda: None)
+    monkeypatch.setattr(cli, "KokoroVoice", lambda *a: None)  # changed with Step 1: voice and speed are passed
     monkeypatch.setattr(cli, "make_video", boom)
     folder = tmp_path / "out" / "topic"
     folder.mkdir(parents=True)
@@ -212,3 +212,21 @@ def test_shorts_still_made_when_every_section_is_over_a_minute(tmp_path):
     probe = subprocess.run([ffmpeg_exe(), "-i", str(out_dir / "short_0.mp4")], capture_output=True, text=True)
     hours, minutes, seconds = re.search(r"Duration: (\d+):(\d+):([\d.]+)", probe.stderr).groups()
     assert 30 <= float(seconds) + 60 * int(minutes) <= 60
+
+
+def test_settings_defaults_without_file():
+    from autopilot.__main__ import load_settings
+
+    assert load_settings(None) == {"voice": "af_heart", "speed": 1.0}
+    assert load_settings("no-such-profile") == {"voice": "af_heart", "speed": 1.0}
+
+
+def test_settings_file_overrides(monkeypatch, tmp_path):
+    import autopilot.__main__ as cli
+
+    (tmp_path / "x.toml").write_text('voice = "bm_george"\n', encoding="utf-8")
+    monkeypatch.setattr(cli, "PROFILES", tmp_path)
+    assert cli.load_settings("x") == {"voice": "bm_george", "speed": 1.0}
+    for name in ("geography", "history", "science"):  # the shipped files parse
+        monkeypatch.undo()
+        assert cli.load_settings(name)["voice"][1:3] in ("f_", "m_")

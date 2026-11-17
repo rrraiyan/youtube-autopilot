@@ -1,5 +1,6 @@
 import sys
 import wave
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,3 +27,14 @@ def test_empty_text_raises(tmp_path):
     pytest.importorskip("kokoro")
     with pytest.raises(ValueError):
         KokoroVoice().speak("   ", tmp_path / "out.wav")
+
+
+def test_voice_name_includes_speed(monkeypatch):
+    pytest.importorskip("numpy")
+    pytest.importorskip("soundfile")
+    made = []
+    fake = SimpleNamespace(KPipeline=lambda lang_code: made.append(lang_code))  # no model is loaded
+    monkeypatch.setitem(sys.modules, "kokoro", fake)
+    assert KokoroVoice("bm_george", 0.9).name == "bm_george@0.9"
+    assert KokoroVoice().name == "af_heart@1.0"
+    assert made == ["b", "a"]

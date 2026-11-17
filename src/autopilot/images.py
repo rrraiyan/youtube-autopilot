@@ -28,7 +28,7 @@ def allowed_licence(code: str) -> bool:
         return True
     if code.startswith("cc-by"):
         parts = code.split("-")
-        return not {"sa", "nc", "nd"} & set(parts)
+        return not {"nc", "nd"} & set(parts)  # share-alike (sa) is allowed, with a README warning
     return False
 
 

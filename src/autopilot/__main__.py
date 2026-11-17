@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 import httpx
@@ -17,6 +18,15 @@ from autopilot.voice import KokoroVoice
 
 PLAYBOOK = Path(__file__).resolve().parents[2] / "playbook.md"  # the friend's shipping rules: the default
 PROFILES = Path(__file__).resolve().parents[2] / "profiles"  # one rules file per niche, e.g. geography.md
+
+
+def load_settings(profile: str | None) -> dict:
+    """The profile's voice and speed (profiles/<name>.toml) over today's defaults; no file means the defaults."""
+    settings = {"voice": "af_heart", "speed": 1.0}
+    path = PROFILES / f"{profile}.toml" if profile else None
+    if path and path.is_file():
+        settings |= tomllib.loads(path.read_text(encoding="utf-8"))
+    return settings
 
 
 def choose_finder(env, cache_dir: Path, client: httpx.Client):
@@ -77,7 +87,8 @@ def main(argv: list[str] | None = None) -> int:
 
     started = time.monotonic()
     llm = GeminiLLM(os.environ["GEMINI_API_KEY"], os.environ.get("GEMINI_MODEL", "gemini-flash-lite-latest"))
-    voice = KokoroVoice()
+    settings = load_settings(args.profile)
+    voice = KokoroVoice(settings["voice"], settings["speed"])
     try:
         with httpx.Client(timeout=60, follow_redirects=True) as client:
             out_dir, issues = make_video(
@@ -106,8 +117,9 @@ def _rerender(args) -> int:
     script, sources = load_package(args.from_package)
     out_dir = args.out / slugify(args.topic)
     with httpx.Client(timeout=60, follow_redirects=True) as client:
+        settings = load_settings(args.profile)
         issues = render_package(
-            out_dir, script, sources, KokoroVoice(), choose_finder(os.environ, args.cache, client),
+            out_dir, script, sources, KokoroVoice(settings["voice"], settings["speed"]), choose_finder(os.environ, args.cache, client),
             voice_cache=args.cache / "voice", find_image=image_finder(args.cache, client),
         )
     print(f"Package: {out_dir}")

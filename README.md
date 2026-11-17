@@ -83,6 +83,11 @@ Commands on your computer:
 - Dashboard on your computer: `cd dashboard && npx wrangler dev`
 - Try the trend scanner: `uv run python -m autopilot.engine trends` (needs `DASHBOARD_URL`, `ENGINE_TOKEN` and `GEMINI_API_KEY` set)
 
+## Licences
+
+- Photos under CC BY-SA (a Wikimedia Commons licence) are used and credited in the description. Share-alike may oblige the video to carry the same licence. This is not legal advice. To turn it off, edit `allowed_licence` in `src/autopilot/images.py`.
+- Each profile can set its voice in `profiles/<name>.toml` (`voice` is a Kokoro voice name, `speed` is 1.0 for normal).
+
 ## Known limits
 
 - The check for a script too similar to an earlier video only looks at packages still in `out/`, which is empty on every GitHub run. A real history comes later with stored packages.

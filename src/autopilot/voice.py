@@ -10,7 +10,7 @@ class Voice(Protocol):
 
 
 class KokoroVoice:
-    def __init__(self, voice: str = "af_heart", lang_code: str = "a"):
+    def __init__(self, voice: str = "af_heart", speed: float = 1.0):
         try:
             import numpy
             import soundfile
@@ -20,15 +20,16 @@ class KokoroVoice:
         self._numpy = numpy
         self._soundfile = soundfile
         self._voice = voice
-        self.name = voice  # part of the recording cache key: another voice records anew
-        self._pipeline = KPipeline(lang_code=lang_code)
+        self._speed = speed
+        self.name = f"{voice}@{speed}"  # part of the recording cache key: another voice or speed records anew
+        self._pipeline = KPipeline(lang_code=voice[0])  # a = American English, b = British English
 
     def speak(self, text: str, out_path: Path) -> float:
         if not text.strip():
             raise ValueError("text is empty")
         chunks = [
             audio.detach().cpu().numpy() if hasattr(audio, "detach") else audio
-            for _, _, audio in self._pipeline(text, voice=self._voice)
+            for _, _, audio in self._pipeline(text, voice=self._voice, speed=self._speed)
         ]
         if not chunks:
             raise ValueError("no audio produced")

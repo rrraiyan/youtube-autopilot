@@ -209,6 +209,52 @@ describe("comments", () => {
   });
 });
 
+describe("retry and dismiss", () => {
+  it("failed_topic_listed_and_try_again_approves", async () => {
+    const t = await env.DB.prepare("INSERT INTO topics (profile, title, source, status, created_at) VALUES ('geography','Broken','trend','failed','x')").run();
+    await env.DB.prepare("INSERT INTO topics (profile, title, source, status, created_at) VALUES ('history','Other','trend','failed','x')").run();
+    const page = (await get("/topics")).text;
+    expect(page).toContain("Try again");
+    expect(page).toContain("Broken");
+    expect(page).not.toContain("Other");
+    await post(`/topics/${t.meta.last_row_id}/approve`);
+    expect((await env.DB.prepare("SELECT status FROM topics WHERE id = ?").bind(t.meta.last_row_id).first<any>()).status).toBe("approved");
+    expect(await decisions()).toMatchObject([{ kind: "topic", action: "approve" }]);
+  });
+
+  it("stuck_and_failed_replies_can_be_dismissed", async () => {
+    for (const [id, status] of [["p1", "posting"], ["f1", "failed"]]) {
+      await env.DB.prepare(
+        "INSERT INTO comments (id, video_id, author, text, published_at, draft, reply_status, updated_at) VALUES (?, 1, 'au', ?, 'x', 'dr', ?, 'x')",
+      ).bind(id, `text-${id}`, status).run();
+    }
+    const page = (await get("/comments")).text;
+    expect(page).toContain("text-p1");
+    expect(page).toContain("text-f1");
+    expect(page).toContain('action="/comments/f1/approve"');
+    expect(page).not.toContain('action="/comments/p1/approve"');
+    expect(page).toContain('action="/comments/p1/reject"');
+    await post("/comments/p1/approve");
+    expect((await env.DB.prepare("SELECT reply_status FROM comments WHERE id = 'p1'").first<any>()).reply_status).toBe("posting");
+    await post("/comments/p1/reject");
+    await post("/comments/f1/approve");
+    const rows = (await env.DB.prepare("SELECT id, reply_status FROM comments ORDER BY id").all<any>()).results;
+    expect(rows).toEqual([{ id: "f1", reply_status: "approved" }, { id: "p1", reply_status: "rejected" }]);
+    expect(await decisions()).toMatchObject([{ kind: "reply", ref: "p1", action: "reject" }, { kind: "reply", ref: "f1", action: "approve" }]);
+  });
+});
+
+describe("file cleanup", () => {
+  it("failed_delete_keeps_key_and_deleted_keys_are_blanked", async () => {
+    const id = await addVideo("awaiting_approval");
+    mockFetch((req) => new Response(null, { status: req.url.includes("short1") ? 403 : 204 }));
+    const res = await post(`/videos/${id}/reject`, { note: "no" });
+    expect(msgOf(res.location)).toContain("1 stored file");
+    const files = JSON.parse((await videoRow(id)).files);
+    expect(files.map((f: any) => f.key)).toEqual(["", "videos/1/short1.mp4", "", ""]);
+  });
+});
+
 describe("settings", () => {
   it("settings_switch_saved", async () => {
     const res = await post("/settings", {

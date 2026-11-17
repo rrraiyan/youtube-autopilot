@@ -9,7 +9,10 @@ const TOPIC_STATUS = ["proposed", "approved", "rejected", "making", "made", "fai
 const VIDEO_STATUS = ["making", "needs_attention", "awaiting_approval", "approved", "rejected", "published"];
 const REPLY_STATUS = ["none", "drafted", "approved", "rejected", "posting", "posted", "failed"];
 const RUN_STATUS = ["started", "ok", "failed"];
-const STUCK_ISSUE = { check: "run", detail: "Run stopped before it finished (timed out or cancelled)." };
+const STUCK_RUN = "Run stopped before it finished (timed out or cancelled).";
+const STUCK_ISSUE = { check: "run", detail: STUCK_RUN };
+// The engine may only move a reply forward; it must never undo what the owner decided on the pages.
+const REPLY_MOVES = ["drafted>approved", "approved>posting", "posting>posted", "posting>failed", "approved>approved"];
 
 const str = (v: unknown, d = ""): string => (typeof v === "string" ? v : d);
 const num = (v: unknown, d = 0): number => (typeof v === "number" && Number.isFinite(v) ? v : d);
@@ -27,7 +30,10 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
   if (denied) return denied;
   const url = new URL(request.url);
   const path = url.pathname;
-  if (request.method === "GET" && path === "/api/state") return state(env);
+  if (request.method === "GET" && path === "/api/state") {
+    await sweepStuck(env);
+    return state(env);
+  }
   if (request.method !== "POST") return json({ error: "not found" }, 404);
   let body: any;
   try {
@@ -106,16 +112,14 @@ async function setTopic(env: Env, id: number, body: any): Promise<Response> {
   return res.meta.changes ? json({ ok: true }) : json({ error: "not found" }, 404);
 }
 
-async function newVideo(env: Env, body: any): Promise<Response> {
-  const topicId = num(body.topic_id, NaN);
-  const profile = str(body.profile).trim();
-  if (!Number.isInteger(topicId) || !profile) return bad("topic_id and profile are required");
+/** Marks videos stuck in `making` and runs stuck in `started` for over 2 hours as failed. */
+async function sweepStuck(env: Env): Promise<void> {
   const stamp = now();
   const cutoff = new Date(Date.now() - 2 * 3600_000).toISOString();
   const stuck = await env.DB.prepare("SELECT id, topic_id, issues FROM videos WHERE status = 'making' AND updated_at < ?")
     .bind(cutoff)
     .all<{ id: number; topic_id: number; issues: string }>();
-  const sweep = stuck.results.flatMap((v) => [
+  const stmts = stuck.results.flatMap((v) => [
     env.DB.prepare("UPDATE videos SET status = 'needs_attention', issues = ?, updated_at = ? WHERE id = ?").bind(
       JSON.stringify([...parseList(v.issues), STUCK_ISSUE]),
       stamp,
@@ -123,12 +127,28 @@ async function newVideo(env: Env, body: any): Promise<Response> {
     ),
     env.DB.prepare("UPDATE topics SET status = 'failed' WHERE id = ?").bind(v.topic_id),
   ]);
+  stmts.push(
+    env.DB.prepare("UPDATE runs SET status = 'failed', detail = ?, last_end = ? WHERE status = 'started' AND last_start < ?").bind(
+      STUCK_RUN,
+      stamp,
+      cutoff,
+    ),
+  );
+  await env.DB.batch(stmts);
+}
+
+async function newVideo(env: Env, body: any): Promise<Response> {
+  const topicId = num(body.topic_id, NaN);
+  const profile = str(body.profile).trim();
+  if (!Number.isInteger(topicId) || !profile) return bad("topic_id and profile are required");
+  const stamp = now();
+  await sweepStuck(env);
   const insert = await env.DB.prepare(
     "INSERT INTO videos (topic_id, profile, created_at, updated_at) VALUES (?, ?, ?, ?)",
   )
     .bind(topicId, profile, stamp, stamp)
     .run();
-  await env.DB.batch([...sweep, env.DB.prepare("UPDATE topics SET status = 'making' WHERE id = ?").bind(topicId)]);
+  await env.DB.prepare("UPDATE topics SET status = 'making' WHERE id = ?").bind(topicId).run();
   return json({ id: insert.meta.last_row_id });
 }
 
@@ -193,6 +213,9 @@ async function addComments(env: Env, body: any): Promise<Response> {
 async function setComment(env: Env, id: string, body: any): Promise<Response> {
   const status = str(body.reply_status);
   if (!REPLY_STATUS.includes(status)) return bad("unknown reply_status");
+  const current = await env.DB.prepare("SELECT reply_status FROM comments WHERE id = ?").bind(id).first<{ reply_status: string }>();
+  if (!current) return json({ error: "not found" }, 404);
+  if (!REPLY_MOVES.includes(`${current.reply_status}>${status}`)) return json({ error: "conflict" }, 409);
   const stamp = now();
   const sets = ["reply_status = ?", "updated_at = ?"];
   const vals: unknown[] = [status, stamp];
@@ -204,8 +227,10 @@ async function setComment(env: Env, id: string, body: any): Promise<Response> {
     sets.push("posted_at = ?");
     vals.push(stamp);
   }
-  const res = await env.DB.prepare(`UPDATE comments SET ${sets.join(", ")} WHERE id = ?`).bind(...vals, id).run();
-  return res.meta.changes ? json({ ok: true }) : json({ error: "not found" }, 404);
+  const res = await env.DB.prepare(`UPDATE comments SET ${sets.join(", ")} WHERE id = ? AND reply_status = ?`)
+    .bind(...vals, id, current.reply_status)
+    .run();
+  return res.meta.changes ? json({ ok: true }) : json({ error: "conflict" }, 409);
 }
 
 async function settings(env: Env, body: any): Promise<Response> {

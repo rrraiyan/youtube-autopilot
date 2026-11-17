@@ -51,11 +51,12 @@ class Maker:
         self.maker_cmds: list[list[str]] = []
         self.aws: list[tuple[list[str], dict]] = []
         self.notes_seen = ""
+        self.fail_upload = "<none>"  # never matches; set to a file name to make its upload fail
 
     def __call__(self, cmd, **kw):
         if cmd[0] == "aws":
             self.aws.append((cmd, kw.get("env")))
-            return SimpleNamespace(returncode=0)
+            return SimpleNamespace(returncode=1 if self.fail_upload in cmd[3] else 0)
         self.maker_cmds.append(cmd)
         self.notes_seen = Path(cmd[cmd.index("--notes") + 1]).read_text(encoding="utf-8")
         code, issues, calls = self.attempts[len(self.maker_cmds) - 1]
@@ -180,3 +181,16 @@ def test_notes_file_has_learned_notes_and_topic_note():
     api = FakeApi(state([topic(1, note="Focus on the border")], notes="Titles: short"))
     make(api, {}, None, run=maker)
     assert "Titles: short" in maker.notes_seen and "Focus on the border" in maker.notes_seen
+
+
+def test_upload_failure_keeps_results_and_flags_media_issue():
+    maker = Maker()
+    maker.fail_upload = "script.json"
+    api = FakeApi(state([topic(1)]))
+    make(api, S3, None, run=maker)
+    fields = api.updates[0][1]
+    assert fields["status"] == "needs_attention" and api.topic_status == [(1, "failed")]
+    assert {"check": "media", "detail": "upload failed: script.json"} in fields["issues"]
+    assert [f["key"] for f in fields["files"]] == ["videos/42/video.mp4", "videos/42/metadata.json", ""]
+    assert fields["slug"] == "topic-1" and fields["script"] == {"title": "T"} and fields["metadata"]["title"] == "T"
+    assert fields["ai_calls"] == 3 and "minutes" in fields

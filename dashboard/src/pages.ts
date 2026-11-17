@@ -250,9 +250,9 @@ async function deleteVideoFiles(env: Env, v: VideoRow): Promise<number> {
   const files = jsonOr<FileEntry[]>(v.files, []);
   const failed = await deleteKeys(env, files.map((f) => f.key));
   await env.DB.prepare("UPDATE videos SET files = ? WHERE id = ?")
-    .bind(JSON.stringify(files.map((f) => ({ ...f, key: "" }))), v.id)
+    .bind(JSON.stringify(files.map((f) => (failed.includes(f.key) ? f : { ...f, key: "" }))), v.id)
     .run();
-  return failed;
+  return failed.length;
 }
 
 async function videoAction(env: Env, id: number, action: string, f: FormData): Promise<Response> {
@@ -320,7 +320,16 @@ async function topicsPage(env: Env, msg: string): Promise<Response> {
       .bind(settings.active_profile)
       .all<any>()
   ).results;
+  const failedTopics = (
+    await env.DB.prepare("SELECT * FROM topics WHERE profile = ? AND status = 'failed' ORDER BY id DESC")
+      .bind(settings.active_profile)
+      .all<any>()
+  ).results;
   let body = `<p class="muted">Profile: ${esc(settings.active_profile)}</p>`;
+  for (const t of failedTopics) {
+    body += `<div class="card"><b>${esc(t.title)}</b> <small class="bad">failed</small>
+${button(`/topics/${t.id}/approve`, "Try again")}</div>`;
+  }
   for (const t of rows) {
     body += `<div class="card"><b>${esc(t.title)}</b> <small>${esc(t.status)}, ${esc(t.source)}, score ${esc(Number(t.score).toFixed(2))}${t.priority ? `, priority ${esc(t.priority)}` : ""}</small>
 <p>${esc(t.detail)}</p>${button(`/topics/${t.id}/approve`, "Approve")}${button(`/topics/${t.id}/reject`, "Reject")}${button(`/topics/${t.id}/next`, "Make next")}${button(`/topics/${t.id}/now`, "Make now")}</div>`;
@@ -376,11 +385,17 @@ async function topicAction(env: Env, id: number, action: string, f: FormData): P
 
 async function commentsPage(env: Env, msg: string): Promise<Response> {
   const rows = (
-    await env.DB.prepare("SELECT * FROM comments WHERE reply_status = 'drafted' ORDER BY published_at").all<any>()
+    await env.DB.prepare("SELECT * FROM comments WHERE reply_status IN ('drafted','posting','failed') ORDER BY published_at").all<any>()
   ).results;
   let body = "";
   for (const c of rows) {
     const q = encodeURIComponent(c.id);
+    if (c.reply_status !== "drafted") {
+      const stuck = c.reply_status === "posting";
+      body += `<div class="card"><b>${esc(c.author)}</b> <small class="bad">${stuck ? "stuck while posting (check YouTube first)" : "could not be posted"}</small><p>${esc(c.text)}</p>
+<p>${esc(c.reply || c.draft)}</p>${stuck ? "" : button(`/comments/${q}/approve`, "Approve again")}${button(`/comments/${q}/reject`, "Dismiss")}</div>`;
+      continue;
+    }
     body += `<div class="card"><b>${esc(c.author)}</b> <small>${esc(c.category)}</small><p>${esc(c.text)}</p>
 <form method="post" action="/comments/${q}/edit"><label>Reply<textarea name="reply">${esc(c.reply || c.draft)}</textarea></label><button>Save edit</button></form>
 ${button(`/comments/${q}/approve`, "Approve")}${button(`/comments/${q}/reject`, "Reject")}</div>`;
@@ -392,7 +407,8 @@ async function commentAction(env: Env, id: string, action: string, f: FormData):
   const c = await env.DB.prepare("SELECT * FROM comments WHERE id = ?").bind(id).first<any>();
   if (!c) return new Response("Not found", { status: 404 });
   const stamp = now();
-  if (c.reply_status !== "drafted") return redirect("/comments", "That reply is no longer waiting.");
+  const open = action === "reject" ? ["drafted", "posting", "failed"] : action === "approve" ? ["drafted", "failed"] : ["drafted"];
+  if (!open.includes(c.reply_status)) return redirect("/comments", "That reply is no longer waiting.");
   const current = c.reply || c.draft;
   if (action === "edit") {
     const text = field(f, "reply").trim();

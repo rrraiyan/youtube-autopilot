@@ -3,6 +3,10 @@ from collections.abc import Callable
 import httpx
 
 
+class Conflict(RuntimeError):
+    """The dashboard refused a change because the owner (or an earlier step) already moved the item on."""
+
+
 class Api:
     def __init__(self, base_url: str, token: str, client: httpx.Client):
         self._base = base_url.rstrip("/")
@@ -11,9 +15,17 @@ class Api:
 
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
         r = self._client.request(method, self._base + path, json=body, headers=self._headers)
+        if r.status_code == 409:
+            raise Conflict(f"dashboard API {path}: 409")
         if not r.is_success:
             raise RuntimeError(f"dashboard API {path}: {r.status_code}")
-        return r.json()
+        try:
+            return r.json()
+        except ValueError:
+            raise RuntimeError(
+                f"dashboard API {path}: got a non-JSON reply (a login page?). "
+                "Check the Cloudflare Access Bypass rule for /api/*"
+            ) from None
 
     def state(self) -> dict:
         return self._call("GET", "/api/state")
@@ -22,7 +34,7 @@ class Api:
         return self._call("POST", "/api/topics", {"topics": topics})["added"]
 
     def set_topic(self, topic_id: int, status: str, note: str = "") -> None:
-        self._call("POST", f"/api/topics/{topic_id}", {"status": status, "note": note})
+        self._call("POST", f"/api/topics/{topic_id}", {"status": status, **({"note": note} if note else {})})
 
     def new_video(self, topic_id: int, profile: str) -> int:
         return self._call("POST", "/api/videos", {"topic_id": topic_id, "profile": profile})["id"]

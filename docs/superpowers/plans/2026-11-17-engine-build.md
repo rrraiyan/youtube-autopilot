@@ -80,13 +80,13 @@ Settings keys and defaults: `active_profile`=`geography`; `keywords:<profile>`=`
 
 | Method, path | Body / result |
 | --- | --- |
-| `GET /api/state` | `{settings: {key: value}` with defaults filled, `topics`: approved or proposed topics of the active profile, `videos`: `[{id, youtube_url}]` with youtube_url set and updated within 30 days, `replies`: `[{id, video_id, category, text, reply_status, reply}]` for reply_status `approved` or `drafted` (`reply` is the text to post: `reply`, or `draft` when `reply` is empty), `known_comment_ids`: all comment ids, `replies_posted_today`: count with `posted_at` on today's UTC date, `decisions`: last 50 newest first}` |
+| `GET /api/state` | first runs the same stuck sweep as `POST /api/videos` (also marks `runs` with status `started` and `last_start` over 2 hours old as `failed`, detail "Run stopped before it finished (timed out or cancelled)."); then returns `{settings: {key: value}` with defaults filled, `topics`: approved or proposed topics of the active profile, `videos`: `[{id, youtube_url}]` with youtube_url set and updated within 30 days, `replies`: `[{id, video_id, category, text, reply_status, reply}]` for reply_status `approved` or `drafted` (`reply` is the text to post: `reply`, or `draft` when `reply` is empty), `known_comment_ids`: all comment ids, `replies_posted_today`: count with `posted_at` on today's UTC date, `decisions`: last 50 newest first}` |
 | `POST /api/topics` | `{topics: [{profile, title, source, detail, score}]}` → `{added: n}`; duplicates ignored |
 | `POST /api/topics/{id}` | `{status, note?}` → `{ok: true}` |
 | `POST /api/videos` | `{topic_id, profile}` → `{id}`; first marks every video `making` with `updated_at` older than 2 hours as `needs_attention` with issue `{check: "run", detail: "Run stopped before it finished (timed out or cancelled)."}` and its topic `failed`; then inserts and sets the topic `making` |
 | `POST /api/videos/{id}` | any of `{slug, status, issues, metadata, script, files, ai_calls, minutes}` → `{ok: true}`; status `awaiting_approval` with `video_approval=off` and empty issues is stored as `approved` |
 | `POST /api/comments` | `{comments: [{id, video_id, author, text, likes, published_at, category, draft}]}` → `{added: n}`; existing ids are left unchanged; a non-empty draft gives `reply_status=drafted` |
-| `POST /api/comments/{id}` | `{reply_status, reply?}` → `{ok: true}`; `posted` also sets `posted_at` |
+| `POST /api/comments/{id}` | `{reply_status, reply?}` → `{ok: true}`; `posted` also sets `posted_at`; only drafted→approved, approved→posting, posting→posted, posting→failed, approved→approved are allowed, anything else → 409 `{error: "conflict"}` and nothing changes (the engine must not override owner decisions) |
 | `POST /api/settings` | `{key: "learned_notes", value}` → `{ok: true}`; any other key → 400 (a leaked engine token must not turn approvals off) |
 | `POST /api/runs/{job}` | `{status: started|ok|failed, detail?}` → `{ok: true}`; `started` sets `last_start`, others set `last_end` |
 

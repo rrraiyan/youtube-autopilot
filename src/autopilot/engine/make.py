@@ -59,6 +59,13 @@ def run_maker(topic: dict, notes_file: Path, out: Path, run=subprocess.run) -> t
     raise AssertionError("unreachable")
 
 
+class UploadFailed(RuntimeError):
+    def __init__(self, file: str, code: int, files: list[dict]):
+        super().__init__(f"upload of {file} failed (aws exit {code})")
+        self.file = file
+        self.files = files  # every file; key is empty for those that did not upload
+
+
 def upload(package: Path, outputs: list[dict], video_id: int, env: Mapping[str, str], run=subprocess.run) -> list[dict]:
     files = [*outputs, {"file": "metadata.json", "role": "metadata"}, {"file": "script.json", "role": "script"}]
     if not all(env.get(k) for k in S3_KEYS):
@@ -78,7 +85,8 @@ def upload(package: Path, outputs: list[dict], video_id: int, env: Mapping[str, 
                "--endpoint-url", env["S3_ENDPOINT"]]
         code = run(cmd, env=sub_env, check=False).returncode
         if code != 0:
-            raise RuntimeError(f"upload of {f['file']} failed (aws exit {code})")
+            rest = [{**g, "key": ""} for g in files[len(done):]]
+            raise UploadFailed(f["file"], code, [*done, *rest])
         done.append({**f, "key": key})
     return done
 
@@ -98,7 +106,11 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
             )
             metadata = _read(package / "metadata.json") if package else None
             script = _read(package / "script.json") if package else None
-            files = upload(package, metadata.get("outputs", []), video, env, run) if metadata else []
+            try:
+                files = upload(package, metadata.get("outputs", []), video, env, run) if metadata else []
+            except UploadFailed as e:
+                files = e.files
+                issues = [*issues, {"check": "media", "detail": f"upload failed: {e.file}"}]
             status = "needs_attention" if issues else "awaiting_approval"
             minutes = (now() - started) / 60
             api.update_video(
@@ -114,6 +126,6 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
             pass
         raise
     detail = f"Video {video} ({topic['title']}): {status}, {len(issues)} issues, AI calls: {calls}, {minutes:.1f} min"
-    if files and not files[0]["key"]:
+    if files and not all(env.get(k) for k in S3_KEYS):
         detail += "; S3 settings missing, files stayed on the runner"
     return detail

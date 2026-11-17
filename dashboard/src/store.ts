@@ -25,17 +25,16 @@ export async function signedUrl(env: Env, key: string, seconds = 3600): Promise<
   return signed.url;
 }
 
-/** Deletes objects; returns how many deletes failed (shortcut: failures are counted, not retried). */
-export async function deleteKeys(env: Env, keys: string[]): Promise<number> {
+/** Deletes objects; returns the keys whose delete failed (shortcut: failures are reported, not retried). */
+export async function deleteKeys(env: Env, keys: string[]): Promise<string[]> {
   const c = client(env);
-  if (!c) return 0;
+  if (!c) return [];
+  const wanted = keys.filter((k) => k);
   const results = await Promise.allSettled(
-    keys
-      .filter((k) => k)
-      .map(async (k) => {
-        const res = await c.aws.fetch(objectUrl(c.base, k), { method: "DELETE" });
-        if (!res.ok && res.status !== 404) throw new Error(String(res.status));
-      }),
+    wanted.map(async (k) => {
+      const res = await c.aws.fetch(objectUrl(c.base, k), { method: "DELETE" });
+      if (!res.ok && res.status !== 404) throw new Error(String(res.status));
+    }),
   );
-  return results.filter((r) => r.status === "rejected").length;
+  return wanted.filter((_, i) => results[i].status === "rejected");
 }

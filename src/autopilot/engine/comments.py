@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 
-from autopilot.engine.api import Api
+from autopilot.engine.api import Api, Conflict
 from autopilot.engine.trends import ROOT
 from autopilot.llm import LLM
 
@@ -143,33 +143,42 @@ def run_comments(api: Api, llm: LLM, client: httpx.Client, env: Mapping[str, str
     token: list[str] = []  # filled on first use, so one refresh serves the whole run
     posted = failed = 0
 
-    def post_all(replies: list[dict]) -> None:
-        nonlocal posted, failed
-        if not replies:
-            return
+    def ensure_token() -> bool:
         keys = ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN")
+        note = ""
         if not all(env.get(k) for k in keys):
             note = "replies waiting for YouTube sign-in"
-        else:
-            note = ""
-            if not token:
-                try:
-                    token.append(access_token(client, *(env[k] for k in keys)))
-                except SignInExpired:
-                    note = "YouTube sign-in expired: run the auth command again"
-        if note:
-            if note not in detail:
-                detail.append(note)
+        elif not token:
+            try:
+                token.append(access_token(client, *(env[k] for k in keys)))
+            except SignInExpired:
+                note = "YouTube sign-in expired: run the auth command again"
+        if note and note not in detail:
+            detail.append(note)
+        return not note
+
+    def post_all(replies: list[dict]) -> None:
+        nonlocal posted, failed
+        if not replies or not ensure_token():
             return
         for r in replies:
-            api.set_comment(r["id"], "posting", r["reply"])  # shortcut: a crash after this is never retried by code
+            try:
+                api.set_comment(r["id"], "posting", r["reply"])  # shortcut: a crash after this is never retried by code
+            except Conflict:
+                continue  # the owner changed it meanwhile: leave it alone
             try:
                 post_reply(client, token[0], r["id"], r["reply"])
             except Exception:
-                api.set_comment(r["id"], "failed", r["reply"])
+                try:
+                    api.set_comment(r["id"], "failed", r["reply"])
+                except Conflict:
+                    pass
                 failed += 1
             else:
-                api.set_comment(r["id"], "posted", r["reply"])
+                try:
+                    api.set_comment(r["id"], "posted", r["reply"])
+                except Conflict:
+                    pass  # it is on YouTube either way
                 posted += 1
 
     post_all([r for r in state["replies"] if r["reply_status"] == "approved"])
@@ -222,9 +231,15 @@ def run_comments(api: Api, llm: LLM, client: httpx.Client, env: Mapping[str, str
             r for r in state["replies"] if r["reply_status"] == "drafted"
         ] + new_replies
         chosen = [r for r in drafted if safe_to_autopost(r, r["reply"])][: max(room, 0)]
-        for r in chosen:
-            api.set_comment(r["id"], "approved", r["reply"])
-        post_all(chosen)
+        if chosen and ensure_token():  # never auto-approve without a working sign-in: approvals would pile up past the cap
+            approved = []
+            for r in chosen:
+                try:
+                    api.set_comment(r["id"], "approved", r["reply"])
+                except Conflict:
+                    continue
+                approved.append(r)
+            post_all(approved)
 
     detail.append(f"{added} new comments, {topics} topics proposed, {posted} replies posted, {failed} failed; AI calls: {llm.calls}")
     return "; ".join(detail)

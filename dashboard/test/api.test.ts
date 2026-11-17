@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { setSetting } from "../src/db";
 import { deleteKeys, signedUrl } from "../src/store";
@@ -58,6 +58,17 @@ describe("topics", () => {
   });
 });
 
+describe("topics note", () => {
+  it("topic_status_without_note_keeps_note", async () => {
+    await post("/api/topics", { topics: [topic("A")] });
+    const t = (await state()).topics[0];
+    await post(`/api/topics/${t.id}`, { status: "approved", note: "keep me" });
+    await post(`/api/topics/${t.id}`, { status: "made" });
+    const row = await env.DB.prepare("SELECT status, note FROM topics WHERE id = ?").bind(t.id).first<any>();
+    expect(row).toEqual({ status: "made", note: "keep me" });
+  });
+});
+
 describe("videos", () => {
   it("video_auto_approved_when_approval_off_and_no_issues", async () => {
     await setSetting(env, "video_approval", "off");
@@ -104,6 +115,21 @@ describe("videos", () => {
     expect(fresh.status).toBe("making");
   });
 
+  it("state_sweeps_stuck_videos_and_runs", async () => {
+    const { topicId, videoId } = await newTopicAndVideo("Old");
+    const old = new Date(Date.now() - 3 * 3600_000).toISOString();
+    await env.DB.prepare("UPDATE videos SET updated_at = ? WHERE id = ?").bind(old, videoId).run();
+    await env.DB.prepare("INSERT INTO runs (job, last_start, status) VALUES ('make', ?, 'started')").bind(old).run();
+    await env.DB.prepare("INSERT INTO runs (job, last_start, status) VALUES ('trends', ?, 'started')").bind(new Date().toISOString()).run();
+    await state();
+    const v = await env.DB.prepare("SELECT status FROM videos WHERE id = ?").bind(videoId).first<any>();
+    expect(v.status).toBe("needs_attention");
+    expect((await env.DB.prepare("SELECT status FROM topics WHERE id = ?").bind(topicId).first<any>()).status).toBe("failed");
+    const make = await env.DB.prepare("SELECT status, detail FROM runs WHERE job = 'make'").first<any>();
+    expect(make).toEqual({ status: "failed", detail: "Run stopped before it finished (timed out or cancelled)." });
+    expect((await env.DB.prepare("SELECT status FROM runs WHERE job = 'trends'").first<any>()).status).toBe("started");
+  });
+
   it("video_fields_are_stored", async () => {
     const { videoId } = await newTopicAndVideo();
     await post(`/api/videos/${videoId}`, {
@@ -135,6 +161,7 @@ describe("comments", () => {
   it("empty_reply_does_not_clear_stored_reply", async () => {
     await post("/api/comments", { comments: [comment("c1")] });
     await post("/api/comments/c1", { reply_status: "approved", reply: "Edited" });
+    await post("/api/comments/c1", { reply_status: "posting" });
     await post("/api/comments/c1", { reply_status: "posted", reply: "" });
     const row = await env.DB.prepare("SELECT reply, reply_status FROM comments WHERE id = 'c1'").first<any>();
     expect(row).toEqual({ reply: "Edited", reply_status: "posted" });
@@ -142,8 +169,28 @@ describe("comments", () => {
 
   it("posted_sets_posted_at_and_counts_today", async () => {
     await post("/api/comments", { comments: [comment("c1")] });
+    await post("/api/comments/c1", { reply_status: "approved" });
+    await post("/api/comments/c1", { reply_status: "posting" });
     await post("/api/comments/c1", { reply_status: "posted" });
     expect((await state()).replies_posted_today).toBe(1);
+  });
+
+  it("engine_cannot_override_owner_decisions", async () => {
+    await post("/api/comments", { comments: [comment("c1")] });
+    await env.DB.prepare("UPDATE comments SET reply_status = 'rejected' WHERE id = 'c1'").run();
+    for (const status of ["approved", "posting", "posted", "drafted"]) {
+      const res = await post("/api/comments/c1", { reply_status: status, reply: "x" });
+      expect(res).toEqual({ status: 409, data: { error: "conflict" } });
+    }
+    const row = await env.DB.prepare("SELECT reply, reply_status FROM comments WHERE id = 'c1'").first<any>();
+    expect(row).toEqual({ reply: "", reply_status: "rejected" });
+    await post("/api/comments", { comments: [comment("c2")] });
+    expect((await post("/api/comments/c2", { reply_status: "posted" })).status).toBe(409);
+    expect((await post("/api/comments/c2", { reply_status: "approved" })).status).toBe(200);
+    expect((await post("/api/comments/c2", { reply_status: "approved" })).status).toBe(200);
+    expect((await post("/api/comments/c2", { reply_status: "posting" })).status).toBe(200);
+    expect((await post("/api/comments/c2", { reply_status: "failed" })).status).toBe(200);
+    expect((await post("/api/comments/nope", { reply_status: "approved" })).status).toBe(404);
   });
 });
 
@@ -174,7 +221,7 @@ describe("state", () => {
     await env.DB.prepare("UPDATE videos SET youtube_url = 'https://youtu.be/abcdefghijk' WHERE id = ?").bind(videoId).run();
     expect((await state()).videos).toEqual([{ id: videoId, youtube_url: "https://youtu.be/abcdefghijk" }]);
     const old = new Date(Date.now() - 31 * 86400_000).toISOString();
-    await env.DB.prepare("UPDATE videos SET updated_at = ? WHERE id = ?").bind(old, videoId).run();
+    await env.DB.prepare("UPDATE videos SET status = 'published', updated_at = ? WHERE id = ?").bind(old, videoId).run();
     expect((await state()).videos).toEqual([]);
   });
 });
@@ -204,6 +251,14 @@ describe("store", () => {
   it("missing_s3_settings_gives_empty_link_and_no_delete", async () => {
     const bare = { ...env, S3_ENDPOINT: "" };
     expect(await signedUrl(bare, "k")).toBe("");
-    expect(await deleteKeys(bare, ["k"])).toBe(0);
+    expect(await deleteKeys(bare, ["k"])).toEqual([]);
+  });
+
+  it("delete_keys_returns_failed_keys", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+      new Response(null, { status: String((input as Request).url ?? input).includes("bad") ? 403 : 204 }),
+    );
+    expect(await deleteKeys(env, ["videos/1/ok.mp4", "", "videos/1/bad.mp4"])).toEqual(["videos/1/bad.mp4"]);
+    vi.restoreAllMocks();
   });
 });

@@ -3,6 +3,7 @@ from datetime import datetime
 
 import httpx
 
+from autopilot.engine.api import Conflict
 from autopilot.engine.comments import (
     classify, fetch_comments, run_comments, safe_to_autopost, video_id,
 )
@@ -21,7 +22,8 @@ def thread(cid, text, channel="UCme", author_channel="UCfan", likes=0, published
 
 
 class FakeApi:
-    def __init__(self, replies=(), known=(), posted_today=0, settings=None, videos=None):
+    def __init__(self, replies=(), known=(), posted_today=0, settings=None, videos=None, conflicts=()):
+        self.conflicts = set(conflicts)
         self.settings = {"active_profile": "geography", "reply_approval": "on", "reply_daily_cap": "20",
                          "learned_notes": "", **(settings or {})}
         self.replies = [dict(r) for r in replies]
@@ -37,6 +39,8 @@ class FakeApi:
                 "known_comment_ids": self.known, "replies_posted_today": self.posted_today, "topics": [], "decisions": []}
 
     def set_comment(self, cid, status, reply=""):
+        if cid in self.conflicts:
+            raise Conflict("409")
         self.events.append(("set", cid, status))
         for r in self.replies:
             if r["id"] == cid:
@@ -190,3 +194,23 @@ def test_known_comments_not_reclassified():
     llm = FakeLLM([])
     run_comments(api, llm, net.client, {"YOUTUBE_API_KEY": "k"}, NOW)
     assert llm.calls == 0 and api.added_comments == []
+
+
+def test_auto_mode_without_token_approves_nothing():
+    api = FakeApi(replies=[reply("t1", "drafted")], settings={"reply_approval": "off"})
+    net = Net(token_status=400, token_error="invalid_grant")
+    detail = run_comments(api, FakeLLM([]), net.client, dict(OAUTH), NOW)
+    assert api.events == [] and api.replies[0]["reply_status"] == "drafted"
+    assert "sign-in expired" in detail
+    api = FakeApi(replies=[reply("t1", "drafted")], settings={"reply_approval": "off"})
+    run_comments(api, FakeLLM([]), Net().client, {}, NOW)
+    assert api.events == []
+
+
+def test_conflict_skips_reply_and_continues():
+    api = FakeApi(replies=[reply("c1"), reply("c2")], conflicts=["c1"])
+    net = Net()
+    detail = run_comments(api, FakeLLM([]), net.client, dict(OAUTH), NOW)
+    assert net.calls.count("post") == 1 and "1 replies posted" in detail
+    assert api.events == [("set", "c2", "posting"), ("set", "c2", "posted")] or ("set", "c2", "posted") in api.events
+    assert api.replies[0]["reply_status"] == "approved"

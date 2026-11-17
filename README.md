@@ -71,6 +71,18 @@ The folder is `out/<topic-as-words-and-hyphens>/`.
 4. If you see a message about a missing variable, add that key (see above).
 5. If the program crashes, it prints one line starting "Run failed:" and writes the same text to `issues.json`.
 
+## The engine (dashboard and scheduled jobs)
+
+Around the video maker sits an engine that runs on free cloud services. A small Cloudflare Worker in `dashboard/` is the phone-friendly dashboard: a queue of topics, videos waiting for your approval, and viewers' comments with drafted replies. Python jobs (`python -m autopilot.engine trends|comments|make|learn|auth`) run in GitHub Actions: they scan trends for topic ideas, read comments and draft replies, make a video each week, and learn from what you approve or reject. Nothing is uploaded to YouTube for you.
+
+To put it online, follow `docs/setup-guide.md`.
+
+Commands on your computer:
+
+- Dashboard tests: `cd dashboard && npm test`
+- Dashboard on your computer: `cd dashboard && npx wrangler dev`
+- Try the trend scanner: `uv run python -m autopilot.engine trends` (needs `DASHBOARD_URL`, `ENGINE_TOKEN` and `GEMINI_API_KEY` set)
+
 ## Known limits
 
 - The check for a script too similar to an earlier video only looks at packages still in `out/`, which is empty on every GitHub run. A real history comes later with stored packages.

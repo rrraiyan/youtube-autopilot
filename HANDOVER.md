@@ -1,5 +1,13 @@
 # Handover
 
+> **Update, 17 November 2026 (branch `feat/engine`):** the engine is built: a Cloudflare Worker dashboard in `dashboard/` and Python jobs `python -m autopilot.engine <trends|comments|make|learn|auth>`, run by `.github/workflows/engine-daily.yml` and `engine-make.yml`. Setup steps for the owner are in `docs/setup-guide.md`; nothing is deployed yet and the cloud steps are untried. Known limits:
+> - The duplicate-video check sees nothing on cloud runs (packages are not kept on the runner).
+> - Gemini free-tier daily limits are not verified.
+> - YouTube upload stays manual until Google's audit.
+> - The `auth` command (YouTube sign-in) is untested against Google.
+> - R2 may ask for a card, and the Cloudflare Access bypass for `/api/*` is not tested (both in the guide).
+> - Schedules and "Make now" work only after the workflows are on `main`; merging needs the owner's go-ahead.
+
 > **Update, 17 November 2026 (branch `improve-quality-and-engine`):** the niche moved from shipping to three profiles, and Quality Step 1 plus real photos are built. Read `docs/2026-11-17-handover-for-raiyan.md` first. The text below is the earlier status and still describes the original engine.
 
 Status on 2026-11-17. Read this first, then `README.md` (how to run) and `docs/2026-11-16-design-and-action-plan.md` (the full design and phases).

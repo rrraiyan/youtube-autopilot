@@ -1,0 +1,46 @@
+name: Engine daily
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-daily
+  cancel-in-progress: false
+
+jobs:
+  daily:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+      ENGINE_TOKEN: ${{ secrets.ENGINE_TOKEN }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+      YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+      YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+      YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+      WIKIMEDIA_CONTACT: ${{ secrets.WIKIMEDIA_CONTACT }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync
+      - name: Scan trends
+        run: uv run python -m autopilot.engine trends
+      - name: Read and answer comments
+        if: always()
+        run: uv run python -m autopilot.engine comments
+      - name: Learn from decisions (Sundays only)
+        if: always()
+        run: |
+          if [ "$(date -u +%u)" = "7" ]; then
+            uv run python -m autopilot.engine learn
+          else
+            echo "Not Sunday (UTC); skipping learn."
+          fi

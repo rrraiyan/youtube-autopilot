@@ -3,8 +3,7 @@ import json
 from autopilot.checks import MIN_WORDS
 from autopilot.llm import LLM
 from autopilot.models import Script, Source
-
-SOURCE_CHARS = 6000
+from autopilot.research import passages
 
 PROMPT = """You write scripts for a YouTube channel. Follow the channel playbook.
 
@@ -13,14 +12,14 @@ PLAYBOOK:
 
 TOPIC: {topic}
 
-SOURCES (use only these):
+SOURCES (use only these; a line [...] marks text left out, so a quote must never cross a [...] line):
 {sources}
-
+{questions}
 Rules:
 - Take the channel's angle from the playbook; do not just summarise the sources.
 - 8 or 9 sections, each 120 to 170 words of narration, 950 to 1,500 words in total. Count the words of each section before answering; short sections are rejected.
 - Each claim's "quote" must be copied word for word from the text of the source at its "source_url".
-- Use only the sources given.
+- Use only the sources given. Every claim's "source_url" must be one of the URLs above.
 - Every section needs at least one claim.
 - "visual_query" is 2 to 4 plain words for a stock-video search.
 - "heading" is 2 to 5 words naming the section's idea; it is shown on screen when the section starts.
@@ -63,11 +62,13 @@ def _parse(answer: str) -> Script:
     return Script.from_dict(json.loads(text))
 
 
-def write_script(topic: str, sources: list[Source], playbook: str, llm: LLM) -> Script:
+def write_script(topic: str, sources: list[Source], playbook: str, llm: LLM, questions: list[dict] = ()) -> Script:
+    asked = "\n".join(f"- {q['question']}" for q in questions)
     prompt = PROMPT.format(
         playbook=playbook,
         topic=topic,
-        sources="\n\n".join(f"URL: {s.url}\n{s.text[:SOURCE_CHARS]}" for s in sources),
+        sources=passages(sources, questions),
+        questions=f"\nQUESTIONS (make sure the script answers these):\n{asked}\n" if asked else "",
         shape=json.dumps(SHAPE, indent=2),
     )
     problem = None

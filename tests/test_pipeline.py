@@ -74,7 +74,7 @@ def test_slugify_empty_gives_video():
 
 
 def test_happy_path_writes_video_shorts_and_metadata(tmp_path):
-    llm = FakeLLM([script_json(), "[]"])
+    llm = FakeLLM(["[]", script_json(), "[]"])  # changed with Step 2: plan answer first
     out_dir, issues = run(tmp_path, llm, FakeVoice())
     assert issues == []
     assert out_dir == tmp_path / "out" / "black-holes"
@@ -88,7 +88,7 @@ def test_happy_path_writes_video_shorts_and_metadata(tmp_path):
     assert metadata["tags"] == ["space"]
     assert metadata["thumbnail_text"] == "BLACK HOLES"
     assert metadata["altered_or_synthetic"] is True
-    assert metadata["llm_calls"] == 2
+    assert metadata["llm_calls"] == 3  # changed with Step 2: the research plan is one more call
     shorts = [o["file"] for o in metadata["outputs"] if o["role"] == "short"]
     assert len(shorts) == 2 and shorts[0] == "short_0.mp4"
     assert sorted(p.name for p in out_dir.glob("short_*.mp4")) == sorted(shorts)
@@ -99,7 +99,7 @@ def test_script_issue_skips_rendering(tmp_path):
     earlier.mkdir(parents=True)
     (earlier / "script.json").write_text(script_json("Other"), encoding="utf-8")
     voice = FakeVoice()
-    out_dir, issues = run(tmp_path, FakeLLM([script_json(), "[]"]), voice)
+    out_dir, issues = run(tmp_path, FakeLLM(["[]", script_json(), "[]"]), voice)  # changed with Step 2: plan answer first
     assert [i.check for i in issues] == ["similarity"]
     assert voice.calls == 0
     assert not (out_dir / "video.mp4").exists()
@@ -113,7 +113,7 @@ def test_metadata_lists_sources_and_footage_credits(tmp_path):
         check=True,
     )
     clip = Clip(clip_file, "http://pexels.example/v/1", "Ann Author")
-    out_dir, issues = run(tmp_path, FakeLLM([script_json(), "[]"]), FakeVoice(), lambda *args: clip)
+    out_dir, issues = run(tmp_path, FakeLLM(["[]", script_json(), "[]"]), FakeVoice(), lambda *args: clip)  # changed with Step 2: plan answer first
     assert issues == []
     description = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))["description"]
     assert description.startswith("All about black holes.")
@@ -122,10 +122,10 @@ def test_metadata_lists_sources_and_footage_credits(tmp_path):
 
 
 def test_rerun_overwrites_cleanly(tmp_path):
-    out_dir, issues = run(tmp_path, FakeLLM([script_json(), "[]"]), FakeVoice())
+    out_dir, issues = run(tmp_path, FakeLLM(["[]", script_json(), "[]"]), FakeVoice())  # changed with Step 2: plan answer first
     assert issues == []
     (out_dir / "short_5.mp4").write_bytes(b"stale")
-    out_dir, issues = run(tmp_path, FakeLLM([script_json(), "[]"]), FakeVoice())
+    out_dir, issues = run(tmp_path, FakeLLM(["[]", script_json(), "[]"]), FakeVoice())  # changed with Step 2: plan answer first
     assert issues == []
     expected = [o["file"] for o in json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))["outputs"][1:]]
     assert sorted(p.name for p in out_dir.glob("short_*.mp4")) == sorted(expected)
@@ -188,7 +188,7 @@ def test_rerun_removes_stale_issues_and_metadata(tmp_path):
     (out_dir / "issues.json").write_text("[]", encoding="utf-8")
     (out_dir / "metadata.json").write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError):
-        run(tmp_path, FakeLLM(["not json", "still not json"]), FakeVoice())
+        run(tmp_path, FakeLLM(["[]", "not json", "still not json"]), FakeVoice())  # changed with Step 2: plan answer first
     assert not (out_dir / "issues.json").exists()
     assert not (out_dir / "metadata.json").exists()
 
@@ -205,7 +205,7 @@ def test_shorts_still_made_when_every_section_is_over_a_minute(tmp_path):
                 w.writeframes(bytes(2 * 24000 * 5))  # 5 seconds a sentence: sections of 70+ seconds
             return 5.0
 
-    out_dir, issues = run(tmp_path, FakeLLM([script_json(), "[]"]), SlowVoice())
+    out_dir, issues = run(tmp_path, FakeLLM(["[]", script_json(), "[]"]), SlowVoice())  # changed with Step 2: plan answer first
     assert issues == []
     names = sorted(p.name for p in out_dir.glob("short_*.mp4"))
     assert names == ["short_0.mp4", "short_1.mp4"]

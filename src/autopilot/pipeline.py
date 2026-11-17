@@ -13,7 +13,7 @@ from autopilot.llm import LLM
 from autopilot.models import Clip, Issue, Script, Source
 from autopilot.package import slugify, write_package
 from autopilot.render import STILLS, Overlay, Shot, concat, render_window
-from autopilot.research import fetch_sources
+from autopilot.research import STOPWORDS, content_words as _words, fetch_sources, research_plan
 from autopilot.script import write_script
 from autopilot.voice import Voice, join_wavs, wav_seconds
 
@@ -50,8 +50,9 @@ def make_video(
     out_dir = out_root / slugify(topic)
     _clear_outputs(out_dir)
 
-    sources = fetch_sources(topic, urls, cache_dir, client)
-    script = write_script(topic, sources, playbook, llm)
+    questions = research_plan(topic, playbook, llm)
+    sources = fetch_sources(topic, urls, cache_dir, client, questions)
+    script = write_script(topic, sources, playbook, llm, questions)
     # shortcut: compares only against packages still in out/, which is empty on every cloud run; real history arrives with Phase 3 storage
     issues = [
         *check_claims(script, sources),
@@ -75,26 +76,6 @@ def load_package(folder: Path) -> tuple[Script, list[Source]]:
         url, _, text = path.read_text(encoding="utf-8").partition("\n\n")
         sources.append(Source(url, url, text))
     return script, sources
-
-
-STOPWORDS = frozenset(
-    "the and that this with from into over under than then they them their there these those what when where which "
-    "while who why how about after before because been being were was are for not but its has have had can could "
-    "would should will just only also very more most much many some such each every other one two three our your you "
-    "his her him she all any out off onto upon like make made makes way ways even still yet across around between "
-    "through during without within against along among behind below beside beyond toward towards".split()
-)
-
-
-def _words(text: str) -> set[str]:
-    """Content words: lower case, 3+ letters, no filler words, plurals made singular."""
-    words = set()
-    for w in re.findall(r"[a-z]+", text.lower()):
-        if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
-            w = w[:-1]
-        if len(w) > 2 and w not in STOPWORDS:
-            words.add(w)
-    return words
 
 
 def _names(text: str) -> bool:

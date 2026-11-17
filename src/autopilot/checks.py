@@ -99,11 +99,15 @@ def check_limits(script: Script) -> list[Issue]:
     return issues
 
 
+def parse_json(answer: str):
+    """JSON from a model's answer, with any ``` fence removed."""
+    return json.loads(re.sub(r"^```\w*\s*|\s*```$", "", answer.strip()))
+
+
 def check_policy(script: Script, llm: LLM) -> list[Issue]:
     answer = llm.complete(POLICY_PROMPT.format(title=script.title, narration=script.narration()))
-    text = re.sub(r"^```\w*\s*|\s*```$", "", answer.strip())
     try:
-        return [Issue("policy", str(item["detail"])) for item in json.loads(text)]
+        return [Issue("policy", str(item["detail"])) for item in parse_json(answer)]
     except (ValueError, TypeError, KeyError):
         return [Issue("policy", "policy check unreadable")]
 

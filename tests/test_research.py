@@ -3,7 +3,9 @@ import hashlib
 import httpx
 import pytest
 
-from autopilot.research import fetch_sources
+from autopilot.models import Source
+from autopilot.research import fetch_sources, passages, research_plan
+from fakes import FakeLLM
 
 API = "en.wikipedia.org"
 
@@ -80,3 +82,77 @@ def test_empty_text_source_is_skipped_and_not_cached(tmp_path):
     out = fetch_sources("t", ["http://empty.test/", "http://ok.test/"], tmp_path, client(handler))
     assert [s.url for s in out] == ["http://ok.test/"]
     assert len(list(tmp_path.glob("*.txt"))) == 1
+
+
+def test_plan_parses_questions():
+    llm = FakeLLM(['```json\n[{"question": "Why is it dark?", "search": "dark matter"}, {"question": 5}, {"x": 1}]\n```'])
+    # entries that are not question/search pairs make the whole answer unreadable
+    assert research_plan("t", "playbook", llm) == []
+    llm = FakeLLM(['```json\n[{"question": "Why is it dark?", "search": "dark matter"}]\n```'])
+    assert research_plan("t", "playbook", llm) == [{"question": "Why is it dark?", "search": "dark matter"}]
+    assert "playbook" in llm.prompts[0]
+
+
+def test_plan_unreadable_gives_empty():
+    for answer in ("not json", '{"question": "x"}', "[1, 2]"):
+        assert research_plan("t", "p", FakeLLM([answer])) == []
+
+
+def test_questions_add_wikipedia_titles_capped(tmp_path):
+    searched = []
+
+    def handler(request):
+        q = request.url.params
+        if q.get("list") == "search":
+            searched.append((q["srsearch"], q["srlimit"]))
+            n = len(searched)
+            hits = [{"title": f"T{n}a"}, {"title": f"T{n}b"}, {"title": f"T{n}c"}][: int(q["srlimit"])]
+            return httpx.Response(200, json={"query": {"search": hits}})
+        return httpx.Response(200, json={"query": {"pages": {"1": {"extract": f"Text {q['titles']}"}}}})
+
+    questions = [{"question": f"q{i}", "search": f"s{i}"} for i in range(10)]
+    out = fetch_sources("topic", [], tmp_path, client(handler), questions)
+    assert searched[0] == ("topic", "3") and searched[1] == ("s0", "1")
+    assert len(out) == 8 and len({s.url for s in out}) == 8
+    assert out[0].text == "Text T1a"
+
+
+def test_given_urls_ignore_questions(tmp_path):
+    out = fetch_sources("t", ["http://a.test/x"], tmp_path, client(lambda r: httpx.Response(200, text="<p>hi</p>")),
+                        [{"question": "q", "search": "s"}])
+    assert [s.url for s in out] == ["http://a.test/x"]
+
+
+FILLER = "\n".join(f"Filler paragraph number {i} talks about nothing in particular at all." for i in range(40))
+
+
+def test_passages_pick_relevant_paragraphs():
+    text = f"Opening paragraph about nothing.\n== History ==\n{FILLER}\nThe tunnel was dug by miners using dynamite.\n{FILLER}"
+    out = passages([Source("http://a", "A", text)], [{"question": "How was the tunnel dug?", "search": "tunnel"}])
+    assert out.startswith("URL: http://a")
+    assert "The tunnel was dug by miners using dynamite." in out
+    assert "Opening paragraph" not in out and "== History ==" not in out
+
+
+def test_passages_mark_gaps_and_keep_order():
+    text = "Alpha tunnel here.\nUnrelated middle line.\nUnrelated again.\nOmega tunnel there."
+    out = passages([Source("http://a", "A", text)], [{"question": "tunnel?", "search": "x"}])
+    assert out.split("\n") == ["URL: http://a", "Alpha tunnel here.", "[...]", "Omega tunnel there."]
+
+
+def test_passages_cut_long_unbroken_text_at_sentences():
+    text = " ".join(f"The tunnel sentence {i} is here." for i in range(200))  # one line, like a --url page
+    out = passages([Source("http://a", "A", text)], [{"question": "tunnel", "search": "x"}])
+    assert all(len(line) <= 1250 for line in out.split("\n"))
+    assert len(out.split("\n")) > 3
+
+
+def test_passages_respect_budget():
+    text = "\n".join(f"Tunnel paragraph {i} " + "word " * 40 for i in range(50))
+    out = passages([Source("http://a", "A", text)], [{"question": "tunnel", "search": "x"}], budget=1000)
+    assert 0 < len(out) < 1200  # the budget counts paragraph text; the URL and gap lines are extra
+
+
+def test_no_questions_falls_back_to_cutoff():
+    out = passages([Source("http://a", "A", "x" * 6000 + "TAILMARK")], [])
+    assert out == "URL: http://a\n" + "x" * 6000

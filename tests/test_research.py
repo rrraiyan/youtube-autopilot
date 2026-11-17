@@ -156,3 +156,19 @@ def test_passages_respect_budget():
 def test_no_questions_falls_back_to_cutoff():
     out = passages([Source("http://a", "A", "x" * 6000 + "TAILMARK")], [])
     assert out == "URL: http://a\n" + "x" * 6000
+
+
+def test_get_waits_and_retries_on_429():
+    from autopilot.research import get
+
+    answers = [httpx.Response(429, headers={"Retry-After": "3"}), httpx.Response(429), httpx.Response(200, text="ok")]
+    waits = []
+    r = get(client(lambda request: answers.pop(0)), "https://en.wikipedia.org/w/api.php", sleep=waits.append)
+    assert r.text == "ok" and waits == [3.0, 5]
+
+
+def test_get_gives_up_after_the_last_wait():
+    from autopilot.research import get
+
+    with pytest.raises(httpx.HTTPStatusError):
+        get(client(lambda request: httpx.Response(429)), "https://en.wikipedia.org/w/api.php", sleep=lambda s: None)

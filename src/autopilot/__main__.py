@@ -90,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
     llm = GeminiLLM(key, cheap_model)
     # the stronger model writes and edits; waits=() means one try, so an empty quota costs one call, then the cheap model takes over
     writer = Fallback(
-        GeminiLLM(key, os.environ.get("GEMINI_WRITER_MODEL", "gemini-flash-latest"), waits=()),
+        GeminiLLM(key, os.environ.get("GEMINI_WRITER_MODEL", "gemini-3-flash-preview"), waits=()),
         GeminiLLM(key, cheap_model),
     )
     settings = load_settings(args.profile)

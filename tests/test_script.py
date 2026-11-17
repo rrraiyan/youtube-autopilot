@@ -127,3 +127,17 @@ def test_edit_output_still_fact_checked():
     short = good_script("Better title")
     short.sections[0].narration = "too short"  # fails the word limit
     assert edit_script(first, "p", "p", FakeLLM([json.dumps(short.to_dict())]), QUOTED) is first
+
+
+def test_edit_is_told_about_bad_quotes_and_can_repair_them():
+    bad = good_script(quote="tunnel was dug... in the year 1851")  # stitched quote: not word for word
+    writer = FakeLLM([json.dumps(good_script("Repaired").to_dict())])
+    edited = edit_script(bad, "p", "p", writer, QUOTED)
+    assert edited.title == "Repaired"
+    assert "Replace this quote" in writer.prompts[0] and "tunnel was dug..." in writer.prompts[0]
+
+
+def test_edit_may_keep_a_bad_quote_but_not_add_one():
+    bad = good_script(quote="tunnel was dug... in the year 1851")
+    same = good_script("Kept bad quote", quote="tunnel was dug... in the year 1851")
+    assert edit_script(bad, "p", "p", FakeLLM([json.dumps(same.to_dict())]), QUOTED).title == "Kept bad quote"

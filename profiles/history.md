@@ -9,6 +9,7 @@ This file is fed into every script for this niche. Edit it freely; the next vide
 - **Our angle:** detective-style. Lay out the evidence first, then weigh the theories against it. Respect the people involved; they were real.
 - **Audience:** curious general viewers in the US and UK. No prior knowledge assumed.
 - **Interactive:** every video ends by asking which theory viewers believe, and which mystery should come next.
+- **The closing question is always about this video's own topic** (for a video on the Mary Celeste: "Do you think the crew panicked over a leak, or something else? Tell us in the comments"). The examples above show the kind of question, never the words to copy.
 
 ## Story shape
 

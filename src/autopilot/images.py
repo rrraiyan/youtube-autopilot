@@ -14,9 +14,9 @@ from pathlib import Path
 import httpx
 
 from autopilot.models import Clip
+from autopilot.research import get
 
 API = "https://commons.wikimedia.org/w/api.php"
-HEADERS = {"User-Agent": "autopilot-research/0.1"}
 CACHE_SECONDS = 7 * 24 * 3600
 MIN_WIDTH = 1000  # smaller photos look blurred on a 1080p frame
 STILL_SECONDS = 1e9  # a photo can be shown for any length, but only once per video
@@ -59,7 +59,7 @@ def search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
         if cached.exists() and time.time() - cached.stat().st_mtime < CACHE_SECONDS:
             pages = json.loads(cached.read_text(encoding="utf-8"))
         else:
-            r = client.get(API, headers=HEADERS, params={
+            r = get(client, API, params={
                 "action": "query", "format": "json", "generator": "search",
                 "gsrsearch": f"{query} filetype:bitmap", "gsrnamespace": 6, "gsrlimit": 20,
                 "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": 1920,
@@ -119,7 +119,7 @@ def pick_image(
         path = cache_dir / record["key"]
         try:
             if not path.exists():
-                d = client.get(record["url"], headers=HEADERS)
+                d = get(client, record["url"])
                 d.raise_for_status()
                 cache_dir.mkdir(parents=True, exist_ok=True)
                 part = path.with_name(path.name + ".part")

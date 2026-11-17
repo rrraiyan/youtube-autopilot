@@ -1,5 +1,7 @@
 import hashlib
+import os
 import re
+import time
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -9,7 +11,19 @@ from autopilot.checks import parse_json
 from autopilot.llm import LLM
 from autopilot.models import Source
 
-HEADERS = {"User-Agent": "autopilot-research/0.1"}
+CONTACT = os.environ.get("WIKIMEDIA_CONTACT", "")  # Wikimedia asks bots to name a contact; set it in .env
+HEADERS = {"User-Agent": f"autopilot-research/0.1 ({CONTACT})" if CONTACT else "autopilot-research/0.1"}
+WAITS = (2, 5, 15)  # seconds to wait after "429 Too Many Requests" before trying again
+
+
+def get(client: httpx.Client, url: str, sleep=time.sleep, **kwargs) -> httpx.Response:
+    """GET that waits and retries when the site says to slow down."""
+    for wait in (*WAITS, None):
+        r = client.get(url, headers=HEADERS, **kwargs)
+        if r.status_code != 429 or wait is None:
+            r.raise_for_status()
+            return r
+        sleep(float(r.headers.get("Retry-After", wait)) if r.headers.get("Retry-After", "").isdigit() else wait)
 WIKI_API = "https://en.wikipedia.org/w/api.php"
 SOURCE_CHARS = 6000  # per source, when there are no research questions
 MAX_ARTICLES = 8
@@ -104,21 +118,21 @@ def _cached(cache_dir: Path, url: str, load) -> str:
 def _wikipedia_titles(topic: str, client: httpx.Client, limit: int = 3) -> list[str]:
     # shortcut: Wikipedia-only search is narrow, upgrade to search-grounded lookup once a free one is confirmed
     params = {"action": "query", "list": "search", "srsearch": topic, "srlimit": limit, "format": "json"}
-    r = client.get(WIKI_API, params=params, headers=HEADERS)
+    r = get(client, WIKI_API, params=params)
     r.raise_for_status()
     return [hit["title"] for hit in r.json()["query"]["search"]]
 
 
 def _wikipedia_text(title: str, client: httpx.Client) -> str:
     params = {"action": "query", "prop": "extracts", "explaintext": 1, "titles": title, "format": "json"}
-    r = client.get(WIKI_API, params=params, headers=HEADERS)
+    r = get(client, WIKI_API, params=params)
     r.raise_for_status()
     page = next(iter(r.json()["query"]["pages"].values()))
     return page["extract"]
 
 
 def _page_text(url: str, client: httpx.Client) -> str:
-    r = client.get(url, headers=HEADERS, follow_redirects=True)
+    r = get(client, url, follow_redirects=True)
     r.raise_for_status()
     return _strip_html(r.text)
 

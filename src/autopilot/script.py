@@ -19,7 +19,7 @@ Rules:
 - Take the channel's angle from the playbook; do not just summarise the sources.
 - Tell the story in the order of the playbook's "Story shape" section, and keep every rule below.
 - 8 or 9 sections, each 120 to 170 words of narration, 950 to 1,500 words in total. Count the words of each section before answering; short sections are rejected.
-- Each claim's "quote" must be copied word for word from the text of the source at its "source_url".
+- Each claim's "quote" must be copied word for word from the text of the source at its "source_url". One continuous run of the source's words: never shorten it with "..." or join two places.
 - Use only the sources given. Every claim's "source_url" must be one of the URLs above.
 - Every section needs at least one claim.
 - "visual_query" is 2 to 4 plain words for a stock-video search.
@@ -68,14 +68,18 @@ SOURCE PASSAGES (a claim's "quote" may only come from here; a quote must never c
 {sources}
 
 First grade the script out of 5 on: a hook in the first 15 seconds, a real surprise, clarity, one idea per section,
-and a specific question to the viewers at the end. Then return the full script again with the weakest points fixed.
+and a question at the end about this video's own topic (not a generic one). Put the grades and the two weakest
+sections' indexes in "review". Then return the full script with those two sections rewritten to be more gripping
+(concrete scenes, a turn or surprise, shorter sentences) and the ending question made specific to this topic.
 Rules:
 - Same JSON shape, the whole script, and every rule the script was written under: section lengths, one "shots"
   description per sentence, "heading", "visual_query", and "shorts" objects whose "opening" is copied exactly from a sentence.
-- Keep each claim, or replace it with another claim whose "quote" is copied word for word from the passages above.
+- Keep each claim, or replace it with another claim whose "quote" is copied word for word from the passages above. One continuous run of the source's words: never shorten it with "..." or join two places.
+{failed}
   Never add a fact the passages do not state.
 
-Answer with JSON only, in this shape:
+Answer with JSON only: the script shape below plus a "review" key, e.g.
+"review": {{"hook": 4, "surprise": 2, "clarity": 4, "one_idea": 3, "ending": 2, "weakest": [3, 6]}}
 {shape}
 """
 
@@ -114,16 +118,25 @@ def write_script(topic: str, sources: list[Source], playbook: str, llm: LLM, que
 
 
 def edit_script(script: Script, passages_text: str, playbook: str, writer: LLM, sources: list[Source]) -> Script:
-    """One writer call that improves the story. The result must pass the claim and limit checks, or the original stays."""
+    """One writer call that improves the story and repairs quotes not found in the sources. Kept only if it adds no new quote or limit problem."""
+    failed = check_claims(script, sources)
     prompt = EDIT_PROMPT.format(
         playbook=playbook, script=json.dumps(script.to_dict(), indent=2), sources=passages_text,
         shape=json.dumps(SHAPE, indent=2),
+        failed="".join(f"- Replace this quote, it is not word for word in the sources: {i.detail}\n" for i in failed),
     )
     try:
         edited = _parse(writer.complete(prompt))
-    except Exception:  # unreadable or the writer failed: the first draft stands
+    except Exception as e:  # unreadable or the writer failed: the first draft stands
+        print(f"Edit pass skipped: {type(e).__name__}")
         return script
     edited.topic = script.topic
-    if check_claims(edited, sources) or check_limits(edited):
+    # an edit may keep a draft's bad quotes (the checks then fail the run as before) but never add new ones
+    claims = check_claims(edited, sources)
+    problems = check_limits(edited) or (claims if len(claims) > len(failed) else [])
+    if problems:
+        print(f"Edit pass dropped, the first draft stands: {problems[0].detail}")
         return script
+    changed = sum(a.narration != b.narration for a, b in zip(script.sections, edited.sections))
+    print(f"Edit pass: {changed} of {len(edited.sections)} sections rewritten")
     return edited

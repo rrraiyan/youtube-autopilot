@@ -9,6 +9,7 @@ This file is fed into every script for this niche. Edit it freely; the next vide
 - **Our angle:** start small and escalate step by step, each step grounded in a sourced fact. Imagination is welcome, but it is always labelled as "what would likely happen", built on stated science.
 - **Audience:** curious general viewers in the US and UK. No science background assumed.
 - **Interactive:** every video ends by asking viewers which "what if" to test next.
+- **The closing question is always about this video's own topic** (for a video on "what if the Moon disappeared": "Which would you miss first, the tides or the stable seasons? Tell us in the comments"). The examples above show the kind of question, never the words to copy.
 
 ## Story shape
 

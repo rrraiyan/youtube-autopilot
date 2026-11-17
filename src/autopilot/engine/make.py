@@ -1,0 +1,119 @@
+import json
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Mapping
+from pathlib import Path
+
+from autopilot.engine.api import Api
+from autopilot.package import slugify
+
+MAX_ATTEMPTS = 3
+MAX_AI_CALLS = 12
+CALLS_PER_ATTEMPT = 4  # assumed when a run left no metadata.json to count from
+S3_KEYS = ("S3_ENDPOINT", "S3_BUCKET", "S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY")
+
+
+def choose_topic(state: dict, topic_id: int | None) -> dict | None:
+    topics = state["topics"]
+    if topic_id is not None:
+        return next((t for t in topics if t["id"] == topic_id and t["status"] in ("approved", "proposed")), None)
+    approved = [t for t in topics if t["status"] == "approved"]
+    if approved:
+        return min(approved, key=lambda t: (-t["priority"], t["id"]))
+    if state["settings"].get("topic_mode") == "auto":
+        proposed = [t for t in topics if t["status"] == "proposed" and t["source"] != "comment"]
+        if proposed:
+            return max(proposed, key=lambda t: t["score"])
+    return None
+
+
+def _read(path: Path):
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def run_maker(topic: dict, notes_file: Path, out: Path, run=subprocess.run) -> tuple[Path | None, int, list[dict]]:
+    # shortcut: the learned notes travel inside the topic dict (key "learned_notes"), because the signature has no other way in
+    notes_file.write_text(f"{topic.get('learned_notes', '')}\n\n{topic.get('note', '')}".strip() + "\n", encoding="utf-8")
+    urls = [line.strip() for line in topic.get("detail", "").splitlines() if line.strip().startswith("http")]
+    cmd = [sys.executable, "-m", "autopilot", "--profile", topic["profile"], "--notes", str(notes_file), "--out", str(out)]
+    for u in urls:
+        cmd += ["--url", u]
+    cmd += ["--", topic["title"]]
+    package = out / slugify(topic["title"])
+    calls = 0
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        for name in ("metadata.json", "issues.json"):  # never mistake a previous attempt's files for this one's
+            (package / name).unlink(missing_ok=True)
+        code = run(cmd, check=False).returncode
+        metadata, issues = _read(package / "metadata.json"), _read(package / "issues.json")
+        used = metadata["llm_calls"] if metadata else CALLS_PER_ATTEMPT
+        calls += used
+        if code == 2 or (metadata is None and issues is None):
+            return None, calls, [{"check": "run", "detail": f"video maker exit {code}"}]
+        issues = issues or []
+        script_only = bool(issues) and all(i["check"] not in ("media", "run") for i in issues)
+        if not (code == 1 and script_only) or attempt == MAX_ATTEMPTS or calls + used > MAX_AI_CALLS:
+            return package, calls, issues
+    raise AssertionError("unreachable")
+
+
+def upload(package: Path, outputs: list[dict], video_id: int, env: Mapping[str, str], run=subprocess.run) -> list[dict]:
+    files = [*outputs, {"file": "metadata.json", "role": "metadata"}, {"file": "script.json", "role": "script"}]
+    if not all(env.get(k) for k in S3_KEYS):
+        return [{**f, "key": ""} for f in files]
+    # credentials go only through the subprocess environment, never on the command line
+    sub_env = {k: env[k] for k in ("PATH", "HOME", "SYSTEMROOT") if k in env} | {
+        "AWS_ACCESS_KEY_ID": env["S3_ACCESS_KEY_ID"],
+        "AWS_SECRET_ACCESS_KEY": env["S3_SECRET_ACCESS_KEY"],
+        "AWS_DEFAULT_REGION": env["S3_REGION"],
+        "AWS_REQUEST_CHECKSUM_CALCULATION": "when_required",
+        "AWS_RESPONSE_CHECKSUM_VALIDATION": "when_required",
+    }
+    done = []
+    for f in files:
+        key = f"videos/{video_id}/{f['file']}"
+        cmd = ["aws", "s3", "cp", str(package / f["file"]), f"s3://{env['S3_BUCKET']}/{key}",
+               "--endpoint-url", env["S3_ENDPOINT"]]
+        code = run(cmd, env=sub_env, check=False).returncode
+        if code != 0:
+            raise RuntimeError(f"upload of {f['file']} failed (aws exit {code})")
+        done.append({**f, "key": key})
+    return done
+
+
+def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.run, now=time.monotonic) -> str:
+    state = api.state()
+    topic = choose_topic(state, topic_id)
+    if topic is None:
+        return "No topic chosen for this week"
+    video = api.new_video(topic["id"], topic["profile"])
+    started = now()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            package, calls, issues = run_maker(
+                {**topic, "learned_notes": state["settings"].get("learned_notes", "")}, Path(tmp) / "notes.txt", out, run
+            )
+            metadata = _read(package / "metadata.json") if package else None
+            script = _read(package / "script.json") if package else None
+            files = upload(package, metadata.get("outputs", []), video, env, run) if metadata else []
+            status = "needs_attention" if issues else "awaiting_approval"
+            minutes = (now() - started) / 60
+            api.update_video(
+                video, slug=slugify(topic["title"]), metadata=metadata or {}, script=script or {}, files=files,
+                issues=issues, ai_calls=calls, minutes=minutes, status=status,
+            )
+        api.set_topic(topic["id"], "failed" if issues else "made")
+    except Exception as e:
+        try:
+            api.update_video(video, status="needs_attention", issues=[{"check": "run", "detail": f"{type(e).__name__}: {e}"}])
+            api.set_topic(topic["id"], "failed")
+        except Exception:  # shortcut: if the dashboard is down too, the original error is the one to show
+            pass
+        raise
+    detail = f"Video {video} ({topic['title']}): {status}, {len(issues)} issues, AI calls: {calls}, {minutes:.1f} min"
+    if files and not files[0]["key"]:
+        detail += "; S3 settings missing, files stayed on the runner"
+    return detail

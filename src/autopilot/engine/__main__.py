@@ -1,3 +1,4 @@
+import argparse
 import os
 import sys
 from datetime import date, datetime, timezone
@@ -7,10 +8,11 @@ import httpx
 from autopilot.engine.api import Api, run_job
 from autopilot.engine.comments import auth, run_comments
 from autopilot.engine.learn import learn
+from autopilot.engine.make import make
 from autopilot.engine.trends import scan
 from autopilot.llm import GeminiLLM
 
-JOBS = ("trends", "comments", "learn", "auth")
+JOBS = ("trends", "comments", "make", "learn", "auth")
 NEEDS_AI = ("trends", "comments", "learn")
 
 
@@ -35,10 +37,17 @@ def main(argv: list[str] | None = None) -> int:
         print("Refresh token (keep it secret; save it as the YOUTUBE_REFRESH_TOKEN secret):")
         print(auth(env["YOUTUBE_CLIENT_ID"], env["YOUTUBE_CLIENT_SECRET"]))
         return 0
+    topic_id = None
+    if job == "make":
+        parser = argparse.ArgumentParser(prog="autopilot.engine make")
+        parser.add_argument("--topic-id", type=int)
+        topic_id = parser.parse_args(args[1:]).topic_id
     if missing("DASHBOARD_URL", "ENGINE_TOKEN", *(["GEMINI_API_KEY"] if job in NEEDS_AI else [])):
         return 2
     with httpx.Client(timeout=60, follow_redirects=True) as client:
         api = Api(env["DASHBOARD_URL"], env["ENGINE_TOKEN"], client)
+        if job == "make":  # the video maker is a separate process and reads GEMINI_API_KEY itself
+            return run_job(job, api, lambda: make(api, env, topic_id))
         llm = GeminiLLM(env["GEMINI_API_KEY"], env.get("GEMINI_MODEL", "gemini-flash-lite-latest"))
         if job == "trends":
             return run_job(job, api, lambda: scan(api, llm, client, env, date.today()))

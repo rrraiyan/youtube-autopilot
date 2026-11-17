@@ -196,7 +196,7 @@ async function setComment(env: Env, id: string, body: any): Promise<Response> {
   const stamp = now();
   const sets = ["reply_status = ?", "updated_at = ?"];
   const vals: unknown[] = [status, stamp];
-  if (typeof body.reply === "string") {
+  if (typeof body.reply === "string" && body.reply !== "") {
     sets.push("reply = ?");
     vals.push(body.reply);
   }

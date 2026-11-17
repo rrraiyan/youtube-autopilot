@@ -85,7 +85,7 @@ describe("owner pages", () => {
     expect((await call(page(undefined, {}, "http://localhost:8787/"), dev)).status).toBe(200);
     expect((await call(page(undefined, {}, "http://127.0.0.1:8787/"), dev)).status).toBe(200);
     // switch off: localhost is not trusted by itself
-    expect((await call(page(undefined, {}, "http://localhost:8787/"))).status).toBe(403);
+    expect((await call(page(undefined, {}, "http://localhost:8787/"), { ...env, DEV_NO_AUTH: "" })).status).toBe(403);
   });
 
   it("owner_post_from_other_origin_rejected", async () => {

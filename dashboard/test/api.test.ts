@@ -132,6 +132,14 @@ describe("comments", () => {
     expect(c2.reply_status).toBe("none");
   });
 
+  it("empty_reply_does_not_clear_stored_reply", async () => {
+    await post("/api/comments", { comments: [comment("c1")] });
+    await post("/api/comments/c1", { reply_status: "approved", reply: "Edited" });
+    await post("/api/comments/c1", { reply_status: "posted", reply: "" });
+    const row = await env.DB.prepare("SELECT reply, reply_status FROM comments WHERE id = 'c1'").first<any>();
+    expect(row).toEqual({ reply: "Edited", reply_status: "posted" });
+  });
+
   it("posted_sets_posted_at_and_counts_today", async () => {
     await post("/api/comments", { comments: [comment("c1")] });
     await post("/api/comments/c1", { reply_status: "posted" });

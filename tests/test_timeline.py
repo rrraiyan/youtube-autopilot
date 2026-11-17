@@ -1,3 +1,4 @@
+from autopilot.models import Short
 from autopilot.timeline import (
     END_CARD, GAP_SECTION, GAP_SENTENCE, MAX_SHOT, MIN_SHOT, SHORT_MAX, SHORT_MIN,
     callout, cues, layout, plan_shots, short_spans, split_sentences, srt,
@@ -74,13 +75,17 @@ def test_srt_shifts_to_window():
 
 def _video(section_lengths):
     lengths = [[length] * count for length, count in section_lengths]
-    return layout(lengths, [["w x y."] * len(s) for s in lengths])
+    return layout(lengths, [[f"Sentence {n} of section {m}." for n in range(len(s))] for m, s in enumerate(lengths)])
+
+
+def _picks(*sections):  # changed with Step 3: Shorts name an opening sentence, not a section number
+    return [Short(f"Sentence 0 of section {m}", "hook") for m in sections]
 
 
 def test_shorts_from_long_sections_cut_at_whole_sentences():
     # the "before" video: every section is over a minute
     spoken, bounds = _video([(5.0, 14)] * 8)
-    spans = short_spans(spoken, bounds, [1, 4])
+    spans = short_spans(spoken, bounds, _picks(1, 4))
     assert [s.section for s in spans] == [1, 4]
     for span in spans:
         total = span.end - span.start + END_CARD
@@ -92,7 +97,7 @@ def test_shorts_from_long_sections_cut_at_whole_sentences():
 
 def test_shorts_cross_sections_when_sections_are_short_and_never_overlap():
     spoken, bounds = _video([(1.0, 10)] * 8)  # sections of about 13 seconds
-    spans = short_spans(spoken, bounds, [0, 1])
+    spans = short_spans(spoken, bounds, _picks(0, 1))
     assert len(spans) == 2
     assert spans[0].section == 0 and spans[1].section != 1
     assert spans[0].end <= spans[1].start
@@ -101,4 +106,25 @@ def test_shorts_cross_sections_when_sections_are_short_and_never_overlap():
 
 def test_three_picks_give_three_shorts_when_room():
     spoken, bounds = _video([(5.0, 10)] * 8)
-    assert len(short_spans(spoken, bounds, [0, 3, 6])) == 3
+    assert len(short_spans(spoken, bounds, _picks(0, 3, 6))) == 3
+
+
+def test_short_spans_start_at_opening_sentence():
+    spoken, bounds = _video([(5.0, 14)] * 8)
+    spans = short_spans(spoken, bounds, [Short("sentence 5 of SECTION 2!", "Big hook"), Short("sentence 0 of section 6", "")])
+    assert [s.section for s in spans] == [2, 6]
+    assert abs(spans[0].start - spoken[14 * 2 + 5].start) <= 1 / 30  # mid-section, on the named sentence
+    assert [s.hook for s in spans] == ["Big hook", ""]
+    # the opening may sit inside a longer sentence
+    spoken2, bounds2 = layout([[5.0] * 14, [5.0] * 14], [["Intro here."] * 14, ["Then, the ship vanished at sea."] + ["More."] * 13])
+    assert short_spans(spoken2, bounds2, [Short("the ship vanished", "h"), Short("zzz", "")])[0].section == 1
+
+
+def test_short_spans_fallback_when_no_match():
+    spoken, bounds = _video([(5.0, 14)] * 8)
+    spans = short_spans(spoken, bounds, [Short("nothing like this", "a"), Short("", "b")])
+    assert [s.section for s in spans] == [0, 1]  # today's behaviour: the next unused sections
+    assert [s.hook for s in spans] == ["a", "b"]
+    # a match that overlaps the first Short falls back too
+    spans = short_spans(spoken, bounds, [Short("Sentence 0 of section 0", ""), Short("Sentence 3 of section 0", "")])
+    assert len(spans) == 2 and spans[0].end <= spans[1].start

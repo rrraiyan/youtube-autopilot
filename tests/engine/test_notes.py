@@ -12,7 +12,7 @@ def captured(monkeypatch, tmp_path):
         return tmp_path, []
 
     monkeypatch.setattr(cli, "make_video", fake_make_video)
-    monkeypatch.setattr(cli, "KokoroVoice", lambda: None)
+    monkeypatch.setattr(cli, "KokoroVoice", lambda *a: None)  # changed with Step 1: voice and speed are passed
     monkeypatch.setenv("GEMINI_API_KEY", "x")
     return seen
 

@@ -26,6 +26,12 @@ class Section:
 
 
 @dataclass
+class Short:
+    opening: str  # the first words of the sentence the Short starts on
+    hook: str = ""  # 2 to 6 words for the opening card; empty means the thumbnail text
+
+
+@dataclass
 class Script:
     topic: str
     title: str
@@ -33,7 +39,7 @@ class Script:
     tags: list[str]
     thumbnail_text: str
     sections: list[Section]
-    shorts: list[int]  # section indexes
+    shorts: list[Short]
 
     def narration(self) -> str:
         return "\n\n".join(s.narration for s in self.sections)
@@ -50,8 +56,6 @@ class Script:
             shorts = _check(d["shorts"], list, "shorts")
             if not all(isinstance(t, str) for t in tags):
                 raise ValueError("tags must be strings")
-            if not all(isinstance(i, int) and not isinstance(i, bool) for i in shorts):
-                raise ValueError("shorts must be ints")
             sections = [
                 Section(
                     _check(s["narration"], str, "narration"),
@@ -71,10 +75,19 @@ class Script:
             ]
             return cls(
                 d["topic"], d["title"], d["description"], list(tags),
-                d["thumbnail_text"], sections, list(shorts),
+                d["thumbnail_text"], sections, [_short(x, sections) for x in shorts],
             )
         except (KeyError, TypeError) as e:
             raise ValueError(f"invalid script: {e!r}") from e
+
+
+def _short(value, sections: list[Section]) -> Short:
+    if isinstance(value, dict):
+        return Short(_check(value["opening"], str, "opening"), _check(value.get("hook", ""), str, "hook"))
+    if isinstance(value, int) and not isinstance(value, bool):  # old packages: a section index
+        in_range = 0 <= value < len(sections)  # an index out of range gets an empty opening, which the limits check reports
+        return Short(" ".join(sections[value].narration.split()[:6]) if in_range else "")
+    raise ValueError("each short must be an object or a section number")
 
 
 def _strings(value, name: str) -> list[str]:

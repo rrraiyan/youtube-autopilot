@@ -8,13 +8,13 @@ from typing import Callable
 import httpx
 
 from autopilot import timeline as tl
-from autopilot.checks import check_claims, check_limits, check_media, check_policy, check_similarity
+from autopilot.checks import check_claims, check_facts, check_limits, check_media, check_policy, check_similarity
 from autopilot.llm import LLM
 from autopilot.models import Clip, Issue, Script, Source
 from autopilot.package import slugify, write_package
 from autopilot.render import STILLS, Overlay, Shot, concat, render_window
-from autopilot.research import STOPWORDS, content_words as _words, fetch_sources, research_plan
-from autopilot.script import write_script
+from autopilot.research import STOPWORDS, content_words as _words, fetch_sources, passages, research_plan
+from autopilot.script import edit_script, write_script
 from autopilot.voice import Voice, join_wavs, wav_seconds
 
 # find(visual_query, words_of_the_section, clip_files_already_used) -> a new clip, or None
@@ -46,25 +46,30 @@ def _clear_outputs(out_dir: Path) -> None:
 def make_video(
     topic: str, urls: list[str], out_root: Path, cache_dir: Path, playbook: str,
     llm: LLM, voice: Voice, find: Finder, client: httpx.Client, find_image: Finder | None = None,
+    writer: LLM | None = None,
 ) -> tuple[Path, list[Issue]]:
     out_dir = out_root / slugify(topic)
     _clear_outputs(out_dir)
+    writer = writer or llm  # the model that writes and edits the script; None means the same one as the small checks
 
     questions = research_plan(topic, playbook, llm)
     sources = fetch_sources(topic, urls, cache_dir, client, questions)
-    script = write_script(topic, sources, playbook, llm, questions)
+    script = write_script(topic, sources, playbook, writer, questions)
+    script = edit_script(script, passages(sources, questions), playbook, writer, sources)
+    calls = lambda: llm.calls + (writer.calls if writer is not llm else 0)  # separate counters: no double counting
     # shortcut: compares only against packages still in out/, which is empty on every cloud run; real history arrives with Phase 3 storage
     issues = [
         *check_claims(script, sources),
         *check_similarity(script, _earlier_narrations(out_root, out_dir)),
         *check_limits(script),
-        *check_policy(script, llm),
     ]
+    if not issues:  # the two AI reviews run only when the free checks found nothing
+        issues = [*check_facts(script, llm), *check_policy(script, llm)]
     if issues:
-        write_package(out_dir, script, sources, [], issues, llm.calls)
+        write_package(out_dir, script, sources, [], issues, calls())
         return out_dir, issues
     return out_dir, render_package(
-        out_dir, script, sources, voice, find, llm.calls, cache_dir / "voice", find_image
+        out_dir, script, sources, voice, find, calls(), cache_dir / "voice", find_image
     )
 
 
@@ -206,6 +211,7 @@ def render_package(
     work.mkdir(parents=True)
 
     # 1. Voice, one sentence at a time, so every cut and caption knows exactly where each sentence is
+    # shortcut: every sentence is voiced on its own, which may flatten the delivery; upgrade to voicing a paragraph and splitting by timestamps
     texts = [tl.split_sentences(s.narration) for s in script.sections]
     paths: list[list[Path]] = []
     lengths: list[list[float]] = []
@@ -270,12 +276,15 @@ def render_package(
 
     # 4. Shorts: whole sentences, 30-60 seconds, a hook card first and an end card last
     hook = script.thumbnail_text.strip() or script.title
+    starts: dict[int, int] = {}
     for span in tl.short_spans(spoken, bounds, script.shorts):
-        name = f"short_{span.section}.mp4"
+        starts[span.section] = starts.get(span.section, 0) + 1
+        suffix = "" if starts[span.section] == 1 else f"_{chr(96 + starts[span.section])}"  # a second Short in a section: _b
+        name = f"short_{span.section}{suffix}.mp4"
         speech = span.end - span.start
         short_shots = _tile(_window(shots, span.start, span.end) + [Shot(speech, speech + tl.END_CARD, None)])
         short_overlays = [
-            Overlay(0.0, TITLE_SECONDS, hook, "title"),
+            Overlay(0.0, TITLE_SECONDS, span.hook or hook, "title"),
             *[o for o in _window(overlays, span.start, span.end) if o.style == "callout" and o.start >= TITLE_SECONDS],
             Overlay(speech, speech + tl.END_CARD, END_CARD_TEXT, "card"),
         ]

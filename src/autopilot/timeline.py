@@ -6,6 +6,9 @@ so cuts, captions and Shorts never land in the middle of a word.
 import re
 from dataclasses import dataclass
 
+from autopilot.checks import _normalise
+from autopilot.models import Short
+
 FPS = 30
 GAP_SENTENCE = 0.25  # silence after each sentence
 GAP_SECTION = 0.6  # silence after the last sentence of a section
@@ -142,39 +145,50 @@ def srt(all_cues: list[Cue], window_start: float, window_end: float) -> str:
 
 @dataclass
 class Span:
-    section: int  # the section the Short starts with; names the file short_<section>.mp4
+    section: int  # the section the Short starts in; names the file short_<section>.mp4
     start: float
     end: float  # end of the spoken part; the end card follows
+    hook: str = ""  # text for the opening card; empty means the thumbnail text
 
 
-def short_spans(
-    sentences: list[Spoken], bounds: list[tuple[float, float]], preferred: list[int],
-) -> list[Span]:
-    """Choose 2 or 3 non-overlapping Shorts of whole sentences, each starting where a section starts.
-
-    The AI's picks come first, then the other sections in order. Each Short, end card included, lasts
-    SHORT_MIN to SHORT_MAX seconds.
-    """
-    wanted = min(3, max(2, len(set(preferred))))
-    order = [n for n in dict.fromkeys(preferred) if 0 <= n < len(bounds)]
-    order += [n for n in range(len(bounds)) if n not in order]
-    spans: list[Span] = []
-    for n in order:
-        if len(spans) >= wanted:
+def _whole_sentences(sentences: list[Spoken], start: float) -> tuple[float, float] | None:
+    """(start, end) of whole sentences from start, at most SHORT_MAX with the end card; None when under SHORT_MIN."""
+    end = None
+    for s in sentences:
+        if s.start < start:
+            continue
+        if s.end - start + END_CARD > SHORT_MAX:
             break
-        start = sentences[next(i for i, s in enumerate(sentences) if s.section == n)].start
-        end = None
-        for s in sentences:
-            if s.start < start:
-                continue
-            if s.end - start + END_CARD > SHORT_MAX:
-                break
-            end = s.end
-        if end is None or end - start + END_CARD < SHORT_MIN:
+        end = s.end
+    if end is None or end - start + END_CARD < SHORT_MIN:
+        return None
+    return snap(start), snap(end + 0.15)
+
+
+def short_spans(sentences: list[Spoken], bounds: list[tuple[float, float]], shorts: list[Short]) -> list[Span]:
+    """Choose 2 or 3 non-overlapping Shorts of whole sentences, each starting on the sentence its opening names.
+
+    A Short whose opening matches no sentence, runs under SHORT_MIN or overlaps one already chosen starts
+    instead at the next section not yet tried. Each Short, end card included, lasts SHORT_MIN to SHORT_MAX seconds.
+    """
+    spans: list[Span] = []
+    tried: set[int] = set()  # sections the fallback has already looked at
+
+    def take(first: int, hook: str) -> bool:
+        found = _whole_sentences(sentences, sentences[first].start)
+        if found is None or any(found[0] < o.end and o.start < found[1] for o in spans):
+            return False
+        spans.append(Span(sentences[first].section, found[0], found[1], hook))
+        return True
+
+    for short in shorts[:3]:
+        opening = f" {_normalise(short.opening)} "
+        first = next((i for i, s in enumerate(sentences) if opening.strip() and opening in f" {_normalise(s.text)} "), None)
+        if first is not None and take(first, short.hook):
             continue
-        end = snap(end + 0.15)
-        start = snap(start)
-        if any(start < o.end and o.start < end for o in spans):
-            continue
-        spans.append(Span(n, start, end))
+        for n in range(len(bounds)):
+            if n not in tried:
+                tried.add(n)
+                if take(next(i for i, s in enumerate(sentences) if s.section == n), short.hook):
+                    break
     return spans

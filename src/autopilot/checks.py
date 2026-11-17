@@ -26,6 +26,19 @@ NARRATION:
 {narration}
 """
 
+FACTS_PROMPT = """Review the facts of this YouTube video script. Report only these two kinds of problem:
+1. A claim whose text plainly contradicts its quote.
+2. A sentence of the narration that states a theory, guess or "what if" as if it were fact, without saying it is one.
+Report nothing else: not style, not missing detail, not anything you merely doubt.
+Answer with a JSON list of {{"detail": "..."}} objects, one per problem, or [] if there are none.
+
+CLAIMS (each is a claim, then the source quote that is meant to support it):
+{claims}
+
+NARRATION:
+{narration}
+"""
+
 PLAIN = str.maketrans(
     {"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-"}
 )
@@ -93,15 +106,24 @@ def check_limits(script: Script) -> list[Issue]:
     for n, section in enumerate(script.sections):
         if not section.narration.strip():
             issues.append(Issue("limits", f"section {n} has empty narration"))
-    for i in script.shorts:
-        if not 0 <= i < len(script.sections):
-            issues.append(Issue("limits", f"shorts index {i} out of range"))
+    for n, short in enumerate(script.shorts):
+        if not short.opening.strip():  # also what an out-of-range section number in an old package becomes
+            issues.append(Issue("limits", f"short {n} has no opening"))
     return issues
 
 
 def parse_json(answer: str):
     """JSON from a model's answer, with any ``` fence removed."""
     return json.loads(re.sub(r"^```\w*\s*|\s*```$", "", answer.strip()))
+
+
+def check_facts(script: Script, llm: LLM) -> list[Issue]:
+    claims = "\n".join(f"- {c.text} | QUOTE: {c.quote}" for s in script.sections for c in s.claims)
+    answer = llm.complete(FACTS_PROMPT.format(claims=claims, narration=script.narration()))
+    try:
+        return [Issue("facts", str(item["detail"])) for item in parse_json(answer)]
+    except (ValueError, TypeError, KeyError):
+        return [Issue("facts", "fact review unreadable")]
 
 
 def check_policy(script: Script, llm: LLM) -> list[Issue]:

@@ -11,7 +11,7 @@ import httpx
 from autopilot.footage import pexels_candidates, pick_clip, pixabay_candidates
 from autopilot.images import pick_image
 from autopilot.images import search as search_images
-from autopilot.llm import GeminiLLM
+from autopilot.llm import Fallback, GeminiLLM
 from autopilot.package import slugify
 from autopilot.pipeline import load_package, make_video, render_package
 from autopilot.voice import KokoroVoice
@@ -86,7 +86,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     started = time.monotonic()
-    llm = GeminiLLM(os.environ["GEMINI_API_KEY"], os.environ.get("GEMINI_MODEL", "gemini-flash-lite-latest"))
+    key, cheap_model = os.environ["GEMINI_API_KEY"], os.environ.get("GEMINI_MODEL", "gemini-flash-lite-latest")
+    llm = GeminiLLM(key, cheap_model)
+    # the stronger model writes and edits; waits=() means one try, so an empty quota costs one call, then the cheap model takes over
+    writer = Fallback(
+        GeminiLLM(key, os.environ.get("GEMINI_WRITER_MODEL", "gemini-flash-latest"), waits=()),
+        GeminiLLM(key, cheap_model),
+    )
     settings = load_settings(args.profile)
     voice = KokoroVoice(settings["voice"], settings["speed"])
     try:
@@ -94,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
             out_dir, issues = make_video(
                 args.topic, args.url, args.out, args.cache, playbook_text, llm, voice,
                 choose_finder(os.environ, args.cache, client), client, image_finder(args.cache, client),
+                writer=writer,
             )
     except Exception as e:
         detail = f"{type(e).__name__}: {e}"
@@ -105,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 1
     print(f"Package: {out_dir}")
-    print(f"AI calls: {llm.calls}")
+    print(f"AI calls: {llm.calls + writer.calls}")
     print(f"Minutes: {(time.monotonic() - started) / 60:.1f}")
     for issue in issues:
         print(f"Issue ({issue.check}): {issue.detail}")

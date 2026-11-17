@@ -2,14 +2,14 @@ import json
 
 import pytest
 
-from autopilot.models import Claim, Script, Section, Source
-from autopilot.script import write_script
+from autopilot.models import Claim, Script, Section, Short, Source
+from autopilot.script import edit_script, write_script
 from fakes import FakeLLM
 
 
 def script_dict(topic="whatever"):
     section = Section("word " * 900, "black hole", [Claim("a fact", "http://a", "a quote")])
-    return Script(topic, "Title", "Desc", ["tag"], "THUMB", [section], [0]).to_dict()
+    return Script(topic, "Title", "Desc", ["tag"], "THUMB", [section], [Short("word word", "")]).to_dict()
 
 
 SOURCES = [Source("http://a", "A", "alpha text")]
@@ -88,3 +88,42 @@ def test_prompt_has_questions_and_passages():
     assert "make sure the script answers these" in prompt and "- How was the canal dug?" in prompt
     assert "The canal was dug by hand." in prompt and "Intro line." not in prompt
     assert "never cross a [...] line" in prompt
+
+
+QUOTED = [Source("http://a", "A", "Intro.\nThe tunnel was dug by miners using dynamite in the year 1851.\nEnd.")]
+QUOTE = "tunnel was dug by miners using dynamite"
+
+
+def good_script(title="First draft", quote=QUOTE) -> Script:
+    sections = [Section("word " * 160, "q", [Claim("c", "http://a", quote)]) for _ in range(6)]
+    return Script("t", title, "Desc", ["tag"], "THUMB", sections, [Short("word word word", "h"), Short("word word", "")])
+
+
+def test_edit_keeps_original_when_unreadable():
+    first = good_script()
+    assert edit_script(first, "passages", "p", FakeLLM(["not json"]), QUOTED) is first
+    assert edit_script(first, "passages", "p", FakeLLM(['{"title": 1}']), QUOTED) is first
+
+    class Broken:
+        calls = 0
+
+        def complete(self, prompt):
+            raise RuntimeError("quota")
+
+    assert edit_script(first, "passages", "p", Broken(), QUOTED) is first
+
+
+def test_edit_used_when_it_passes_the_checks():
+    writer = FakeLLM([json.dumps(good_script("Better title").to_dict())])
+    edited = edit_script(good_script(), "PASSAGES TEXT", "MY PLAYBOOK", writer, QUOTED)
+    assert edited.title == "Better title" and edited.topic == "t"
+    assert "PASSAGES TEXT" in writer.prompts[0] and "MY PLAYBOOK" in writer.prompts[0] and "First draft" in writer.prompts[0]
+
+
+def test_edit_output_still_fact_checked():
+    invented = good_script("Better title", quote="the tunnel was dug by invisible dragons overnight")
+    first = good_script()
+    assert edit_script(first, "p", "p", FakeLLM([json.dumps(invented.to_dict())]), QUOTED) is first
+    short = good_script("Better title")
+    short.sections[0].narration = "too short"  # fails the word limit
+    assert edit_script(first, "p", "p", FakeLLM([json.dumps(short.to_dict())]), QUOTED) is first

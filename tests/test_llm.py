@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 
-from autopilot.llm import GeminiLLM
+from autopilot.llm import Fallback, GeminiLLM
 
 OK = {"candidates": [{"content": {"parts": [{"text": "hello"}]}}]}
 
@@ -73,3 +73,20 @@ def test_empty_answer_raises_valueerror(body):
     llm = make(lambda r: httpx.Response(200, json=body))
     with pytest.raises(ValueError, match="Gemini returned no text"):
         llm.complete("hi")
+
+
+def test_fallback_uses_backup_on_error_and_sums_calls():
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(429)))
+    primary = GeminiLLM("k", "writer", client=client, waits=())  # no retries: one failed call
+    backup = make(lambda r: httpx.Response(200, json=OK))
+    llm = Fallback(primary, backup)
+    assert llm.complete("hi") == "hello"  # the primary failed after one call, the backup answered
+    assert (primary.calls, backup.calls, llm.calls) == (1, 1, 2)
+    assert llm.complete("again") == "hello"  # the primary is not tried again
+    assert (primary.calls, backup.calls, llm.calls) == (1, 2, 3)
+
+
+def test_fallback_uses_primary_while_it_works():
+    primary, backup = make(lambda r: httpx.Response(200, json=OK)), make(lambda r: httpx.Response(500))
+    llm = Fallback(primary, backup)
+    assert llm.complete("hi") == "hello" and llm.calls == 1

@@ -1,7 +1,7 @@
 import json
 
-from autopilot.checks import check_claims, check_limits, check_media, check_policy, check_similarity
-from autopilot.models import Claim, Script, Section, Source
+from autopilot.checks import check_claims, check_facts, check_limits, check_media, check_policy, check_similarity
+from autopilot.models import Claim, Script, Section, Short, Source
 from fakes import FakeLLM
 
 TEXT = "The Event Horizon is the boundary beyond which nothing can escape - not even light."
@@ -9,12 +9,16 @@ SOURCES = [Source("http://a", "A", TEXT)]
 GOOD_QUOTE = "boundary beyond which nothing can escape"
 
 
+def shorts(n):  # changed with Step 3: Shorts are objects with an opening, not section numbers
+    return [Short(f"opening words of short number {i}", "hook") for i in range(n)]
+
+
 def script(claims=None, narration="word " * 1000, **kw):
     if claims is None:
         claims = [Claim("c", "http://a", GOOD_QUOTE)] * 3
     d = dict(
         topic="t", title="Title", description="Desc", tags=["tag"], thumbnail_text="T",
-        sections=[Section(narration, "q", claims)] + [Section("filler", "q", [Claim("c", "http://a", GOOD_QUOTE)])] * 5, shorts=[1, 2],
+        sections=[Section(narration, "q", claims)] + [Section("filler", "q", [Claim("c", "http://a", GOOD_QUOTE)])] * 5, shorts=shorts(2),
     )
     d.update(kw)
     return Script(**d)
@@ -75,8 +79,12 @@ def test_word_count_outside_850_1600_fails():
     assert check_limits(script(narration="word " * 845)) == []
 
 
-def test_short_index_out_of_range_fails():
-    assert len(check_limits(script(shorts=[1, 6]))) == 1
+def test_old_short_index_out_of_range_is_a_limits_issue():
+    # changed with Step 3: an old package's section number outside the script becomes an empty opening
+    d = script().to_dict()
+    d["shorts"] = [1, 6]
+    issues = check_limits(Script.from_dict(d))
+    assert [i.check for i in issues] == ["limits"] and "short 1" in issues[0].detail
 
 
 def test_quote_differing_only_in_punctuation_passes():
@@ -126,9 +134,9 @@ def test_section_without_claim_fails():
 
 
 def test_shorts_count_must_be_2_or_3():
-    assert len(check_limits(script(shorts=[1]))) == 1
-    assert len(check_limits(script(shorts=[1, 2, 3, 4]))) == 1
-    assert check_limits(script(shorts=[1, 2, 3])) == []
+    assert len(check_limits(script(shorts=shorts(1)))) == 1
+    assert len(check_limits(script(shorts=shorts(4)))) == 1
+    assert check_limits(script(shorts=shorts(3))) == []
 
 
 def test_empty_section_narration_fails():
@@ -137,3 +145,12 @@ def test_empty_section_narration_fails():
     issues = check_limits(s)
     assert len(issues) == 1
     assert "section 4" in issues[0].detail
+
+
+def test_check_facts_issues_and_unreadable():
+    llm = FakeLLM(['[{"detail": "claim 2 contradicts its quote"}]', "```json\n[]\n```", "not json"])
+    issues = check_facts(script(), llm)
+    assert [(i.check, i.detail) for i in issues] == [("facts", "claim 2 contradicts its quote")]
+    assert "boundary beyond which nothing can escape" in llm.prompts[0]  # the quote is shown beside its claim
+    assert check_facts(script(), llm) == []
+    assert [(i.check, i.detail) for i in check_facts(script(), llm)] == [("facts", "fact review unreadable")]

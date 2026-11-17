@@ -1,6 +1,6 @@
 import pytest
 
-from autopilot.models import Claim, Script, Section
+from autopilot.models import Claim, Script, Section, Short
 
 
 def make_script() -> Script:
@@ -14,7 +14,7 @@ def make_script() -> Script:
             Section("one", "q1", [Claim("c", "http://x", "quote")]),
             Section("two", "q2", []),
         ],
-        shorts=[0],
+        shorts=[Short("one two", "Wow")],  # changed with Step 3: Shorts are objects
     )
 
 
@@ -32,3 +32,16 @@ def test_from_dict_missing_field_raises_valueerror():
 
 def test_narration_joins_sections():
     assert make_script().narration() == "one\n\ntwo"
+
+
+def test_shorts_from_old_int_list():
+    d = make_script().to_dict()
+    d["sections"][0]["narration"] = "one two three four five six seven eight"
+    d["shorts"] = [0, 1, 9]
+    shorts = Script.from_dict(d).shorts
+    assert shorts[0] == Short("one two three four five six", "")
+    assert shorts[1] == Short("two", "")
+    assert shorts[2] == Short("", "")  # out of range: no crash, the limits check reports it
+    d["shorts"] = [True]
+    with pytest.raises(ValueError):
+        Script.from_dict(d)

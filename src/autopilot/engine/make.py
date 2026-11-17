@@ -11,7 +11,7 @@ from autopilot.package import slugify
 
 MAX_ATTEMPTS = 3
 MAX_AI_CALLS = 12
-CALLS_PER_ATTEMPT = 4  # assumed when a run left no metadata.json to count from
+CALLS_PER_ATTEMPT = 6  # assumed when a run left no metadata.json to count from
 S3_KEYS = ("S3_ENDPOINT", "S3_BUCKET", "S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY")
 
 

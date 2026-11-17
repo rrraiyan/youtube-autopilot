@@ -14,11 +14,15 @@ class LLM(Protocol):
 
 
 class GeminiLLM:
-    def __init__(self, api_key: str, model: str, client: httpx.Client | None = None, sleep=time.sleep):
+    def __init__(
+        self, api_key: str, model: str, client: httpx.Client | None = None, sleep=time.sleep,
+        waits: tuple[int, ...] = WAITS,
+    ):
         self._api_key = api_key
         self._model = model
         self._client = client or httpx.Client(timeout=120)
         self._sleep = sleep
+        self._waits = waits
         self.calls = 0
 
     def complete(self, prompt: str) -> str:
@@ -26,7 +30,7 @@ class GeminiLLM:
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"responseMimeType": "application/json"},
         }
-        for wait in (*WAITS, None):
+        for wait in (*self._waits, None):
             self.calls += 1
             r = self._client.post(
                 URL.format(model=self._model), json=body, headers={"x-goog-api-key": self._api_key}
@@ -40,3 +44,23 @@ class GeminiLLM:
             if wait is None:
                 raise RuntimeError(f"Gemini request failed with status {r.status_code}")
             self._sleep(wait)
+
+
+class Fallback:
+    """Asks the primary model; after its first failure, asks only the backup for the rest of the run."""
+
+    def __init__(self, primary: LLM, backup: LLM):
+        self.primary, self.backup = primary, backup
+        self._failed = False
+
+    @property
+    def calls(self) -> int:
+        return self.primary.calls + self.backup.calls
+
+    def complete(self, prompt: str) -> str:
+        if not self._failed:
+            try:
+                return self.primary.complete(prompt)
+            except Exception:  # any failure, quota included: the backup always works
+                self._failed = True
+        return self.backup.complete(prompt)

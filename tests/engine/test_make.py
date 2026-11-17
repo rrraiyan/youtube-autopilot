@@ -194,3 +194,15 @@ def test_upload_failure_keeps_results_and_flags_media_issue():
     assert [f["key"] for f in fields["files"]] == ["videos/42/video.mp4", "videos/42/metadata.json", ""]
     assert fields["slug"] == "topic-1" and fields["script"] == {"title": "T"} and fields["metadata"]["title"] == "T"
     assert fields["ai_calls"] == 3 and "minutes" in fields
+
+
+def test_estimate_is_six_calls_when_a_run_left_no_metadata(tmp_path):
+    # changed with Step 3: a run now makes up to 6 AI calls (plan, script, retry, edit, facts, policy)
+    def maker(cmd, **kw):
+        package = Path(cmd[cmd.index("--out") + 1]) / slugify(cmd[-1])
+        package.mkdir(parents=True, exist_ok=True)
+        (package / "issues.json").write_text(json.dumps([{"check": "claims", "detail": "x"}]))
+        return SimpleNamespace(returncode=1)
+
+    _, calls, _ = run_maker(topic(1), tmp_path / "n.txt", tmp_path / "out", maker)
+    assert calls == 12  # two attempts of 6; a third would pass the cap of 12

@@ -1,6 +1,6 @@
 import json
 
-from autopilot.checks import MIN_WORDS
+from autopilot.checks import MIN_WORDS, check_claims, check_limits
 from autopilot.llm import LLM
 from autopilot.models import Script, Source
 from autopilot.research import passages
@@ -17,6 +17,7 @@ SOURCES (use only these; a line [...] marks text left out, so a quote must never
 {questions}
 Rules:
 - Take the channel's angle from the playbook; do not just summarise the sources.
+- Tell the story in the order of the playbook's "Story shape" section, and keep every rule below.
 - 8 or 9 sections, each 120 to 170 words of narration, 950 to 1,500 words in total. Count the words of each section before answering; short sections are rejected.
 - Each claim's "quote" must be copied word for word from the text of the source at its "source_url".
 - Use only the sources given. Every claim's "source_url" must be one of the URLs above.
@@ -28,7 +29,9 @@ Rules:
   object, event or person, start with its proper name, capitalised (e.g. "Gatun Lake from above", "Miraflores Locks",
   "Omar Torrijos"): a real photo is searched for it. Otherwise use plain lower-case words for a stock video
   (e.g. "ship rising in canal lock").
-- "shorts" lists 2 or 3 section indexes that stand alone without the rest of the video; make those the shortest sections.
+- "shorts" has 2 or 3 objects. Each is a stretch of the narration that makes sense on its own and starts on the most
+  surprising moment, running 30 to 60 seconds when spoken. "opening" is the first six or more words, copied exactly,
+  of the sentence the Short starts on; "hook" is 2 to 6 words for the Short's opening card.
 
 Answer with JSON only, in this shape:
 {shape}
@@ -49,8 +52,32 @@ SHAPE = {
             "claims": [{"text": "...", "source_url": "...", "quote": "..."}],
         }
     ],
-    "shorts": [0],
+    "shorts": [{"opening": "...", "hook": "..."}],
 }
+
+
+EDIT_PROMPT = """You are the editor of a YouTube channel. Follow the channel playbook.
+
+PLAYBOOK:
+{playbook}
+
+SCRIPT (JSON):
+{script}
+
+SOURCE PASSAGES (a claim's "quote" may only come from here; a quote must never cross a [...] line):
+{sources}
+
+First grade the script out of 5 on: a hook in the first 15 seconds, a real surprise, clarity, one idea per section,
+and a specific question to the viewers at the end. Then return the full script again with the weakest points fixed.
+Rules:
+- Same JSON shape, the whole script, and every rule the script was written under: section lengths, one "shots"
+  description per sentence, "heading", "visual_query", and "shorts" objects whose "opening" is copied exactly from a sentence.
+- Keep each claim, or replace it with another claim whose "quote" is copied word for word from the passages above.
+  Never add a fact the passages do not state.
+
+Answer with JSON only, in this shape:
+{shape}
+"""
 
 
 def _parse(answer: str) -> Script:
@@ -84,3 +111,19 @@ def write_script(topic: str, sources: list[Source], playbook: str, llm: LLM, que
         script = _parse(llm.complete(retry))
     script.topic = topic
     return script
+
+
+def edit_script(script: Script, passages_text: str, playbook: str, writer: LLM, sources: list[Source]) -> Script:
+    """One writer call that improves the story. The result must pass the claim and limit checks, or the original stays."""
+    prompt = EDIT_PROMPT.format(
+        playbook=playbook, script=json.dumps(script.to_dict(), indent=2), sources=passages_text,
+        shape=json.dumps(SHAPE, indent=2),
+    )
+    try:
+        edited = _parse(writer.complete(prompt))
+    except Exception:  # unreadable or the writer failed: the first draft stands
+        return script
+    edited.topic = script.topic
+    if check_claims(edited, sources) or check_limits(edited):
+        return script
+    return edited

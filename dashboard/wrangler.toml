@@ -1,0 +1,15 @@
+name = "autopilot-dashboard"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "autopilot"
+# shortcut: placeholder id works for local runs; replace it with the real id after `wrangler d1 create autopilot`
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[vars]
+DEV_NO_AUTH = ""
+# Secrets (ENGINE_TOKEN, GITHUB_TOKEN, GITHUB_REPO, ACCESS_TEAM_DOMAIN, ACCESS_AUD, OWNER_EMAIL, S3_*)
+# go in .dev.vars locally and `wrangler secret put` when deployed.

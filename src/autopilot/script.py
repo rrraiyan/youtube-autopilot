@@ -23,6 +23,12 @@ Rules:
 - Use only the sources given.
 - Every section needs at least one claim.
 - "visual_query" is 2 to 4 plain words for a stock-video search.
+- "heading" is 2 to 5 words naming the section's idea; it is shown on screen when the section starts.
+- "shots" has exactly one picture description per sentence of that section's narration, in order: 2 to 5 plain words
+  naming what could be shown while that sentence is spoken. When the sentence is about a specific named place,
+  object, event or person, start with its proper name, capitalised (e.g. "Gatun Lake from above", "Miraflores Locks",
+  "Omar Torrijos"): a real photo is searched for it. Otherwise use plain lower-case words for a stock video
+  (e.g. "ship rising in canal lock").
 - "shorts" lists 2 or 3 section indexes that stand alone without the rest of the video; make those the shortest sections.
 
 Answer with JSON only, in this shape:
@@ -37,8 +43,10 @@ SHAPE = {
     "thumbnail_text": "...",
     "sections": [
         {
+            "heading": "...",
             "narration": "...",
             "visual_query": "...",
+            "shots": ["..."],
             "claims": [{"text": "...", "source_url": "...", "quote": "..."}],
         }
     ],

@@ -1,5 +1,7 @@
 # Handover
 
+> **Update, 17 November 2026 (branch `improve-quality-and-engine`):** the niche moved from shipping to three profiles, and Quality Step 1 plus real photos are built. Read `docs/2026-11-17-handover-for-raiyan.md` first. The text below is the earlier status and still describes the original engine.
+
 Status on 2026-11-17. Read this first, then `README.md` (how to run) and `docs/2026-11-16-design-and-action-plan.md` (the full design and phases).
 
 ## What this project is

@@ -1,6 +1,8 @@
 import os
 import re
 import subprocess
+import textwrap
+from dataclasses import dataclass
 from pathlib import Path
 
 from autopilot.checks import ffmpeg_exe
@@ -83,3 +85,121 @@ def concat(parts: list[Path], out_path: Path) -> None:
     listing.write_text("".join(f"file '{p.resolve().as_posix()}'\n" for p in parts), encoding="utf-8")
     _run(["-f", "concat", "-safe", "0", "-i", listing.name, "-c", "copy", out_path.name], cwd=out_path.parent)
 
+
+
+# --- Many shots per section, on-screen text, Shorts with cards (quality plan, Step 1) ---
+
+BOLD_FONTS = (
+    Path(os.environ.get("SystemRoot", "C:/Windows")) / "Fonts" / "arialbd.ttf",
+    Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+    Path("/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
+    *FONT_CANDIDATES,
+)
+
+
+@dataclass
+class Shot:
+    start: float  # seconds into the window
+    end: float
+    clip: Path | None  # None: plain coloured background
+    offset: float = 0.0  # where in the clip to start
+
+
+@dataclass
+class Overlay:
+    start: float
+    end: float
+    text: str
+    style: str  # "title", "callout" or "card"
+
+
+def _style(style: str, width: int, height: int) -> tuple[int, str, int]:
+    vertical = height > width
+    if style == "callout":
+        return (120 if vertical else 110), "h*0.12", 12
+    if style == "card":
+        return (84 if vertical else 80), "(h-text_h)/2", 18
+    return (88 if vertical else 76), ("h*0.22" if vertical else "(h-text_h)/2"), (16 if vertical else 28)
+
+
+STILLS = (".jpg", ".jpeg", ".png")
+
+
+def _still(i: int, width: int, height: int, length: float, direction: int) -> str:
+    """A photo, slowly panned across. A photo whose shape does not fill the frame sits on a blurred copy of itself.
+
+    Landscape frames fit the photo inside a slightly larger frame; vertical frames fill the height, so a wide
+    photo is scanned from side to side.
+    """
+    if height > width:
+        fit = f"scale=-2:{round(height * 1.04)}"
+    else:
+        fit = f"scale={round(width * 1.1)}:{round(height * 1.1)}:force_original_aspect_ratio=decrease"
+    # x runs from one edge to the other when the photo is wider than the frame, else stays centred
+    x = f"if(gt(w,W),(W-w)/2*(1+{direction}*(1-2*t/{length:.4f})),(W-w)/2)"
+    return (
+        f"[{i}:v]split[a{i}][b{i}];"
+        f"[a{i}]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},boxblur=24:2[bg{i}];"
+        f"[b{i}]{fit}[fg{i}];"
+        f"[bg{i}][fg{i}]overlay=x='{x}':y='(H-h)/2':eval=frame,fps=30,setsar=1,"
+        f"trim=duration={length:.4f},setpts=PTS-STARTPTS[v{i}]"
+    )
+
+
+def render_window(
+    narration: Path, start: float, end: float, shots: list[Shot], overlays: list[Overlay], srt_text: str,
+    out_path: Path, vertical: bool = False, tail: float = 0.0,
+) -> None:
+    """Render narration[start:end] plus `tail` seconds of silence, with the given shots and on-screen text.
+
+    Every shot is scaled, cropped and timed in one filter graph, so the result has exactly the right
+    length; a clip that runs short freezes on its last frame instead of ending early.
+    """
+    width, height = (1080, 1920) if vertical else (1920, 1080)
+    total = end - start + tail
+    work = out_path.parent
+    inputs, chains = [], []
+    for i, shot in enumerate(shots):
+        length = shot.end - shot.start
+        timing = f"trim=duration={length:.4f},setpts=PTS-STARTPTS"
+        if shot.clip is None:
+            inputs += ["-f", "lavfi", "-i", f"color=c={BACKGROUND}:s={width}x{height}:r=30"]
+        elif shot.clip.suffix.lower() in STILLS:
+            inputs += ["-loop", "1", "-framerate", "30", "-i", shot.clip.resolve()]
+            chains.append(_still(i, width, height, length, 1 if i % 2 == 0 else -1))
+            continue
+        else:
+            inputs += ["-ss", f"{shot.offset:.3f}", "-i", shot.clip.resolve()]
+        chains.append(
+            f"[{i}:v]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},"
+            f"fps=30,setsar=1,{timing},"
+            f"tpad=stop_mode=clone:stop_duration={length:.4f},{timing}[v{i}]"
+        )
+    audio = len(shots)
+    inputs += ["-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", narration.resolve()]
+    graph = chains + ["".join(f"[v{i}]" for i in range(len(shots))) + f"concat=n={len(shots)}:v=1:a=0[base]"]
+    last = "base"
+    font = next((f for f in BOLD_FONTS if f.exists()), None)
+    if font:
+        font_arg = font.as_posix().replace(":", r"\:")
+        for n, overlay in enumerate(overlays):
+            size, y, wrap = _style(overlay.style, width, height)
+            text_file = out_path.with_name(f"{out_path.stem}.text{n}.txt")
+            text_file.write_text(textwrap.fill(overlay.text, wrap), encoding="utf-8")
+            graph.append(
+                f"[{last}]drawtext=fontfile='{font_arg}':textfile={text_file.name}:expansion=none"
+                f":fontcolor=white:fontsize={size}:line_spacing=12:box=1:boxcolor=black@0.55:boxborderw=28"
+                f":x=(w-text_w)/2:y={y}:enable='between(t,{overlay.start:.3f},{overlay.end:.3f})'[o{n}]"
+            )
+            last = f"o{n}"
+    if srt_text.strip():
+        srt = out_path.with_suffix(".srt")
+        srt.write_text(srt_text, encoding="utf-8")
+        graph.append(f"[{last}]subtitles={srt.name}[sub]")
+        last = "sub"
+    graph.append(f"[{audio}:a]apad=whole_dur={total:.3f}[aud]")
+    _run(
+        [*inputs, "-filter_complex", ";".join(graph), "-map", f"[{last}]", "-map", "[aud]",
+         "-t", f"{total:.3f}", *VIDEO_OUT, out_path.name],
+        cwd=work,
+    )

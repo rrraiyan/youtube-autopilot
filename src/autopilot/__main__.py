@@ -7,22 +7,39 @@ from pathlib import Path
 
 import httpx
 
-from autopilot.footage import find_clip, find_clip_pixabay
+from autopilot.footage import pexels_candidates, pick_clip, pixabay_candidates
+from autopilot.images import pick_image
+from autopilot.images import search as search_images
 from autopilot.llm import GeminiLLM
 from autopilot.package import slugify
-from autopilot.pipeline import make_video
+from autopilot.pipeline import load_package, make_video, render_package
 from autopilot.voice import KokoroVoice
 
-PLAYBOOK = Path(__file__).resolve().parents[2] / "playbook.md"
+PLAYBOOK = Path(__file__).resolve().parents[2] / "playbook.md"  # the friend's shipping rules: the default
+PROFILES = Path(__file__).resolve().parents[2] / "profiles"  # one rules file per niche, e.g. geography.md
 
 
 def choose_finder(env, cache_dir: Path, client: httpx.Client):
+    """find(query, section_words, used_clip_names) -> a new matching clip, or None."""
     if env.get("PIXABAY_API_KEY"):
-        return lambda query, seconds: find_clip_pixabay(query, seconds, cache_dir, env["PIXABAY_API_KEY"], client)
-    if env.get("PEXELS_API_KEY"):
-        return lambda query, seconds: find_clip(query, seconds, cache_dir, env["PEXELS_API_KEY"], client)
-    print("No stock video key set: sections will use plain title cards.")
-    return lambda query, seconds: None
+        def search(query):
+            return pixabay_candidates(query, cache_dir, env["PIXABAY_API_KEY"], client)
+    elif env.get("PEXELS_API_KEY"):
+        def search(query):
+            return pexels_candidates(query, cache_dir, env["PEXELS_API_KEY"], client)
+    else:
+        print("No stock video key set: sections will use plain title cards.")
+        return lambda query, words=frozenset(), used=frozenset(): None
+    return lambda query, words=frozenset(), used=frozenset(): pick_clip(
+        search(query), set(words), set(used), cache_dir, client, min_overlap=1
+    )
+
+
+def image_finder(cache_dir: Path, client: httpx.Client):
+    """find(query, words, used_names) -> a real photo from Wikimedia Commons, or None. Needs no key."""
+    return lambda query, words=frozenset(), used=frozenset(): pick_image(
+        search_images(query, cache_dir, client), set(words), set(used), cache_dir, client
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -31,8 +48,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--url", action="append", default=[], help="a source page to use; repeat for more")
     parser.add_argument("--out", type=Path, default=Path("out"))
     parser.add_argument("--cache", type=Path, default=Path("cache"))
+    parser.add_argument("--profile", help="niche rules to follow, e.g. geography, history, science (default: playbook.md)")
+    parser.add_argument(
+        "--from-package", type=Path, metavar="FOLDER",
+        help="re-render a saved package's script (no research, no AI calls); the topic names the new folder",
+    )
     args = parser.parse_args(argv)
 
+    if args.from_package:
+        return _rerender(args)
+    playbook = PLAYBOOK
+    if args.profile:
+        playbook = PROFILES / f"{args.profile}.md"
+        if not playbook.is_file():
+            names = ", ".join(sorted(p.stem for p in PROFILES.glob("*.md")))
+            print(f"Unknown profile: {args.profile}. Available: {names}", file=sys.stderr)
+            return 2
     if not os.environ.get("GEMINI_API_KEY"):
         print("Missing environment variable: GEMINI_API_KEY", file=sys.stderr)
         return 2
@@ -43,8 +74,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with httpx.Client(timeout=60, follow_redirects=True) as client:
             out_dir, issues = make_video(
-                args.topic, args.url, args.out, args.cache, PLAYBOOK.read_text(encoding="utf-8"), llm, voice,
-                choose_finder(os.environ, args.cache, client), client,
+                args.topic, args.url, args.out, args.cache, playbook.read_text(encoding="utf-8"), llm, voice,
+                choose_finder(os.environ, args.cache, client), client, image_finder(args.cache, client),
             )
     except Exception as e:
         detail = f"{type(e).__name__}: {e}"
@@ -57,6 +88,22 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"Package: {out_dir}")
     print(f"AI calls: {llm.calls}")
+    print(f"Minutes: {(time.monotonic() - started) / 60:.1f}")
+    for issue in issues:
+        print(f"Issue ({issue.check}): {issue.detail}")
+    return 1 if issues else 0
+
+
+def _rerender(args) -> int:
+    started = time.monotonic()
+    script, sources = load_package(args.from_package)
+    out_dir = args.out / slugify(args.topic)
+    with httpx.Client(timeout=60, follow_redirects=True) as client:
+        issues = render_package(
+            out_dir, script, sources, KokoroVoice(), choose_finder(os.environ, args.cache, client),
+            voice_cache=args.cache / "voice", find_image=image_finder(args.cache, client),
+        )
+    print(f"Package: {out_dir}")
     print(f"Minutes: {(time.monotonic() - started) / 60:.1f}")
     for issue in issues:
         print(f"Issue ({issue.check}): {issue.detail}")

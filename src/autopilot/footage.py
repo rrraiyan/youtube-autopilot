@@ -1,6 +1,8 @@
 import hashlib
 import json
+import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -80,4 +82,121 @@ def find_clip_pixabay(query: str, min_seconds: float, cache_dir: Path, api_key: 
             return Clip(path, page_url=hit["pageURL"], author=hit["user"])
     except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError, OSError):
         return None
+    return None
+
+
+# --- Several clips per section, matched by tags, never repeated (quality plan, Step 1) ---
+
+SEARCH_PAGE = 20
+MAX_WIDTH = 1920
+
+
+@dataclass
+class Candidate:
+    key: str  # file name in the cache, e.g. pixabay_23544.mp4
+    tags: set[str]
+    seconds: float
+    url: str
+    page_url: str
+    author: str
+
+
+def _words(text: str) -> set[str]:
+    """Lower-case words of 3+ letters, plurals made singular, so "ships" matches "ship"."""
+    words = set()
+    for w in re.findall(r"[a-z]+", text.lower()):
+        if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]
+        if len(w) > 2:
+            words.add(w)
+    return words
+
+
+def pixabay_candidates(query: str, cache_dir: Path, api_key: str, client: httpx.Client) -> list[Candidate]:
+    # The key is in the request URL, so nothing here may raise or print the URL or error text.
+    query = query[:100]
+    digest = hashlib.sha1(f"{query}|{SEARCH_PAGE}".encode("utf-8")).hexdigest()
+    search = cache_dir / f"pixabay_search_{digest}.json"
+    try:
+        if search.exists() and time.time() - search.stat().st_mtime < PIXABAY_CACHE_SECONDS:
+            data = json.loads(search.read_text(encoding="utf-8"))
+        else:
+            r = client.get(
+                PIXABAY_URL, params={"key": api_key, "q": query, "per_page": SEARCH_PAGE, "safesearch": "true"}
+            )
+            r.raise_for_status()
+            data = r.json()
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            search.write_text(json.dumps(data), encoding="utf-8")
+        found = []
+        for hit in data["hits"]:
+            if hit.get("isAiGenerated") or hit.get("isLowQuality"):
+                continue  # real footage only; AI clips add to the "inauthentic" risk
+            files = [f for f in hit["videos"].values() if f.get("url") and 0 < (f.get("width") or 0) <= MAX_WIDTH]
+            if not files:
+                continue
+            best = max(files, key=lambda f: f["width"])
+            found.append(Candidate(
+                f"pixabay_{hit['id']}.mp4", _words(hit.get("tags", "")), float(hit["duration"]),
+                best["url"], hit["pageURL"], hit["user"],
+            ))
+        return found
+    except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError, OSError):
+        return []
+
+
+def pexels_candidates(query: str, cache_dir: Path, api_key: str, client: httpx.Client) -> list[Candidate]:
+    try:
+        r = client.get(
+            SEARCH_URL,
+            params={"query": query, "orientation": "landscape", "per_page": SEARCH_PAGE},
+            headers={"Authorization": api_key},
+        )
+        r.raise_for_status()
+        found = []
+        for video in r.json()["videos"]:
+            files = [
+                f for f in video["video_files"]
+                if 0 < (f["width"] or 0) <= MAX_WIDTH and f["file_type"] == "video/mp4"
+            ]
+            if not files:
+                continue
+            best = max(files, key=lambda f: f["width"])
+            found.append(Candidate(
+                f"pexels_{video['id']}.mp4", _words(video["url"]), float(video["duration"]),
+                best["link"], video["url"], video["user"]["name"],
+            ))
+        return found
+    except (httpx.HTTPError, KeyError, ValueError, TypeError):
+        return []
+
+
+def pick_clip(
+    candidates: list[Candidate], words: set[str], exclude: set[str], cache_dir: Path, client: httpx.Client,
+    min_seconds: float = 5, min_overlap: int = 0,
+) -> Clip | None:
+    """Best-matching clip not used yet in this video: most shared words, then search order.
+
+    With min_overlap, a clip must share at least that many words with what is being said, so an
+    unrelated clip is never chosen just because the search returned it.
+    """
+    words = _words(" ".join(words))
+    fresh = [
+        c for c in candidates
+        if c.key not in exclude and c.seconds >= min_seconds and len(c.tags & words) >= min_overlap
+    ]
+    ranked = sorted(fresh, key=lambda c: -len(c.tags & words))  # stable: ties keep the site's order
+    for c in ranked:
+        path = cache_dir / c.key
+        try:
+            if not path.exists():
+                d = client.get(c.url)
+                d.raise_for_status()
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                part = path.with_name(path.name + ".part")
+                part.write_bytes(d.content)
+                part.replace(path)
+            return Clip(path, page_url=c.page_url, author=c.author, seconds=c.seconds, tags=frozenset(c.tags))
+        except (httpx.HTTPError, OSError):
+            continue
     return None

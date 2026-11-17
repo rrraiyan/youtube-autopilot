@@ -1,4 +1,4 @@
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 
@@ -21,6 +21,8 @@ class Section:
     narration: str
     visual_query: str
     claims: list[Claim]
+    heading: str = ""  # 2 to 5 words shown on screen when the section starts; optional
+    shots: list[str] = field(default_factory=list)  # one picture description per sentence; optional
 
 
 @dataclass
@@ -62,6 +64,8 @@ class Script:
                         )
                         for c in _check(s["claims"], list, "claims")
                     ],
+                    _check(s.get("heading", ""), str, "heading"),
+                    _strings(s.get("shots", []), "shots"),
                 )
                 for s in _check(d["sections"], list, "sections")
             ]
@@ -71,6 +75,12 @@ class Script:
             )
         except (KeyError, TypeError) as e:
             raise ValueError(f"invalid script: {e!r}") from e
+
+
+def _strings(value, name: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ValueError(f"{name} must be a list of strings")
+    return list(value)
 
 
 def _check(value, kind: type, name: str):
@@ -90,3 +100,5 @@ class Clip:
     path: Path
     page_url: str
     author: str
+    seconds: float = 0.0  # length as the stock site reports it (whole seconds); 0 if unknown
+    tags: frozenset[str] = frozenset()  # words describing the clip, for matching it to what is said

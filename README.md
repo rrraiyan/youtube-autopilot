@@ -37,6 +37,10 @@ uv run python -m autopilot "Why black holes are not holes"
 
 Optional: `--url https://example.com/page` (use that page as a source; repeat for more pages), `--out out` (where packages go), `--cache cache` (where downloads are kept).
 
+To follow a niche's rules instead of the default `playbook.md`: `--profile geography` (or `history`, `science`). Each niche's rules are a file in `profiles/`; add a file there to add a niche.
+
+To make a package's video again from its saved script, with no research and no AI calls (for example after improving the visuals): `uv run python -m autopilot --from-package out/<folder> "<new name>"`.
+
 When it finishes it prints the package folder, how many AI calls it used, how many minutes it took, and any problems. It exits with code 1 if there are problems, 0 if not.
 
 ## What is in a package
@@ -46,8 +50,8 @@ The folder is `out/<topic-as-words-and-hyphens>/`.
 | File | What it is |
 | --- | --- |
 | `video.mp4` | The long video |
-| `short_<n>.mp4` | A vertical Short, made from section number n |
-| `metadata.json` | Title, description (with source and footage credits), tags, thumbnail text, and a note that the video uses AI voice |
+| `short_<n>.mp4` | A vertical Short of 30 to 60 seconds: whole sentences starting at section n (it may run into the next sections), a hook card first and a "Full story on the channel" card last |
+| `metadata.json` | Title, description (with source and footage credits), tags, thumbnail text, a note that the video uses AI voice, and `outputs`: every video file made and its role |
 | `script.json` | The full script and the quotes backing each claim |
 | `issues.json` | Problems found by the checks. An empty list `[]` means none |
 | `sources/` | The text of every source used |

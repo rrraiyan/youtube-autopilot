@@ -1,0 +1,180 @@
+"""Timing for a narrated video: sentences, shots, captions, on-screen numbers and Short spans.
+
+Everything here is plain arithmetic on real sentence lengths (each sentence is spoken on its own),
+so cuts, captions and Shorts never land in the middle of a word.
+"""
+import re
+from dataclasses import dataclass
+
+FPS = 30
+GAP_SENTENCE = 0.25  # silence after each sentence
+GAP_SECTION = 0.6  # silence after the last sentence of a section
+MIN_SHOT, MAX_SHOT = 4.0, 8.0
+MIN_FRAGMENT_WORDS = 3
+SHORT_MIN, SHORT_MAX = 30.0, 60.0  # whole Short, cards included
+END_CARD = 2.0
+
+_SPLIT = re.compile(r"(?<=[.!?])\s+")
+_UNITS = (
+    r"%|per ?cent|percent|million|billion|trillion|thousand|hundred|km|kilometres|kilometers|miles|metres|meters|"
+    r"feet|tonnes|tons|years|days|hours|degrees|ships|people"
+)
+_NUMBER = re.compile(rf"\b(\d{{1,3}}(?:,\d{{3}})+|\d+(?:\.\d+)?)\s?({_UNITS})(?![\w])", re.IGNORECASE)
+_ABBREVIATION = re.compile(r"(?:\b(?:[A-Za-z]\.){2,}|\b(?:Mr|Mrs|Ms|Dr|St|Mt|vs|etc|No|approx|Jr|Sr)\.)$")
+_YEAR = re.compile(r"\b(1[5-9]\d{2}|20\d{2})\b")
+
+
+def snap(seconds: float) -> float:
+    return round(seconds * FPS) / FPS
+
+
+def split_sentences(text: str) -> list[str]:
+    parts = [p.strip() for p in _SPLIT.split(text.strip()) if p.strip()]
+    merged: list[str] = []
+    for part in parts:
+        # "U.S." or "Dr." is not a sentence end; tiny pieces join the sentence before
+        if merged and (_ABBREVIATION.search(merged[-1]) or part[:1].islower()):
+            merged[-1] = f"{merged[-1]} {part}"
+        elif merged and len(merged[-1].split()) < MIN_FRAGMENT_WORDS:
+            merged[-1] = f"{merged[-1]} {part}"
+        elif merged and len(part.split()) < MIN_FRAGMENT_WORDS:
+            merged[-1] = f"{merged[-1]} {part}"
+        else:
+            merged.append(part)
+    return merged
+
+
+@dataclass
+class Spoken:
+    section: int
+    text: str
+    start: float
+    end: float  # end of speech, before the silence that follows
+
+
+def layout(durations: list[list[float]], texts: list[list[str]]) -> tuple[list[Spoken], list[tuple[float, float]]]:
+    """Place every sentence on one timeline. Returns sentences and (start, end) per section.
+
+    Sections tile the timeline exactly; a section ends after the silence that follows its last sentence.
+    """
+    spoken, bounds, t = [], [], 0.0
+    for n, (lengths, lines) in enumerate(zip(durations, texts)):
+        start = t
+        for i, (length, line) in enumerate(zip(lengths, lines)):
+            spoken.append(Spoken(n, line, t, t + length))
+            t += length + (GAP_SECTION if i == len(lengths) - 1 else GAP_SENTENCE)
+        bounds.append((start, t))
+    return spoken, bounds
+
+
+def gaps_after(lengths_per_section: list[list[float]]) -> list[list[float]]:
+    return [[GAP_SECTION if i == len(s) - 1 else GAP_SENTENCE for i in range(len(s))] for s in lengths_per_section]
+
+
+def plan_shots(sentences: list[Spoken], start: float, end: float) -> list[tuple[float, float]]:
+    """Cut [start, end) into shots of about MIN_SHOT to MAX_SHOT seconds, cutting where a sentence begins."""
+    cuts = [s.start for s in sentences if start < s.start < end]
+    shots, shot_start = [], start
+    for i, cut in enumerate(cuts):
+        length = cut - shot_start
+        next_cut = cuts[i + 1] if i + 1 < len(cuts) else end
+        if length >= MIN_SHOT and (next_cut - shot_start > MAX_SHOT or length >= MAX_SHOT * 0.75):
+            shots.append((shot_start, cut))
+            shot_start = cut
+    if shots and end - shot_start < MIN_SHOT / 2:
+        shots[-1] = (shots[-1][0], end)  # a tiny last piece joins the shot before
+    else:
+        shots.append((shot_start, end))
+    # a single long sentence still gets new pictures every MAX_SHOT seconds
+    result = []
+    for a, b in shots:
+        pieces = max(1, int((b - a) // MAX_SHOT) + (1 if (b - a) % MAX_SHOT > 0.5 else 0))
+        step = (b - a) / pieces
+        result += [(a + k * step, a + (k + 1) * step) for k in range(pieces)]
+    snapped = [snap(a) for a, _ in result] + [snap(end)]
+    return [(snapped[k], snapped[k + 1]) for k in range(len(result)) if snapped[k + 1] > snapped[k]]
+
+
+def callout(sentence: str) -> str | None:
+    """A number worth showing on screen: a number with its unit, a percentage or a year. None if there is none."""
+    m = _NUMBER.search(sentence)
+    if m:
+        unit = m.group(2)
+        return f"{m.group(1)}{'%' if unit == '%' else ' ' + unit}"
+    m = _YEAR.search(sentence)
+    return m.group(1) if m else None
+
+
+@dataclass
+class Cue:
+    start: float
+    end: float
+    text: str
+
+
+def cues(sentences: list[Spoken], max_words: int) -> list[Cue]:
+    out = []
+    for s in sentences:
+        words = s.text.split()
+        chunks = [" ".join(words[i : i + max_words]) for i in range(0, len(words), max_words)]
+        total = sum(len(c) for c in chunks) or 1
+        done = 0
+        for chunk in chunks:
+            a = s.start + (s.end - s.start) * done / total
+            done += len(chunk)
+            out.append(Cue(a, s.start + (s.end - s.start) * done / total, chunk))
+    return out
+
+
+def _timestamp(seconds: float) -> str:
+    ms = max(0, round(seconds * 1000))
+    return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"
+
+
+def srt(all_cues: list[Cue], window_start: float, window_end: float) -> str:
+    inside = [c for c in all_cues if c.end > window_start and c.start < window_end]
+    return "\n".join(
+        f"{n}\n{_timestamp(max(c.start, window_start) - window_start)} --> "
+        f"{_timestamp(min(c.end, window_end) - window_start)}\n{c.text}\n"
+        for n, c in enumerate(inside, 1)
+    )
+
+
+@dataclass
+class Span:
+    section: int  # the section the Short starts with; names the file short_<section>.mp4
+    start: float
+    end: float  # end of the spoken part; the end card follows
+
+
+def short_spans(
+    sentences: list[Spoken], bounds: list[tuple[float, float]], preferred: list[int],
+) -> list[Span]:
+    """Choose 2 or 3 non-overlapping Shorts of whole sentences, each starting where a section starts.
+
+    The AI's picks come first, then the other sections in order. Each Short, end card included, lasts
+    SHORT_MIN to SHORT_MAX seconds.
+    """
+    wanted = min(3, max(2, len(set(preferred))))
+    order = [n for n in dict.fromkeys(preferred) if 0 <= n < len(bounds)]
+    order += [n for n in range(len(bounds)) if n not in order]
+    spans: list[Span] = []
+    for n in order:
+        if len(spans) >= wanted:
+            break
+        start = sentences[next(i for i, s in enumerate(sentences) if s.section == n)].start
+        end = None
+        for s in sentences:
+            if s.start < start:
+                continue
+            if s.end - start + END_CARD > SHORT_MAX:
+                break
+            end = s.end
+        if end is None or end - start + END_CARD < SHORT_MIN:
+            continue
+        end = snap(end + 0.15)
+        start = snap(start)
+        if any(start < o.end and o.start < end for o in spans):
+            continue
+        spans.append(Span(n, start, end))
+    return spans

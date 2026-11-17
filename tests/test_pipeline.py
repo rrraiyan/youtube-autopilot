@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import wave
 
@@ -60,7 +61,7 @@ def client():
     return httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, text=f"<p>{TEXT}</p>")))
 
 
-def run(tmp_path, llm, voice, find=lambda query, seconds: None, topic="Black holes"):
+def run(tmp_path, llm, voice, find=lambda *args: None, topic="Black holes"):
     return make_video(topic, [URL], tmp_path / "out", tmp_path / "cache", "playbook", llm, voice, find, client())
 
 
@@ -77,7 +78,9 @@ def test_happy_path_writes_video_shorts_and_metadata(tmp_path):
     out_dir, issues = run(tmp_path, llm, FakeVoice())
     assert issues == []
     assert out_dir == tmp_path / "out" / "black-holes"
-    for name in ("video.mp4", "short_0.mp4", "short_1.mp4", "script.json", "issues.json", "metadata.json", "sources/0.txt"):
+    # changed with quality plan Step 1: a Short now starts at a section and may run into the next ones,
+    # so the second Short starts further on than section 1
+    for name in ("video.mp4", "short_0.mp4", "script.json", "issues.json", "metadata.json", "sources/0.txt"):
         assert (out_dir / name).exists(), name
     assert not (out_dir / "work").exists()
     metadata = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))
@@ -86,6 +89,9 @@ def test_happy_path_writes_video_shorts_and_metadata(tmp_path):
     assert metadata["thumbnail_text"] == "BLACK HOLES"
     assert metadata["altered_or_synthetic"] is True
     assert metadata["llm_calls"] == 2
+    shorts = [o["file"] for o in metadata["outputs"] if o["role"] == "short"]
+    assert len(shorts) == 2 and shorts[0] == "short_0.mp4"
+    assert sorted(p.name for p in out_dir.glob("short_*.mp4")) == sorted(shorts)
 
 
 def test_script_issue_skips_rendering(tmp_path):
@@ -107,7 +113,7 @@ def test_metadata_lists_sources_and_footage_credits(tmp_path):
         check=True,
     )
     clip = Clip(clip_file, "http://pexels.example/v/1", "Ann Author")
-    out_dir, issues = run(tmp_path, FakeLLM([script_json(), "[]"]), FakeVoice(), lambda query, seconds: clip)
+    out_dir, issues = run(tmp_path, FakeLLM([script_json(), "[]"]), FakeVoice(), lambda *args: clip)
     assert issues == []
     description = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))["description"]
     assert description.startswith("All about black holes.")
@@ -121,7 +127,9 @@ def test_rerun_overwrites_cleanly(tmp_path):
     (out_dir / "short_5.mp4").write_bytes(b"stale")
     out_dir, issues = run(tmp_path, FakeLLM([script_json(), "[]"]), FakeVoice())
     assert issues == []
-    assert sorted(p.name for p in out_dir.glob("short_*.mp4")) == ["short_0.mp4", "short_1.mp4"]
+    expected = [o["file"] for o in json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))["outputs"][1:]]
+    assert sorted(p.name for p in out_dir.glob("short_*.mp4")) == sorted(expected)
+    assert "short_5.mp4" not in expected
     assert not (out_dir / "work").exists()
 
 
@@ -135,22 +143,23 @@ def test_runs_without_any_clip_key(tmp_path, capsys):
     from autopilot.__main__ import choose_finder
 
     finder = choose_finder({"GEMINI_API_KEY": "x"}, tmp_path, None)
-    assert finder("sea", 8) is None
+    assert finder("sea", {"sea"}, set()) is None
     assert "plain title cards" in capsys.readouterr().out
 
 
 def test_pixabay_key_preferred_over_pexels(monkeypatch, tmp_path):
+    # changed with quality plan Step 1: the finder now searches once and picks an unused, best-matching clip
     import autopilot.__main__ as cli
 
     calls = []
-    monkeypatch.setattr(cli, "find_clip_pixabay", lambda *a: calls.append(("pixabay", a)) or "p")
-    monkeypatch.setattr(cli, "find_clip", lambda *a: calls.append(("pexels", a)) or "x")
+    monkeypatch.setattr(cli, "pixabay_candidates", lambda *a: calls.append(("pixabay", a)) or [])
+    monkeypatch.setattr(cli, "pexels_candidates", lambda *a: calls.append(("pexels", a)) or [])
     env = {"PIXABAY_API_KEY": "pk", "PEXELS_API_KEY": "xk"}
-    assert cli.choose_finder(env, tmp_path, "client")("sea", 8) == "p"
-    assert calls == [("pixabay", ("sea", 8, tmp_path, "pk", "client"))]
+    assert cli.choose_finder(env, tmp_path, "client")("sea", {"sea"}, set()) is None
+    assert calls == [("pixabay", ("sea", tmp_path, "pk", "client"))]
     calls.clear()
-    assert cli.choose_finder({"PEXELS_API_KEY": "xk"}, tmp_path, "client")("sea", 8) == "x"
-    assert calls == [("pexels", ("sea", 8, tmp_path, "xk", "client"))]
+    assert cli.choose_finder({"PEXELS_API_KEY": "xk"}, tmp_path, "client")("sea", {"sea"}, set()) is None
+    assert calls == [("pexels", ("sea", tmp_path, "xk", "client"))]
 
 
 def test_exception_exits_1_with_plain_message(monkeypatch, tmp_path, capsys):
@@ -184,8 +193,22 @@ def test_rerun_removes_stale_issues_and_metadata(tmp_path):
     assert not (out_dir / "metadata.json").exists()
 
 
-def test_short_pick_longer_than_59_seconds_is_replaced_by_a_shorter_section(tmp_path):
-    llm = FakeLLM([script_json(), "[]"])
-    out_dir, issues = run(tmp_path, llm, FakeVoice(seconds=[70.0]))  # section 0, an AI pick, is too long
+def test_shorts_still_made_when_every_section_is_over_a_minute(tmp_path):
+    # changed with quality plan Step 1: the "before" video got no Shorts because every section ran over
+    # 59 seconds; now a Short takes whole sentences from the start of a section, up to 60 seconds in all
+    class SlowVoice(FakeVoice):
+        def speak(self, text, out_path):
+            with wave.open(str(out_path), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(24000)
+                w.writeframes(bytes(2 * 24000 * 5))  # 5 seconds a sentence: sections of 70+ seconds
+            return 5.0
+
+    out_dir, issues = run(tmp_path, FakeLLM([script_json(), "[]"]), SlowVoice())
     assert issues == []
-    assert sorted(p.name for p in out_dir.glob("short_*.mp4")) == ["short_1.mp4", "short_2.mp4"]
+    names = sorted(p.name for p in out_dir.glob("short_*.mp4"))
+    assert names == ["short_0.mp4", "short_1.mp4"]
+    probe = subprocess.run([ffmpeg_exe(), "-i", str(out_dir / "short_0.mp4")], capture_output=True, text=True)
+    hours, minutes, seconds = re.search(r"Duration: (\d+):(\d+):([\d.]+)", probe.stderr).groups()
+    assert 30 <= float(seconds) + 60 * int(minutes) <= 60

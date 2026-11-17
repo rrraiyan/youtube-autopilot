@@ -20,6 +20,7 @@ class KokoroVoice:
         self._numpy = numpy
         self._soundfile = soundfile
         self._voice = voice
+        self.name = voice  # part of the recording cache key: another voice records anew
         self._pipeline = KPipeline(lang_code=lang_code)
 
     def speak(self, text: str, out_path: Path) -> float:
@@ -40,3 +41,19 @@ class KokoroVoice:
 def wav_seconds(path: Path) -> float:
     with wave.open(str(path), "rb") as w:
         return w.getnframes() / w.getframerate()
+
+
+def join_wavs(paths: list[Path], gaps: list[float], out_path: Path) -> None:
+    """Join WAV files of the same format, adding gaps[i] seconds of silence after file i."""
+    params, frames = None, []
+    for path, gap in zip(paths, gaps):
+        with wave.open(str(path), "rb") as w:
+            if params is None:
+                params = w.getparams()
+            elif (w.getnchannels(), w.getsampwidth(), w.getframerate()) != params[:3]:
+                raise ValueError(f"{path.name} has a different audio format")
+            frames.append(w.readframes(w.getnframes()))
+        frames.append(b"\0" * (round(gap * params.framerate) * params.sampwidth * params.nchannels))
+    with wave.open(str(out_path), "wb") as w:
+        w.setparams(params)
+        w.writeframes(b"".join(frames))

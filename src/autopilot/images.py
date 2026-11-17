@@ -1,0 +1,134 @@
+"""Real photos of named places, things and people, from Wikimedia Commons.
+
+Only files whose licence allows reuse in a monetised video without conditions on the video itself:
+public domain, CC0 and CC BY (credit required). Share-alike (SA), non-commercial (NC) and
+no-derivatives (ND) files are skipped. Every chosen file keeps its author, licence and page for the credits.
+"""
+import hashlib
+import html
+import json
+import re
+import time
+from pathlib import Path
+
+import httpx
+
+from autopilot.models import Clip
+
+API = "https://commons.wikimedia.org/w/api.php"
+HEADERS = {"User-Agent": "autopilot-research/0.1"}
+CACHE_SECONDS = 7 * 24 * 3600
+MIN_WIDTH = 1000  # smaller photos look blurred on a 1080p frame
+STILL_SECONDS = 1e9  # a photo can be shown for any length, but only once per video
+
+
+def allowed_licence(code: str) -> bool:
+    code = code.lower().strip()
+    if code in ("pd", "cc0", "public domain") or code.startswith("pd-") or code.startswith("cc0"):
+        return True
+    if code.startswith("cc-by"):
+        parts = code.split("-")
+        return not {"sa", "nc", "nd"} & set(parts)
+    return False
+
+
+def _text(value: str) -> str:
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", value or "")).split())
+
+
+JUNK = frozenset({"jpg", "jpeg", "png", "file", "panoramio", "img", "dsc", "image", "photo", "the", "and", "with"})
+
+
+def _words(text: str) -> set[str]:
+    words = set()
+    for w in re.findall(r"[a-z]+", text.lower()):
+        if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]
+        if len(w) > 2 and w not in JUNK:
+            words.add(w)
+    return words
+
+
+def search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
+    """Photos for a query, as plain records; [] on any network or format problem."""
+    query = query.strip()[:120]
+    if not query:
+        return []
+    cached = cache_dir / f"commons_search_{hashlib.sha1(query.encode('utf-8')).hexdigest()}.json"
+    try:
+        if cached.exists() and time.time() - cached.stat().st_mtime < CACHE_SECONDS:
+            pages = json.loads(cached.read_text(encoding="utf-8"))
+        else:
+            r = client.get(API, headers=HEADERS, params={
+                "action": "query", "format": "json", "generator": "search",
+                "gsrsearch": f"{query} filetype:bitmap", "gsrnamespace": 6, "gsrlimit": 20,
+                "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": 1920,
+                "iiextmetadatafilter": "License|LicenseShortName|Artist|ImageDescription|ObjectName",
+            })
+            r.raise_for_status()
+            pages = sorted(r.json().get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 0))
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            cached.write_text(json.dumps(pages), encoding="utf-8")
+        found = []
+        for page in pages:
+            info = page["imageinfo"][0]
+            meta = info.get("extmetadata", {})
+            licence = meta.get("License", {}).get("value", "")
+            if info.get("mime") not in ("image/jpeg", "image/png") or info.get("width", 0) < MIN_WIDTH:
+                continue
+            if not allowed_licence(licence):
+                continue
+            title = page["title"].removeprefix("File:")
+            about = " ".join([title, _text(meta.get("ObjectName", {}).get("value", "")),
+                              _text(meta.get("ImageDescription", {}).get("value", ""))[:500]])
+            found.append({
+                "key": f"commons_{hashlib.sha1(page['title'].encode('utf-8')).hexdigest()[:16]}.jpg",
+                "url": info.get("thumburl") or info["url"],
+                "page_url": info.get("descriptionurl", ""),
+                "author": _text(meta.get("Artist", {}).get("value", "")) or "unknown",
+                "licence": meta.get("LicenseShortName", {}).get("value", licence),
+                "words": _words(about),
+                "title_words": _words(title),
+                "width": info.get("thumbwidth") or info["width"],
+                "height": info.get("thumbheight") or info["height"],
+            })
+        return found
+    except (httpx.HTTPError, KeyError, ValueError, TypeError, IndexError, OSError):
+        return []
+
+
+def pick_image(
+    records: list[dict], words: set[str], exclude: set[str], cache_dir: Path, client: httpx.Client,
+    min_overlap: int = 1,
+) -> Clip | None:
+    """The best-matching photo not used yet.
+
+    The file's title counts most (a description may mention a place the photo does not show), so a photo
+    must share a word with what is shown in its title, or min_overlap + 1 words in its description.
+    """
+    words = _words(" ".join(words))
+
+    def score(r):
+        return len(r.get("title_words", set()) & words), len(r["words"] & words)
+
+    fresh = [
+        r for r in records
+        if r["key"] not in exclude and (score(r)[0] >= min_overlap or score(r)[1] >= min_overlap + 1)
+    ]
+    for record in sorted(fresh, key=lambda r: score(r), reverse=True):
+        path = cache_dir / record["key"]
+        try:
+            if not path.exists():
+                d = client.get(record["url"], headers=HEADERS)
+                d.raise_for_status()
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                part = path.with_name(path.name + ".part")
+                part.write_bytes(d.content)
+                part.replace(path)
+            return Clip(
+                path, record["page_url"], f"{record['author']} ({record['licence']}, Wikimedia Commons)",
+                STILL_SECONDS, frozenset(record["words"]),
+            )
+        except (httpx.HTTPError, OSError):
+            continue
+    return None

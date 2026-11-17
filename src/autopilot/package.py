@@ -17,7 +17,7 @@ def _write_json(path: Path, data) -> None:
 
 def write_package(
     out_dir: Path, script: Script, sources: list[Source], clips: list[Clip | None], issues: list[Issue],
-    llm_calls: int = 0,
+    llm_calls: int = 0, outputs: list[dict] | None = None,
 ) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(out_dir / "sources", ignore_errors=True)
@@ -37,4 +37,5 @@ def write_package(
         "thumbnail_text": script.thumbnail_text,
         "altered_or_synthetic": True,
         "llm_calls": llm_calls,
+        "outputs": outputs or [],  # every video file made, with its role: the engine reads this, never guesses names
     })

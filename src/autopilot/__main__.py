@@ -53,6 +53,7 @@ def main(argv: list[str] | None = None) -> int:
         "--from-package", type=Path, metavar="FOLDER",
         help="re-render a saved package's script (no research, no AI calls); the topic names the new folder",
     )
+    parser.add_argument("--notes", type=Path, metavar="FILE", help="learned rules to append to the playbook")
     args = parser.parse_args(argv)
 
     if args.from_package:
@@ -64,6 +65,12 @@ def main(argv: list[str] | None = None) -> int:
             names = ", ".join(sorted(p.stem for p in PROFILES.glob("*.md")))
             print(f"Unknown profile: {args.profile}. Available: {names}", file=sys.stderr)
             return 2
+    playbook_text = playbook.read_text(encoding="utf-8")
+    if args.notes:
+        if not args.notes.is_file():
+            print(f"Notes file not found: {args.notes}", file=sys.stderr)
+            return 2
+        playbook_text += "\n\n## Learned from the owner's decisions\n" + args.notes.read_text(encoding="utf-8")
     if not os.environ.get("GEMINI_API_KEY"):
         print("Missing environment variable: GEMINI_API_KEY", file=sys.stderr)
         return 2
@@ -74,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with httpx.Client(timeout=60, follow_redirects=True) as client:
             out_dir, issues = make_video(
-                args.topic, args.url, args.out, args.cache, playbook.read_text(encoding="utf-8"), llm, voice,
+                args.topic, args.url, args.out, args.cache, playbook_text, llm, voice,
                 choose_finder(os.environ, args.cache, client), client, image_finder(args.cache, client),
             )
     except Exception as e:

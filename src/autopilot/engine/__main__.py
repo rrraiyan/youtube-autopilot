@@ -1,13 +1,15 @@
 import os
 import sys
+from datetime import date
 
 import httpx
 
 from autopilot.engine.api import Api, run_job
 from autopilot.engine.learn import learn
+from autopilot.engine.trends import scan
 from autopilot.llm import GeminiLLM
 
-JOBS = ("learn",)
+JOBS = ("trends", "learn")
 NEEDS_AI = ("trends", "comments", "learn")
 
 
@@ -27,13 +29,14 @@ def main(argv: list[str] | None = None) -> int:
         api = Api(env["DASHBOARD_URL"], env["ENGINE_TOKEN"], client)
         if job in NEEDS_AI:
             llm = GeminiLLM(env["GEMINI_API_KEY"], env.get("GEMINI_MODEL", "gemini-flash-lite-latest"))
-        if job == "learn":
-            def work() -> str:
-                notes = learn(api.state(), llm)
-                api.set_notes(notes)
-                return f"Learned notes updated ({len(notes.split())} words), AI calls: {llm.calls}"
-            return run_job("learn", api, work)
-    return 2
+        if job == "trends":
+            return run_job(job, api, lambda: scan(api, llm, client, env, date.today()))
+
+        def work() -> str:
+            notes = learn(api.state(), llm)
+            api.set_notes(notes)
+            return f"Learned notes updated ({len(notes.split())} words), AI calls: {llm.calls}"
+        return run_job("learn", api, work)
 
 
 if __name__ == "__main__":

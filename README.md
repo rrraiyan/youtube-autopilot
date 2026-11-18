@@ -39,6 +39,8 @@ Optional: `--url https://example.com/page` (use that page as a source; repeat fo
 
 To follow a niche's rules instead of the default `playbook.md`: `--profile geography` (or `history`, `science`). Each niche's rules are a file in `profiles/`; add a file there to add a niche.
 
+To compare the niches, make one video in each and score them: see `docs/niche-test.md`. `uv run python -m autopilot.score out/<folder>` adds an AI second opinion (`scorecard.json`).
+
 To make a package's video again from its saved script, with no research and no AI calls (for example after improving the visuals): `uv run python -m autopilot --from-package out/<folder> "<new name>"`.
 
 When it finishes it prints the package folder, how many AI calls it used, how many minutes it took, and any problems. It exits with code 1 if there are problems, 0 if not.

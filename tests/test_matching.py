@@ -61,8 +61,8 @@ def test_good_match_reuses_unshown_part_without_new_download():
 
 
 def test_section_query_is_the_fallback_but_must_still_match():
-    finder = Finder({"rare thing": [], "canal": [_clip("c.mp4", {"canal", "water"})]})
-    shot = _Footage(finder).shot(0, 5, "rare thing", "canal", _words("canal water rare"))
+    finder = Finder({"rare thing": [], "canal": [_clip("c.mp4", {"canal", "boat"})]})
+    shot = _Footage(finder).shot(0, 5, "rare thing", "canal", _words("canal boat rare"))
     assert shot.clip.name == "c.mp4"
 
 
@@ -77,3 +77,46 @@ def test_script_shots_are_optional_and_checked():
     base["sections"][0]["shots"] = [1]
     with pytest.raises(ValueError):
         Script.from_dict(base)
+
+
+def test_one_common_word_is_not_a_match():
+    # seen in a real run: "aerial view of desert expanse" showed the Amazon; "river branching out" any river
+    finder = Finder({
+        "aerial view of desert expanse": [_clip("amazon.mp4", {"aerial", "view", "amazon", "forest"})],
+        "river branching out": [_clip("creek.mp4", {"river", "forest", "stream"})],
+        "red desert sand dunes": [_clip("dunes.mp4", {"desert", "dune", "sand"})],
+    })
+    footage = _Footage(finder)
+    assert footage.shot(0, 5, "aerial view of desert expanse", "", _words("aerial view of desert expanse")).clip is None
+    assert footage.shot(5, 10, "river branching out", "", _words("river branching out")).clip is None
+    assert footage.shot(10, 15, "red desert sand dunes", "", _words("red desert sand dunes")).clip.name == "dunes.mp4"
+
+
+def test_named_shot_needs_every_name():
+    london = _clip("london.mp4", {"river", "night", "london", "thames"})
+    geese = _clip("geese.jpg", {"nile", "goose", "bird"})
+    nile = _clip("nile.jpg", {"nile", "river", "night", "cairo"})
+    footage = _Footage(Finder({}), Finder({"Nile River at night": [london, nile], "Blue Nile water": [geese]}))
+    assert footage.shot(0, 5, "Blue Nile water", "", _words("Blue Nile water"), named=True).clip is None
+    assert footage.shot(5, 10, "Nile River at night", "", _words("Nile River at night"), named=True).clip is None  # Finder gives London first
+    footage = _Footage(Finder({}), Finder({"Nile River at night": [nile]}))
+    assert footage.shot(0, 5, "Nile River at night", "", _words("Nile River at night"), named=True).clip.name == "nile.jpg"
+
+
+def test_description_lists_cited_sources_and_one_stock_line(tmp_path):
+    import json
+
+    from autopilot.models import Claim, Section, Short, Source
+    from autopilot.package import write_package
+
+    script = Script("t", "T", "Desc", [], "TH", [Section("n", "q", [Claim("c", "http://a", "q")])], [Short("a b")])
+    clips = [
+        Clip(Path("p1.mp4"), "https://pixabay.com/videos/id-1/", "Ann"),
+        Clip(Path("p2.mp4"), "https://pixabay.com/videos/id-2/", "Bob"),
+        Clip(Path("c.jpg"), "https://commons.wikimedia.org/wiki/File:C.jpg", "Cy (CC BY-SA 4.0, Wikimedia Commons)"),
+    ]
+    write_package(tmp_path, script, [Source("http://a", "A", "t"), Source("http://b", "B", "t")], clips, [])
+    description = json.loads((tmp_path / "metadata.json").read_text(encoding="utf-8"))["description"]
+    assert "Sources:\nhttp://a\n" in description and "http://b" not in description
+    assert "Stock video: Pixabay" in description and "Ann" not in description and "Bob" not in description
+    assert "Cy (CC BY-SA 4.0, Wikimedia Commons) - https://commons.wikimedia.org/wiki/File:C.jpg" in description

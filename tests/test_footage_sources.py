@@ -13,8 +13,8 @@ from autopilot.models import Clip
 from autopilot.pipeline import _ai_ok, _Footage
 
 
-def _clip(name):
-    return Clip(Path(name), f"https://x/{name}", "a", STILL_SECONDS, frozenset({"moon"}))
+def _clip(name, tags=("moon",)):
+    return Clip(Path(name), f"https://x/{name}", "a", STILL_SECONDS, frozenset(tags))
 
 
 def _jpeg() -> str:
@@ -145,7 +145,7 @@ def test_map_prefix_triggers_map():
 
 def test_unknown_map_is_searched_as_named_photo():
     log, f = _calls()
-    _Footage(f("video"), f("photo", _clip("p.jpg")), f("map")).shot(0, 3, "map: Narnia", "x", {"narnia"})
+    _Footage(f("video"), f("photo", _clip("p.jpg", {"narnia"})), f("map")).shot(0, 3, "map: Narnia", "x", {"narnia"})
     assert log == [("map", "Narnia"), ("photo", "Narnia")]
 
 

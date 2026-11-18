@@ -119,7 +119,8 @@ def draw_map(name: str, cache_dir: Path, client: httpx.Client) -> Path | None:
                 for hole in holes if mine else ():
                     draw.polygon(place(hole), fill=LAND, outline=BORDER)
     label = name.strip().title()
-    draw.text((60, SIZE[1] - 150), label, font=_font(96), fill=(255, 255, 255), stroke_width=4, stroke_fill=(0, 0, 0))
+    # stills are zoomed and panned edge to edge, so keep the label inside the part that is always on screen
+    draw.text((SIZE[0] // 6, SIZE[1] // 10), label, font=_font(96), fill=(255, 255, 255), stroke_width=4, stroke_fill=(0, 0, 0))
     out.parent.mkdir(parents=True, exist_ok=True)
     image.save(out)
     return out

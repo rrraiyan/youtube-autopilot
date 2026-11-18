@@ -95,6 +95,13 @@ def _names(text: str) -> bool:
     return any(w[0].isupper() for w in words[1:]) or (len(words) == 1 and words[0][0].isupper())
 
 
+# words in almost every stock clip's tags, or about the camera rather than the subject: they never make a match alone
+WEAK = frozenset(
+    "aerial view shot close closeup footage drone timelapse scene background wide above overhead slow motion video "
+    "image photo picture beautiful green blue red white black golden dark bright light water edge new old landscape "
+    "nature".split()
+)
+
 PEOPLE = frozenset(
     "man woman men women person people boy girl child children king queen soldier sailor worker crowd face portrait "
     "scientist explorer legionary legion army troops troop warrior knight pharaoh emperor monk priest nun fisherman "
@@ -145,20 +152,33 @@ class _Footage:
     def _remaining(self, clip: Clip) -> float:
         return (clip.seconds or 10.0) - self.shown[clip.path.name]
 
-    def _reuse(self, words: set[str], length: float) -> tuple[Clip | None, int]:
+    @staticmethod
+    def _fits(clip: Clip, words: set[str], names: set[str]) -> bool:
+        """A picture fits when it has every name in the description and shares two of its strong words
+        (one when there is only one), so a single common word like "river" no longer pulls in London."""
+        strong = words - WEAK
+        if not names <= clip.tags:
+            return False
+        return len(clip.tags & strong) >= min(2, len(strong)) if strong else bool(clip.tags & words)
+
+    def _reuse(self, words: set[str], length: float, names: set[str]) -> tuple[Clip | None, int]:
         best, score = None, 0
         for clip in self.clips:
-            if clip is self.last or self._remaining(clip) < length:
+            if clip is self.last or self._remaining(clip) < length or not self._fits(clip, words, names):
                 continue
             overlap = len(clip.tags & words)
             if overlap > score:
                 best, score = clip, overlap
         return best, score
 
-    def _new(self, query: str, words: set[str], photo: bool = False, finder: Finder | None = None) -> Clip | None:
+    def _new(
+        self, query: str, words: set[str], photo: bool = False, finder: Finder | None = None, names: set[str] = frozenset(),
+    ) -> Clip | None:
         if not query.strip():
             return None
-        clip = (finder or (self.find_image if photo else self.find))(query, words, self.used)
+        clip = (finder or (self.find_image if photo else self.find))(query, (words - WEAK) or words, self.used)
+        if clip is not None and finder is None and not self._fits(clip, words, names):
+            return None  # the best the site had is about something else: better a map, AI picture or card
         if clip is not None:
             self.used.add(clip.path.name)
             if clip.path.name not in self.shown:  # a map may come back; it is credited once
@@ -179,16 +199,17 @@ class _Footage:
             query = query[4:].strip()
             clip = self._new(query, words, finder=self.find_map)
             named = True  # an unknown country is searched as a named photo
-        old, score = (None, 0) if clip else self._reuse(words, length)
+        names = _words(" ".join(w for w in re.findall(r"[A-Za-z']+", query) if w[0].isupper())) if named else set()
+        old, score = (None, 0) if clip else self._reuse(words, length, names)
         clip = clip or (old if score >= 2 and not named else None)
         if named:
-            clip = clip or self._new(query, words, photo=True) or self._new(query, words)
+            clip = clip or self._new(query, words, photo=True, names=names) or self._new(query, words, names=names)
         else:
             clip = clip or self._new(query, words) or (ai_ok and self._new(query, words, finder=self.find_ai)) or None
             clip = clip or self._new(query, words, photo=True)
-        clip = clip or old or self._new(fallback_query, words)
-        if clip is None and self.last is not None and self._remaining(self.last) >= length:
-            clip = self.last  # nothing new fits: let the current clip run on rather than cut to a card
+        clip = clip or old or self._new(fallback_query, words, names=names)
+        if clip is None and self.last is not None and self._remaining(self.last) >= length and names <= self.last.tags:
+            clip = self.last  # nothing new fits: let the current clip run on rather than cut to a card, unless it is not the named thing
         if clip is None:
             return Shot(start, end, None)
         shot = Shot(start, end, clip.path, self.shown[clip.path.name])

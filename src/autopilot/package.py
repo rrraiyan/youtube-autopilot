@@ -12,6 +12,7 @@ def slugify(topic: str) -> str:
 
 
 DESCRIPTION_LIMIT = 5000
+STOCK_SITES = {"pixabay.com": "Pixabay", "pexels.com": "Pexels"}
 
 
 def _short_author(author: str) -> str:
@@ -31,10 +32,15 @@ def write_package(
     (out_dir / "sources").mkdir()
     for n, source in enumerate(sources):
         (out_dir / "sources" / f"{n}.txt").write_text(f"{source.url}\n\n{source.text}", encoding="utf-8")
-    credits = {c.page_url: f"{_short_author(c.author)} - {c.page_url}" for c in clips if c}
-    description = f"{script.description}\n\nSources:\n" + "\n".join(s.url for s in sources)
+    cited = {c.source_url for section in script.sections for c in section.claims}
+    stock = [name for site, name in STOCK_SITES.items() if any(c and site in c.page_url for c in clips)]
+    # stock sites ask for no credit, so they share one line; that keeps the description under YouTube's limit
+    credits = [f"{_short_author(c.author)} - {c.page_url}" for c in clips
+               if c and not any(site in c.page_url for site in STOCK_SITES)]
+    credits = list(dict.fromkeys(credits)) + [f"Stock video: {', '.join(stock)}"] * bool(stock)
+    description = f"{script.description}\n\nSources:\n" + "\n".join(s.url for s in sources if s.url in cited)
     if credits:
-        description += "\n\nFootage:\n" + "\n".join(credits.values())
+        description += "\n\nFootage:\n" + "\n".join(credits)
     if music:  # the owner adds the real credit here if the track's licence needs one
         description += f"\n\nMusic: {music}"
     if len(description) > DESCRIPTION_LIMIT:  # YouTube rejects longer ones; the caller's list is what the run reports

@@ -84,7 +84,9 @@ def search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
             found.append({
                 "key": f"commons_{hashlib.sha1(page['title'].encode('utf-8')).hexdigest()[:16]}.jpg",
                 "url": info.get("thumburl") or info["url"],
-                "page_url": info.get("descriptionurl", ""),
+                # the short form of the file's page link keeps the credits short
+                "page_url": f"https://commons.wikimedia.org/?curid={page['pageid']}" if "pageid" in page
+                else info.get("descriptionurl", ""),
                 "author": _text(meta.get("Artist", {}).get("value", "")) or "unknown",
                 "licence": meta.get("LicenseShortName", {}).get("value", licence),
                 "words": _words(about),

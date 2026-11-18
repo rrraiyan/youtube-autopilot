@@ -13,6 +13,16 @@ def slugify(topic: str) -> str:
 
 DESCRIPTION_LIMIT = 5000
 STOCK_SITES = {"pixabay.com": "Pixabay", "pexels.com": "Pexels"}
+SHARED = ["Stock video: Pixabay", "Stock video: Pexels", "Public domain images: Wikimedia Commons"]
+
+
+def _shared_credit(clip: Clip) -> str | None:
+    for site, name in STOCK_SITES.items():
+        if site in clip.page_url:
+            return f"Stock video: {name}"
+    if "commons.wikimedia.org" in clip.page_url and re.search(r"\((Public domain|CC0)", clip.author):
+        return SHARED[2]
+    return None
 
 
 def _short_author(author: str) -> str:
@@ -33,11 +43,11 @@ def write_package(
     for n, source in enumerate(sources):
         (out_dir / "sources" / f"{n}.txt").write_text(f"{source.url}\n\n{source.text}", encoding="utf-8")
     cited = {c.source_url for section in script.sections for c in section.claims}
-    stock = [name for site, name in STOCK_SITES.items() if any(c and site in c.page_url for c in clips)]
-    # stock sites ask for no credit, so they share one line; that keeps the description under YouTube's limit
-    credits = [f"{_short_author(c.author)} - {c.page_url}" for c in clips
-               if c and not any(site in c.page_url for site in STOCK_SITES)]
-    credits = list(dict.fromkeys(credits)) + [f"Stock video: {', '.join(stock)}"] * bool(stock)
+    # credits the licence does not ask for (stock sites, public domain, CC0) share one line each kind, so the
+    # description stays under YouTube's limit; every licence that needs a credit keeps its own line
+    lines = [_shared_credit(c) or f"{_short_author(c.author)} - {c.page_url}" for c in clips if c]
+    credits = sorted(set(lines), key=lines.index)
+    credits = [x for x in credits if x not in SHARED] + [x for x in SHARED if x in credits]
     description = f"{script.description}\n\nSources:\n" + "\n".join(s.url for s in sources if s.url in cited)
     if credits:
         description += "\n\nFootage:\n" + "\n".join(credits)

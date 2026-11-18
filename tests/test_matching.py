@@ -114,9 +114,14 @@ def test_description_lists_cited_sources_and_one_stock_line(tmp_path):
         Clip(Path("p1.mp4"), "https://pixabay.com/videos/id-1/", "Ann"),
         Clip(Path("p2.mp4"), "https://pixabay.com/videos/id-2/", "Bob"),
         Clip(Path("c.jpg"), "https://commons.wikimedia.org/wiki/File:C.jpg", "Cy (CC BY-SA 4.0, Wikimedia Commons)"),
+        Clip(Path("d.jpg"), "https://commons.wikimedia.org/?curid=1", "Di (Public domain, Wikimedia Commons)"),
+        Clip(Path("e.jpg"), "https://commons.wikimedia.org/?curid=2", "Ed (CC0, Wikimedia Commons)"),
     ]
     write_package(tmp_path, script, [Source("http://a", "A", "t"), Source("http://b", "B", "t")], clips, [])
     description = json.loads((tmp_path / "metadata.json").read_text(encoding="utf-8"))["description"]
     assert "Sources:\nhttp://a\n" in description and "http://b" not in description
     assert "Stock video: Pixabay" in description and "Ann" not in description and "Bob" not in description
     assert "Cy (CC BY-SA 4.0, Wikimedia Commons) - https://commons.wikimedia.org/wiki/File:C.jpg" in description
+    # public domain and CC0 need no credit: one shared line, after the credits that are required
+    assert "Di" not in description and "Ed (" not in description
+    assert description.endswith("File:C.jpg\nStock video: Pixabay\nPublic domain images: Wikimedia Commons")

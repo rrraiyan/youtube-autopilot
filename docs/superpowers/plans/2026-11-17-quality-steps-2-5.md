@@ -51,6 +51,21 @@
 - **R20 (checkpoint):** after Task 3, the main session makes one real script (not a full render) and checks that the fact review and edit pass behave before Tasks 4–6 start.
 - Known limit, not in scope: every sentence is voiced on its own, which may flatten delivery; note it as `# shortcut:` in `pipeline.render_package`.
 
+## Changes after second advisor review (Opus, 18 November 2026; override R-items and task text)
+
+- **O1 (NASA files):** pick from the search result's `links` (each has `width` and `size`): `~large.jpg` if width ≥ 1000, else `~orig.jpg` (JPEG only) if width ≥ 1000 and size ≤ about 15 MB, else skip the item. Credit `secondary_creator or photographer or center` (e.g. "NASA/JPL").
+- **O2 (stills never repeat):** NASA, map and AI clips set `seconds=images.STILL_SECONDS` and `tags=` the words of their description.
+- **O3 (date line, replaces R14's shift rule):** draw every country at longitude offsets -360, 0 and +360; fixture for the test is two shapes, 170..180 and -180..-170, as Natural Earth stores them. After the cos(latitude) scaling, widen the view to 16:9 instead of stretching; clamp latitude to -85..85.
+- **O4 (AI gate input):** in `render_package` compute `ai_ok = bool(section.shots) and described == described.lower() and not any person word (plurals included)` and pass it to `_Footage.shot`; `find_ai` is called only when `ai_ok`.
+- **O5 (`map:` handling):** detect the `map:` prefix before the named/general logic; unknown country → strip the prefix and search photos with the name. The "about one shot in five" instruction goes only in `profiles/geography.md`, not the shared script prompt; `EDIT_PROMPT` says to keep `map:` descriptions.
+- **O6 (AI prompt):** send only `prompt` (append ", digital illustration, painterly, no text"); no "faces" wording, no `steps` (default 4). Cut R15's crop/resize: `_still` already shows non-16:9 pictures over a blurred copy.
+- **O7 (maps details):** label font from `render.BOLD_FONTS`, else `ImageFont.load_default(size=...)`; load the GeoJSON once per run; the map finder ignores `used` (a country's map may appear again). Natural Earth v5.1.2 URL confirmed (about 3 MB).
+- **O8 (zoom both ways):** `direction=-1` uses `1.08-0.08*t/L` (zoom out); `+1` zooms in.
+- **O9 (README):** the cloud cache key is fixed, so the map data downloads on every cloud run until the key changes.
+- **O10:** ignore "ducked" in Review focus 4 and the Task 5 commit message; use commit `feat: background music under the voice`. `render_package` needs no `writer`.
+- **O11 (NASA picking):** NASA search returns records in the same shape `images.pick_image` uses (reuse its word-matching); add a `site` field so the credit says "NASA" instead of the hard-coded "Wikimedia Commons".
+- **O12 (built code fixes):** `timeline.short_spans`: a Short that falls back to another section gets hook `""`. `images.py` docstring: say CC BY-SA photos are now allowed.
+
 ## Review focus
 
 1. Fact rule: the edit pass cannot introduce a quote that is not in the sources (the existing claim check runs after it); the fact review flags claims their quote does not support and theories stated as fact.

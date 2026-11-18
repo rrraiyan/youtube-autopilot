@@ -77,6 +77,7 @@ def test_ai_image_saved_and_cached(tmp_path):
     client = httpx.Client(transport=httpx.MockTransport(handler))
     path = aiimage.generate("a calm sea", tmp_path, client, "acct", "tok")
     assert path.exists() and path.parent == tmp_path / "ai"
+    assert Image.open(path).size == (8, round(8 * (1 - aiimage.TRIM)))  # the bottom strip, where fake watermarks go, is cut
     sent = json.loads(seen[0].content)
     assert set(sent) == {"prompt"} and sent["prompt"].startswith("a calm sea") and "no text" in sent["prompt"]
     assert seen[0].headers["authorization"] == "Bearer tok" and "/accounts/acct/ai/run/" in str(seen[0].url)

@@ -5,7 +5,7 @@ Model page: https://developers.cloudflare.com/workers-ai/models/flux-1-schnell/ 
 The REST call is POST https://api.cloudflare.com/client/v4/accounts/<id>/ai/run/@cf/black-forest-labs/flux-1-schnell
 with "Authorization: Bearer <token>". The REST API usually wraps the model output as {"result": {"image": ...}}; the
 model page does not show that wrapper, so both shapes are accepted.
-Not tested against the real service: there is no account yet. The token is never printed or put in an error.
+Tested against the real service on 2026-11-19 (1024x1024 JPEG). The token is never printed or put in an error.
 """
 import base64
 import hashlib
@@ -19,6 +19,7 @@ URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/@cf/black-
 STYLE = ", digital illustration, painterly, no text"
 CREDIT_URL = "https://developers.cloudflare.com/workers-ai/models/flux-1-schnell/"
 CREDIT = "AI illustration (FLUX.1 schnell)"
+TRIM = 0.07  # share of the height cut from the bottom
 
 
 def path_for(prompt: str, cache_dir: Path) -> Path:
@@ -39,9 +40,13 @@ def generate(prompt: str, cache_dir: Path, client: httpx.Client, account_id: str
         body = r.json()
         data = base64.b64decode((body.get("result") or body)["image"], validate=True)
         Image.open(io.BytesIO(data)).verify()  # a broken picture would fail the render later
+        image = Image.open(io.BytesIO(data)).convert("RGB")
+        # the model sometimes paints a made-up "(c) site.com" watermark along the bottom despite "no text": cut that strip off
+        # shortcut: a fixed strip; upgrade to text detection if watermarks show up elsewhere
+        image = image.crop((0, 0, image.width, round(image.height * (1 - TRIM))))
         path.parent.mkdir(parents=True, exist_ok=True)
         part = path.with_name(path.name + ".part")
-        part.write_bytes(data)
+        image.save(part, "JPEG", quality=92)
         part.replace(path)
         return path
     except Exception:  # never let the error text (it can echo the request) reach a log

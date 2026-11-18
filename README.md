@@ -92,6 +92,7 @@ Commands on your computer:
 
 - Photos come from Wikimedia Commons; the science niche tries NASA's image library first (credited as NASA; NASA asks that images not imply endorsement). A shot written `map: <country>` is drawn by code from Natural Earth data (public domain) and downloaded once into `cache/`.
 - AI illustrations are optional: set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_AI_TOKEN` (free Cloudflare Workers AI). They are used only for general scenes the script describes in lower case, never for people or named places, at most 30 new pictures per video. Without both variables none are made.
+- Background music is optional: put tracks (`.mp3`, `.wav`, `.m4a`, `.ogg`) in `music/<profile>/`, for example `music/geography/` (the folder is not stored in git). With `--profile`, one track is picked per video (the same one when you make that video again), looped, faded in and out, and mixed 20 dB under the voice. An empty or missing folder means no music. The description gets a line `Music: <file name>`: if the track's licence needs a credit (YouTube Audio Library tracks marked "attribution required" do), replace that line with the credit the track asks for.
 - `GEMINI_WRITER_MODEL` picks the model that writes and edits the script (default `gemini-3-flash-preview`); if it fails, the cheap model (`GEMINI_MODEL`) does it.
 - `WIKIMEDIA_CONTACT` (an email or web address) is added to the User-Agent of research and photo requests, as Wikimedia asks of automated programs.
 - On GitHub the workflows pass only the keys listed above in "Run it on GitHub" and `music/` is not stored in git, so cloud runs get no AI illustrations and no music. The cache key is fixed, so the map data downloads on every cloud run until the key changes.
@@ -102,4 +103,4 @@ Commands on your computer:
 
 ## Not in this plan
 
-These are left out on purpose: charts and text-card graphics beyond a plain fallback card, background music, thumbnail images, using your own voice, any database, and any upload.
+These are left out on purpose: charts and text-card graphics beyond a plain fallback card, thumbnail images, using your own voice, any database, and any upload.

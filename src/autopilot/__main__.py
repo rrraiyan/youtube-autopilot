@@ -16,7 +16,7 @@ from autopilot.maps import map_clip
 from autopilot.models import Clip
 from autopilot.llm import Fallback, GeminiLLM
 from autopilot.package import slugify
-from autopilot.pipeline import load_package, make_video, render_package
+from autopilot.pipeline import load_package, make_video, music_track, render_package
 from autopilot.voice import KokoroVoice
 
 PLAYBOOK = Path(__file__).resolve().parents[2] / "playbook.md"  # the friend's shipping rules: the default
@@ -95,6 +95,11 @@ def ai_finder(env, cache_dir: Path, client: httpx.Client):
     return find
 
 
+def _music(profile: str | None, slug: str) -> Path | None:
+    """The track in music/<profile>/ for this video, if the owner has put any there."""
+    return music_track(Path("music") / profile, slug) if profile else None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="autopilot", description="Turn a topic into a YouTube video package.")
     parser.add_argument("topic")
@@ -144,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.topic, args.url, args.out, args.cache, playbook_text, llm, voice,
                 choose_finder(os.environ, args.cache, client), client, image_finder(args.cache, client, args.profile),
                 writer=writer, find_map=map_finder(args.cache, client), find_ai=ai_finder(os.environ, args.cache, client),
+                music=_music(args.profile, slugify(args.topic)),
             )
     except Exception as e:
         detail = f"{type(e).__name__}: {e}"
@@ -172,6 +178,7 @@ def _rerender(args) -> int:
             out_dir, script, sources, KokoroVoice(settings["voice"], settings["speed"]), choose_finder(os.environ, args.cache, client),
             voice_cache=args.cache / "voice", find_image=image_finder(args.cache, client, args.profile),
             find_map=map_finder(args.cache, client), find_ai=ai_finder(os.environ, args.cache, client),
+            music=_music(args.profile, slugify(args.topic)),
         )
     print(f"Package: {out_dir}")
     print(f"Minutes: {(time.monotonic() - started) / 60:.1f}")

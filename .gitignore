@@ -3,3 +3,4 @@ out/
 cache/
 __pycache__/
 .env
+music/

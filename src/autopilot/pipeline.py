@@ -2,13 +2,14 @@ import hashlib
 import json
 import re
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Callable
 
 import httpx
 
 from autopilot import timeline as tl
-from autopilot.checks import check_claims, check_facts, check_limits, check_media, check_policy, check_similarity
+from autopilot.checks import ffmpeg_exe, check_claims, check_facts, check_limits, check_media, check_policy, check_similarity
 from autopilot.llm import LLM
 from autopilot.models import Clip, Issue, Script, Source
 from autopilot.package import slugify, write_package
@@ -46,7 +47,7 @@ def _clear_outputs(out_dir: Path) -> None:
 def make_video(
     topic: str, urls: list[str], out_root: Path, cache_dir: Path, playbook: str,
     llm: LLM, voice: Voice, find: Finder, client: httpx.Client, find_image: Finder | None = None,
-    writer: LLM | None = None, find_map: Finder | None = None, find_ai: Finder | None = None,
+    writer: LLM | None = None, find_map: Finder | None = None, find_ai: Finder | None = None, music: Path | None = None,
 ) -> tuple[Path, list[Issue]]:
     out_dir = out_root / slugify(topic)
     _clear_outputs(out_dir)
@@ -69,7 +70,7 @@ def make_video(
         write_package(out_dir, script, sources, [], issues, calls())
         return out_dir, issues
     return out_dir, render_package(
-        out_dir, script, sources, voice, find, calls(), cache_dir / "voice", find_image, find_map=find_map, find_ai=find_ai,
+        out_dir, script, sources, voice, find, calls(), cache_dir / "voice", find_image, find_map=find_map, find_ai=find_ai, music=music,
     )
 
 
@@ -229,10 +230,49 @@ def _speak(voice: Voice, text: str, path: Path, cache: Path | None) -> None:
         shutil.copyfile(saved, path)
 
 
+MUSIC_TYPES = (".mp3", ".wav", ".m4a", ".ogg")
+MUSIC_UNDER_VOICE_DB = 20
+
+
+def music_track(folder: Path, seed: str) -> Path | None:
+    """One track from the folder, the same one for the same seed (so a re-render keeps it); None when there is none."""
+    tracks = sorted(p for p in folder.glob("*") if p.suffix.lower() in MUSIC_TYPES) if folder.is_dir() else []
+    return tracks[int(hashlib.sha1(seed.encode("utf-8")).hexdigest(), 16) % len(tracks)] if tracks else None
+
+
+def _mean_volume(path: Path) -> float:
+    err = subprocess.run(
+        [ffmpeg_exe(), "-nostdin", "-i", str(path), "-af", "volumedetect", "-f", "null", "-"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    ).stderr
+    return float(re.search(r"mean_volume: (-?[\d.]+) dB", err).group(1))  # digital silence reads -91 dB
+
+
+def mix_music(narration: Path, track: Path, out: Path) -> None:
+    """The narration with a looped track under it, MUSIC_UNDER_VOICE_DB quieter than the voice (measured), faded in and out.
+
+    The voice goes through unchanged (amix with normalize=0), so its level never drops.
+    # shortcut: no ducking under speech; a steady level 20 dB down is enough for now, upgrade if music is heard over words
+    """
+    seconds = wav_seconds(narration)
+    gain = _mean_volume(narration) - MUSIC_UNDER_VOICE_DB - _mean_volume(track)
+    graph = (
+        f"[1:a]volume={gain:.2f}dB,afade=t=in:d=2,afade=t=out:st={max(0.0, seconds - 3):.3f}:d=3[m];"
+        "[0:a][m]amix=inputs=2:duration=first:normalize=0"
+    )
+    r = subprocess.run(
+        [ffmpeg_exe(), "-y", "-nostdin", "-hide_banner", "-i", str(narration), "-stream_loop", "-1", "-i", str(track),
+         "-filter_complex", graph, "-t", f"{seconds:.3f}", "-ar", "24000", "-ac", "1", str(out)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"ffmpeg failed: {r.stderr[-300:]}")
+
+
 def render_package(
     out_dir: Path, script: Script, sources: list[Source], voice: Voice, find: Finder, llm_calls: int = 0,
     voice_cache: Path | None = None, find_image: Finder | None = None,
-    find_map: Finder | None = None, find_ai: Finder | None = None,
+    find_map: Finder | None = None, find_ai: Finder | None = None, music: Path | None = None,
 ) -> list[Issue]:
     _clear_outputs(out_dir)
     work = out_dir / "work"
@@ -253,6 +293,13 @@ def render_package(
             lengths[-1].append(wav_seconds(path))  # the real length, not the reported one
     narration = work / "narration.wav"
     join_wavs([p for ps in paths for p in ps], [g for gs in tl.gaps_after(lengths) for g in gs], narration)
+    used_music = None
+    if music is not None:
+        try:
+            mix_music(narration, music, work / "mixed.wav")
+            narration, used_music = work / "mixed.wav", music.name
+        except Exception as e:  # a broken track must not fail the run: the video goes out without music
+            print(f"Music skipped: {type(e).__name__}")
     spoken, bounds = tl.layout(lengths, texts)
     bounds = [(tl.snap(a), tl.snap(b)) for a, b in bounds]
 
@@ -325,7 +372,7 @@ def render_package(
         outputs.append({"file": name, "role": "short", "starts_at_section": span.section})
 
     issues = [i for o in outputs for i in check_media(out_dir / o["file"])]
-    write_package(out_dir, script, sources, footage.clips, issues, llm_calls, outputs)
+    write_package(out_dir, script, sources, footage.clips, issues, llm_calls, outputs, used_music)
     if not issues:
         shutil.rmtree(work)
     return issues

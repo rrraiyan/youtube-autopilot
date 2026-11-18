@@ -3,7 +3,8 @@
 > **Update, 17 November 2026 (branch `feat/engine`):** the engine is built: a Cloudflare Worker dashboard in `dashboard/` and Python jobs `python -m autopilot.engine <trends|comments|make|learn|auth>`, run by `.github/workflows/engine-daily.yml` and `engine-make.yml`. Setup steps for the owner are in `docs/setup-guide.md`; nothing is deployed yet and the cloud steps are untried. Known limits:
 > - The duplicate-video check sees nothing on cloud runs (packages are not kept on the runner).
 > - Gemini free-tier daily limits are not verified.
-> - YouTube upload stays manual until Google's audit.
+> - A clean attempt now uses 5-7 AI calls, so with the engine's 12-call cap a cloud run gets at most one retry.
+- YouTube upload stays manual until Google's audit.
 > - The `auth` command (YouTube sign-in) is untested against Google.
 > - R2 may ask for a card, and the Cloudflare Access bypass for `/api/*` is not tested (both in the guide).
 > - Schedules and "Make now" work only after the workflows are on `main`; merging needs the owner's go-ahead.

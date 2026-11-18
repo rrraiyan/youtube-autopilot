@@ -11,6 +11,13 @@ def slugify(topic: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", topic.lower()).strip("-")[:60].strip("-") or "video"
 
 
+DESCRIPTION_LIMIT = 5000
+
+
+def _short_author(author: str) -> str:
+    return author if len(author) <= 80 else author[:79] + "…"
+
+
 def _write_json(path: Path, data) -> None:
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -24,12 +31,14 @@ def write_package(
     (out_dir / "sources").mkdir()
     for n, source in enumerate(sources):
         (out_dir / "sources" / f"{n}.txt").write_text(f"{source.url}\n\n{source.text}", encoding="utf-8")
-    credits = {c.page_url: f"{c.author} - {c.page_url}" for c in clips if c}
+    credits = {c.page_url: f"{_short_author(c.author)} - {c.page_url}" for c in clips if c}
     description = f"{script.description}\n\nSources:\n" + "\n".join(s.url for s in sources)
     if credits:
         description += "\n\nFootage:\n" + "\n".join(credits.values())
     if music:  # the owner adds the real credit here if the track's licence needs one
         description += f"\n\nMusic: {music}"
+    if len(description) > DESCRIPTION_LIMIT:  # YouTube rejects longer ones; the caller's list is what the run reports
+        issues.append(Issue("limits", f"description is {len(description)} characters, YouTube allows {DESCRIPTION_LIMIT}"))
     _write_json(out_dir / "script.json", script.to_dict())
     _write_json(out_dir / "issues.json", [asdict(i) for i in issues])
     _write_json(out_dir / "metadata.json", {

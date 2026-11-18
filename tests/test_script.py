@@ -141,3 +141,11 @@ def test_edit_may_keep_a_bad_quote_but_not_add_one():
     bad = good_script(quote="tunnel was dug... in the year 1851")
     same = good_script("Kept bad quote", quote="tunnel was dug... in the year 1851")
     assert edit_script(bad, "p", "p", FakeLLM([json.dumps(same.to_dict())]), QUOTED).title == "Kept bad quote"
+
+
+def test_edit_that_fixes_one_bad_quote_but_breaks_a_good_one_is_dropped():
+    bad = good_script()
+    bad.sections[0].claims[0].quote = "tunnel was dug... in the year 1851"
+    broken = good_script("Edited")
+    broken.sections[1].claims[0].quote = "miners built it with invisible dragons"
+    assert edit_script(bad, "p", "p", FakeLLM([json.dumps(broken.to_dict())]), QUOTED) is bad

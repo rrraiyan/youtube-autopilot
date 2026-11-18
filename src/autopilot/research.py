@@ -12,14 +12,17 @@ from autopilot.llm import LLM
 from autopilot.models import Source
 
 CONTACT = os.environ.get("WIKIMEDIA_CONTACT", "")  # Wikimedia asks bots to name a contact; set it in .env
-HEADERS = {"User-Agent": f"autopilot-research/0.1 ({CONTACT})" if CONTACT else "autopilot-research/0.1"}
+PLAIN_AGENT = "autopilot-research/0.1"
+CONTACT_AGENT = f"{PLAIN_AGENT} ({CONTACT})" if CONTACT else PLAIN_AGENT
 WAITS = (2, 5, 15)  # seconds to wait after "429 Too Many Requests" before trying again
 
 
 def get(client: httpx.Client, url: str, sleep=time.sleep, **kwargs) -> httpx.Response:
     """GET that waits and retries when the site says to slow down."""
     for wait in (*WAITS, None):
-        r = client.get(url, headers=HEADERS, **kwargs)
+        host = httpx.URL(url).host
+        wiki = host.endswith(("wikipedia.org", "wikimedia.org"))  # the contact goes only to the sites that ask for it
+        r = client.get(url, headers={"User-Agent": CONTACT_AGENT if wiki else PLAIN_AGENT}, **kwargs)
         if r.status_code != 429 or wait is None:
             r.raise_for_status()
             return r

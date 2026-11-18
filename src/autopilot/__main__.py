@@ -21,6 +21,7 @@ from autopilot.voice import KokoroVoice
 
 PLAYBOOK = Path(__file__).resolve().parents[2] / "playbook.md"  # the friend's shipping rules: the default
 PROFILES = Path(__file__).resolve().parents[2] / "profiles"  # one rules file per niche, e.g. geography.md
+MUSIC = Path(__file__).resolve().parents[2] / "music"  # the owner's tracks, one folder per niche
 
 
 def load_settings(profile: str | None) -> dict:
@@ -80,14 +81,19 @@ def ai_finder(env, cache_dir: Path, client: httpx.Client):
         print("No Cloudflare keys set: no AI illustrations.")
         return None
     made = []
+    failures = []  # a run of failures in a row means Cloudflare is down: stop asking
 
     def find(query, words=frozenset(), used=frozenset()):
         fresh = not aiimage.path_for(query, cache_dir).exists()
         if fresh and len(made) >= MAX_AI_IMAGES:
             return None
+        if len(failures) >= 2:
+            return None
         path = aiimage.generate(query, cache_dir, client, account, token)
         if path is None:
+            failures.append(query)
             return None
+        failures.clear()
         if fresh:
             made.append(path)
         return Clip(path, aiimage.CREDIT_URL, aiimage.CREDIT, STILL_SECONDS, frozenset(_words(query)))
@@ -97,7 +103,7 @@ def ai_finder(env, cache_dir: Path, client: httpx.Client):
 
 def _music(profile: str | None, slug: str) -> Path | None:
     """The track in music/<profile>/ for this video, if the owner has put any there."""
-    return music_track(Path("music") / profile, slug) if profile else None
+    return music_track(MUSIC / profile, slug) if profile else None
 
 
 def main(argv: list[str] | None = None) -> int:

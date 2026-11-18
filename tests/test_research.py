@@ -172,3 +172,15 @@ def test_get_gives_up_after_the_last_wait():
 
     with pytest.raises(httpx.HTTPStatusError):
         get(client(lambda request: httpx.Response(429)), "https://en.wikipedia.org/w/api.php", sleep=lambda s: None)
+
+
+def test_contact_goes_only_to_wikimedia_hosts(monkeypatch):
+    import autopilot.research as research
+
+    monkeypatch.setattr(research, "CONTACT_AGENT", "autopilot-research/0.1 (me@example.com)")
+    agents = {}
+    c = client(lambda request: agents.setdefault(request.url.host, request.headers["user-agent"]) and httpx.Response(200))
+    for url in ("https://en.wikipedia.org/x", "https://commons.wikimedia.org/x", "https://example.com/x"):
+        research.get(c, url)
+    assert "me@example.com" in agents["en.wikipedia.org"] and "me@example.com" in agents["commons.wikimedia.org"]
+    assert agents["example.com"] == "autopilot-research/0.1"

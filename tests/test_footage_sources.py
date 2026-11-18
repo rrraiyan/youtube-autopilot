@@ -158,3 +158,41 @@ def test_science_tries_nasa_first(tmp_path, monkeypatch):
     cli.image_finder(tmp_path, None, "science")("moon", {"moon"}, set())
     cli.image_finder(tmp_path, None, "history")("moon", {"moon"}, set())
     assert order == ["nasa", "commons", "commons"]
+
+
+def test_ai_ok_blocks_occupations_groups_and_plurals():
+    for text in ("legionaries marching", "pharaoh on a throne", "fishermen at dawn", "a nurse smiling", "hands holding",
+                 "family at table", "troops in a field", "silhouette of a tree", "astronauts floating"):
+        assert not _ai_ok(text), text
+    assert _ai_ok("calm sea at dawn")
+
+
+def test_description_shortens_authors_and_reports_too_long(tmp_path):
+    from autopilot.models import Script, Section, Short, Source
+    from autopilot.package import write_package
+
+    script = Script("t", "T", "Desc", ["x"], "TH", [Section("n", "q", [])], [Short("a b", "")])
+    clip = Clip(Path("a.jpg"), "https://x/a", "A" * 200, 5.0, frozenset())
+    issues = []
+    write_package(tmp_path / "ok", script, [Source("http://a", "A", "t")], [clip], issues)
+    description = json.loads((tmp_path / "ok" / "metadata.json").read_text(encoding="utf-8"))["description"]
+    assert "A" * 79 + "… - https://x/a" in description and "A" * 80 not in description and not issues
+    script.description = "d" * 5000
+    write_package(tmp_path / "long", script, [], [], issues)
+    assert [i.check for i in issues] == ["limits"]
+
+
+def test_ai_finder_stops_after_two_failures_in_a_row(tmp_path, monkeypatch):
+    from autopilot.__main__ import ai_finder
+
+    calls = []
+    monkeypatch.setattr(aiimage, "generate", lambda *a: calls.append(a[0]))
+    find = ai_finder({"CLOUDFLARE_ACCOUNT_ID": "a", "CLOUDFLARE_AI_TOKEN": "t"}, tmp_path, None)
+    assert [find(q) for q in ("a", "b", "c", "d")] == [None] * 4
+    assert calls == ["a", "b"]
+
+
+def test_music_folder_is_anchored_to_the_repo():
+    from autopilot.__main__ import MUSIC
+
+    assert MUSIC.is_absolute() and MUSIC.name == "music" and (MUSIC.parent / "playbook.md").is_file()

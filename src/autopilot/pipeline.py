@@ -97,7 +97,9 @@ def _names(text: str) -> bool:
 
 PEOPLE = frozenset(
     "man woman men women person people boy girl child children king queen soldier sailor worker crowd face portrait "
-    "scientist explorer".split()
+    "scientist explorer legionary legion army troops troop warrior knight pharaoh emperor monk priest nun fisherman "
+    "farmer merchant trader slave pilgrim astronaut pilot doctor nurse engineer miner crew family tribe villager "
+    "citizen refugee families armies legionaries hands hand figure silhouette".split()
 )
 
 
@@ -105,7 +107,8 @@ def _ai_ok(described: str) -> bool:
     """Whether an AI picture may be made for a picture description: model-written (all lower case), no person word."""
     words = re.findall(r"[a-z]+", described)
     return bool(described.strip()) and described == described.lower() and not any(
-        w in PEOPLE or w.removesuffix("s") in PEOPLE or w.removesuffix("es") in PEOPLE for w in words
+        w in PEOPLE or w.removesuffix("s") in PEOPLE or w.removesuffix("es") in PEOPLE or w.removesuffix("men") + "man" in PEOPLE
+        for w in words
     )
 
 

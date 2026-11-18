@@ -45,3 +45,11 @@ def test_shorts_from_old_int_list():
     d["shorts"] = [True]
     with pytest.raises(ValueError):
         Script.from_dict(d)
+
+
+def test_old_short_opening_is_the_first_sentence_only():
+    d = make_script().to_dict()
+    d["sections"][0]["narration"] = "Rome fell. Then many more things happened across the long years after."
+    d["shorts"] = [0]
+    assert Script.from_dict(d).shorts[0].opening.split()[:2] == ["Rome", "fell."]
+    assert len(Script.from_dict(d).shorts[0].opening.split()) <= 6

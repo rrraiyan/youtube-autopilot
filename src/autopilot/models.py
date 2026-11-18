@@ -86,7 +86,10 @@ def _short(value, sections: list[Section]) -> Short:
         return Short(_check(value["opening"], str, "opening"), _check(value.get("hook", ""), str, "hook"))
     if isinstance(value, int) and not isinstance(value, bool):  # old packages: a section index
         in_range = 0 <= value < len(sections)  # an index out of range gets an empty opening, which the limits check reports
-        return Short(" ".join(sections[value].narration.split()[:6]) if in_range else "")
+        from autopilot.timeline import split_sentences  # here, not at the top: timeline imports this module
+
+        first = (split_sentences(sections[value].narration) or [""])[0] if in_range else ""
+        return Short(" ".join(first.split()[:6]))
     raise ValueError("each short must be an object or a section number")
 
 

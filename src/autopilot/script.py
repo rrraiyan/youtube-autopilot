@@ -133,7 +133,9 @@ def edit_script(script: Script, passages_text: str, playbook: str, writer: LLM, 
     edited.topic = script.topic
     # an edit may keep a draft's bad quotes (the checks then fail the run as before) but never add new ones
     claims = check_claims(edited, sources)
-    problems = check_limits(edited) or (claims if len(claims) > len(failed) else [])
+    known = {i.detail for i in failed}
+    new = [i for i in claims if i.detail not in known]
+    problems = check_limits(edited) or (new and claims)
     if problems:
         print(f"Edit pass dropped, the first draft stands: {problems[0].detail}")
         return script

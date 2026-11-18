@@ -124,7 +124,7 @@ def test_short_spans_fallback_when_no_match():
     spoken, bounds = _video([(5.0, 14)] * 8)
     spans = short_spans(spoken, bounds, [Short("nothing like this", "a"), Short("", "b")])
     assert [s.section for s in spans] == [0, 1]  # today's behaviour: the next unused sections
-    assert [s.hook for s in spans] == ["a", "b"]
+    assert [s.hook for s in spans] == ["", ""]  # changed with Step 4: a fallback Short does not start on the hook's sentence, so no hook
     # a match that overlaps the first Short falls back too
     spans = short_spans(spoken, bounds, [Short("Sentence 0 of section 0", ""), Short("Sentence 3 of section 0", "")])
     assert len(spans) == 2 and spans[0].end <= spans[1].start

@@ -46,7 +46,7 @@ def _clear_outputs(out_dir: Path) -> None:
 def make_video(
     topic: str, urls: list[str], out_root: Path, cache_dir: Path, playbook: str,
     llm: LLM, voice: Voice, find: Finder, client: httpx.Client, find_image: Finder | None = None,
-    writer: LLM | None = None,
+    writer: LLM | None = None, find_map: Finder | None = None, find_ai: Finder | None = None,
 ) -> tuple[Path, list[Issue]]:
     out_dir = out_root / slugify(topic)
     _clear_outputs(out_dir)
@@ -69,7 +69,7 @@ def make_video(
         write_package(out_dir, script, sources, [], issues, calls())
         return out_dir, issues
     return out_dir, render_package(
-        out_dir, script, sources, voice, find, calls(), cache_dir / "voice", find_image
+        out_dir, script, sources, voice, find, calls(), cache_dir / "voice", find_image, find_map=find_map, find_ai=find_ai,
     )
 
 
@@ -94,6 +94,20 @@ def _names(text: str) -> bool:
     return any(w[0].isupper() for w in words[1:]) or (len(words) == 1 and words[0][0].isupper())
 
 
+PEOPLE = frozenset(
+    "man woman men women person people boy girl child children king queen soldier sailor worker crowd face portrait "
+    "scientist explorer".split()
+)
+
+
+def _ai_ok(described: str) -> bool:
+    """Whether an AI picture may be made for a picture description: model-written (all lower case), no person word."""
+    words = re.findall(r"[a-z]+", described)
+    return bool(described.strip()) and described == described.lower() and not any(
+        w in PEOPLE or w.removesuffix("s") in PEOPLE or w.removesuffix("es") in PEOPLE for w in words
+    )
+
+
 def _keywords(text: str, count: int = 3) -> str:
     """A short search for a sentence that has no picture description: its names, then its longest words."""
     seen: list[tuple[bool, str]] = []
@@ -112,9 +126,13 @@ class _Footage:
     is shown twice; when nothing fits, the shot becomes a plain card instead of an unrelated clip.
     """
 
-    def __init__(self, find: Finder, find_image: Finder | None = None):
+    def __init__(
+        self, find: Finder, find_image: Finder | None = None, find_map: Finder | None = None, find_ai: Finder | None = None,
+    ):
         self.find = find
         self.find_image = find_image or (lambda *args: None)
+        self.find_map = find_map or (lambda *args: None)
+        self.find_ai = find_ai or (lambda *args: None)
         self.used: set[str] = set()  # clip files chosen in this video
         self.clips: list[Clip] = []  # for the credits
         self.shown: dict[str, float] = {}
@@ -133,28 +151,37 @@ class _Footage:
                 best, score = clip, overlap
         return best, score
 
-    def _new(self, query: str, words: set[str], photo: bool = False) -> Clip | None:
+    def _new(self, query: str, words: set[str], photo: bool = False, finder: Finder | None = None) -> Clip | None:
         if not query.strip():
             return None
-        clip = (self.find_image if photo else self.find)(query, words, self.used)
+        clip = (finder or (self.find_image if photo else self.find))(query, words, self.used)
         if clip is not None:
             self.used.add(clip.path.name)
-            self.clips.append(clip)
+            if clip.path.name not in self.shown:  # a map may come back; it is credited once
+                self.clips.append(clip)
             self.shown[clip.path.name] = 0.0
         return clip
 
     def shot(
         self, start: float, end: float, query: str, fallback_query: str, words: set[str], named: bool | None = None,
+        ai_ok: bool = False,
     ) -> Shot:
-        """A named thing ("Gatun Lake") is shown first as a real photo; a general scene as a stock clip."""
+        """A map for "map: Egypt"; a named thing ("Gatun Lake") first as a real photo; a general scene as a stock clip,
+        then, only when ai_ok, an AI illustration."""
         length = end - start
         named = _names(query) if named is None else named
-        old, score = self._reuse(words, length)
-        clip = old if score >= 2 and not named else None
+        clip = None
+        if query[:4].lower() == "map:":
+            query = query[4:].strip()
+            clip = self._new(query, words, finder=self.find_map)
+            named = True  # an unknown country is searched as a named photo
+        old, score = (None, 0) if clip else self._reuse(words, length)
+        clip = clip or (old if score >= 2 and not named else None)
         if named:
             clip = clip or self._new(query, words, photo=True) or self._new(query, words)
         else:
-            clip = clip or self._new(query, words) or self._new(query, words, photo=True)
+            clip = clip or self._new(query, words) or (ai_ok and self._new(query, words, finder=self.find_ai)) or None
+            clip = clip or self._new(query, words, photo=True)
         clip = clip or old or self._new(fallback_query, words)
         if clip is None and self.last is not None and self._remaining(self.last) >= length:
             clip = self.last  # nothing new fits: let the current clip run on rather than cut to a card
@@ -205,6 +232,7 @@ def _speak(voice: Voice, text: str, path: Path, cache: Path | None) -> None:
 def render_package(
     out_dir: Path, script: Script, sources: list[Source], voice: Voice, find: Finder, llm_calls: int = 0,
     voice_cache: Path | None = None, find_image: Finder | None = None,
+    find_map: Finder | None = None, find_ai: Finder | None = None,
 ) -> list[Issue]:
     _clear_outputs(out_dir)
     work = out_dir / "work"
@@ -229,7 +257,7 @@ def render_package(
     bounds = [(tl.snap(a), tl.snap(b)) for a, b in bounds]
 
     # 2. Shots and on-screen text for the whole video
-    footage = _Footage(find, find_image)
+    footage = _Footage(find, find_image, find_map, find_ai)
     shots: list[Shot] = []
     overlays = [Overlay(0.0, TITLE_SECONDS, script.title, "title")]
     for n, (section, (a, b)) in enumerate(zip(script.sections, bounds)):
@@ -247,8 +275,9 @@ def render_package(
             else:
                 described = _keywords(mine[first].text)
                 named = _names(described)
+            ai_ok = bool(section.shots) and _ai_ok(described)  # only the model's own lower-case scene descriptions
             said = " ".join(mine[i].text for i in inside)
-            shot = footage.shot(x, y, described, section.visual_query, _words(described) or _words(said), named)
+            shot = footage.shot(x, y, described, section.visual_query, _words(described) or _words(said), named, ai_ok)
             section_shots.append(shot)
             if shot.clip is None and section.heading.strip() and x >= a + TITLE_SECONDS:
                 overlays.append(Overlay(x, y, section.heading, "card"))

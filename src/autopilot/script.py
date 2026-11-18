@@ -73,7 +73,7 @@ sections' indexes in "review". Then return the full script with those two sectio
 (concrete scenes, a turn or surprise, shorter sentences) and the ending question made specific to this topic.
 Rules:
 - Same JSON shape, the whole script, and every rule the script was written under: section lengths, one "shots"
-  description per sentence, "heading", "visual_query", and "shorts" objects whose "opening" is copied exactly from a sentence.
+  description per sentence (keep any description that starts with "map:" as it is), "heading", "visual_query", and "shorts" objects whose "opening" is copied exactly from a sentence.
 - Keep each claim, or replace it with another claim whose "quote" is copied word for word from the passages above. One continuous run of the source's words: never shorten it with "..." or join two places.
 {failed}
   Never add a fact the passages do not state.

@@ -29,6 +29,7 @@ This file is fed into every script for this niche. Edit it freely; the next vide
 ## Pictures
 
 - For each sentence, describe a picture stock video can really show: a named landscape type, river, mountain range, city skyline, coastline, border fence, farmland, satellite view of Earth, map on a table.
+- For about one shot in five, when a country matters to the sentence, write the description as `map: <country>` (for example `map: Egypt`); the video then shows a map with that country highlighted. Use the country's plain English name.
 - Prefer concrete nouns ("river delta from above", "Himalayan peaks in snow") over abstract ideas ("economic growth").
 
 ## Never do

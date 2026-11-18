@@ -9,8 +9,11 @@ from pathlib import Path
 import httpx
 
 from autopilot.footage import pexels_candidates, pick_clip, pixabay_candidates
-from autopilot.images import pick_image
+from autopilot import aiimage, nasa
+from autopilot.images import STILL_SECONDS, _words, pick_image
 from autopilot.images import search as search_images
+from autopilot.maps import map_clip
+from autopilot.models import Clip
 from autopilot.llm import Fallback, GeminiLLM
 from autopilot.package import slugify
 from autopilot.pipeline import load_package, make_video, render_package
@@ -45,11 +48,51 @@ def choose_finder(env, cache_dir: Path, client: httpx.Client):
     )
 
 
-def image_finder(cache_dir: Path, client: httpx.Client):
-    """find(query, words, used_names) -> a real photo from Wikimedia Commons, or None. Needs no key."""
-    return lambda query, words=frozenset(), used=frozenset(): pick_image(
-        search_images(query, cache_dir, client), set(words), set(used), cache_dir, client
-    )
+def image_finder(cache_dir: Path, client: httpx.Client, profile: str | None = None):
+    """find(query, words, used_names) -> a real photo, or None. Needs no key.
+
+    Science tries NASA first, then Wikimedia Commons; every other niche uses Commons only.
+    """
+    sources = [nasa.search, search_images] if profile == "science" else [search_images]
+
+    def find(query, words=frozenset(), used=frozenset()):
+        for search in sources:
+            clip = pick_image(search(query, cache_dir, client), set(words), set(used), cache_dir, client)
+            if clip is not None:
+                return clip
+        return None
+
+    return find
+
+
+def map_finder(cache_dir: Path, client: httpx.Client):
+    """find("Egypt") -> a map of the country, or None. A country's map may be used again, so used names are ignored."""
+    return lambda query, words=frozenset(), used=frozenset(): map_clip(query, cache_dir, client)
+
+
+MAX_AI_IMAGES = 30  # new pictures per run, to stay inside the free daily allowance
+
+
+def ai_finder(env, cache_dir: Path, client: httpx.Client):
+    """find(description) -> an AI illustration, or None. None itself (with a note) unless both Cloudflare variables are set."""
+    account, token = env.get("CLOUDFLARE_ACCOUNT_ID"), env.get("CLOUDFLARE_AI_TOKEN")
+    if not (account and token):
+        print("No Cloudflare keys set: no AI illustrations.")
+        return None
+    made = []
+
+    def find(query, words=frozenset(), used=frozenset()):
+        fresh = not aiimage.path_for(query, cache_dir).exists()
+        if fresh and len(made) >= MAX_AI_IMAGES:
+            return None
+        path = aiimage.generate(query, cache_dir, client, account, token)
+        if path is None:
+            return None
+        if fresh:
+            made.append(path)
+        return Clip(path, aiimage.CREDIT_URL, aiimage.CREDIT, STILL_SECONDS, frozenset(_words(query)))
+
+    return find
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -99,8 +142,8 @@ def main(argv: list[str] | None = None) -> int:
         with httpx.Client(timeout=60, follow_redirects=True) as client:
             out_dir, issues = make_video(
                 args.topic, args.url, args.out, args.cache, playbook_text, llm, voice,
-                choose_finder(os.environ, args.cache, client), client, image_finder(args.cache, client),
-                writer=writer,
+                choose_finder(os.environ, args.cache, client), client, image_finder(args.cache, client, args.profile),
+                writer=writer, find_map=map_finder(args.cache, client), find_ai=ai_finder(os.environ, args.cache, client),
             )
     except Exception as e:
         detail = f"{type(e).__name__}: {e}"
@@ -127,7 +170,8 @@ def _rerender(args) -> int:
         settings = load_settings(args.profile)
         issues = render_package(
             out_dir, script, sources, KokoroVoice(settings["voice"], settings["speed"]), choose_finder(os.environ, args.cache, client),
-            voice_cache=args.cache / "voice", find_image=image_finder(args.cache, client),
+            voice_cache=args.cache / "voice", find_image=image_finder(args.cache, client, args.profile),
+            find_map=map_finder(args.cache, client), find_ai=ai_finder(os.environ, args.cache, client),
         )
     print(f"Package: {out_dir}")
     print(f"Minutes: {(time.monotonic() - started) / 60:.1f}")

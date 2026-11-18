@@ -189,6 +189,6 @@ def short_spans(sentences: list[Spoken], bounds: list[tuple[float, float]], shor
         for n in range(len(bounds)):
             if n not in tried:
                 tried.add(n)
-                if take(next(i for i, s in enumerate(sentences) if s.section == n), short.hook):
+                if take(next(i for i, s in enumerate(sentences) if s.section == n), ""):  # not the sentence the hook was written for
                     break
     return spans

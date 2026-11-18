@@ -135,6 +135,10 @@ def _still(i: int, width: int, height: int, length: float, direction: int) -> st
         fit = f"scale=-2:{round(height * 1.04)}"
     else:
         fit = f"scale={round(width * 1.1)}:{round(height * 1.1)}:force_original_aspect_ratio=decrease"
+    # slow zoom, 100% -> 108% (direction 1) or 108% -> 100% (-1), time-based so it is smooth: zoompan jitters
+    # shortcut: scale on whole even pixels, so the zoom moves in steps of about one pixel; upgrade if it ever looks steppy
+    zoom = f"(1+0.08*t/{length:.4f})" if direction > 0 else f"(1.08-0.08*t/{length:.4f})"
+    fit += f",scale=w='2*trunc(iw*{zoom}/2)':h=-2:eval=frame"
     # x runs from one edge to the other when the photo is wider than the frame, else stays centred
     x = f"if(gt(w,W),(W-w)/2*(1+{direction}*(1-2*t/{length:.4f})),(W-w)/2)"
     return (

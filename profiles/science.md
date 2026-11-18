@@ -29,6 +29,7 @@ This file is fed into every script for this niche. Edit it freely; the next vide
 ## Pictures
 
 - For each sentence, describe a picture stock video can really show: Moon, planets, stars, galaxy, Earth from space, ocean waves, storm clouds, volcano, laboratory, microscope view, rocket launch, human heart model.
+- Real spacecraft, missions, planets and telescopes are searched in NASA's image library first: name them ("Apollo 11 Saturn V launch", "Hubble Deep Field").
 - Prefer concrete nouns ("full Moon over the sea", "Jupiter storm bands") over abstract ideas ("gravity").
 
 ## Never do

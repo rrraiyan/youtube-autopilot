@@ -88,6 +88,14 @@ Commands on your computer:
 - Photos under CC BY-SA (a Wikimedia Commons licence) are used and credited in the description. Share-alike may oblige the video to carry the same licence. This is not legal advice. To turn it off, edit `allowed_licence` in `src/autopilot/images.py`.
 - Each profile can set its voice in `profiles/<name>.toml` (`voice` is a Kokoro voice name, `speed` is 1.0 for normal).
 
+## Pictures and optional settings
+
+- Photos come from Wikimedia Commons; the science niche tries NASA's image library first (credited as NASA; NASA asks that images not imply endorsement). A shot written `map: <country>` is drawn by code from Natural Earth data (public domain) and downloaded once into `cache/`.
+- AI illustrations are optional: set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_AI_TOKEN` (free Cloudflare Workers AI). They are used only for general scenes the script describes in lower case, never for people or named places, at most 30 new pictures per video. Without both variables none are made.
+- `GEMINI_WRITER_MODEL` picks the model that writes and edits the script (default `gemini-3-flash-preview`); if it fails, the cheap model (`GEMINI_MODEL`) does it.
+- `WIKIMEDIA_CONTACT` (an email or web address) is added to the User-Agent of research and photo requests, as Wikimedia asks of automated programs.
+- On GitHub the workflows pass only the keys listed above in "Run it on GitHub" and `music/` is not stored in git, so cloud runs get no AI illustrations and no music. The cache key is fixed, so the map data downloads on every cloud run until the key changes.
+
 ## Known limits
 
 - The check for a script too similar to an earlier video only looks at packages still in `out/`, which is empty on every GitHub run. A real history comes later with stored packages.

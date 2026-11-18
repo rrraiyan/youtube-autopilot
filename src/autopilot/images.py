@@ -1,7 +1,7 @@
 """Real photos of named places, things and people, from Wikimedia Commons.
 
-Only files whose licence allows reuse in a monetised video without conditions on the video itself:
-public domain, CC0 and CC BY (credit required). Share-alike (SA), non-commercial (NC) and
+Only files whose licence allows reuse in a monetised video: public domain, CC0, CC BY (credit required) and
+CC BY-SA (share-alike may oblige the video to carry the same licence; see the README). Non-commercial (NC) and
 no-derivatives (ND) files are skipped. Every chosen file keeps its author, licence and page for the credits.
 """
 import hashlib
@@ -126,7 +126,7 @@ def pick_image(
                 part.write_bytes(d.content)
                 part.replace(path)
             return Clip(
-                path, record["page_url"], f"{record['author']} ({record['licence']}, Wikimedia Commons)",
+                path, record["page_url"], f"{record['author']} ({record['licence']}, {record.get('site', 'Wikimedia Commons')})",
                 STILL_SECONDS, frozenset(record["words"]),
             )
         except (httpx.HTTPError, OSError):

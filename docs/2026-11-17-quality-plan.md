@@ -87,7 +87,7 @@ Works for any niche, so it comes first.
 - Real photos from Wikimedia Commons for named things (public domain, CC0 and CC BY only).
 - Captions timed to each spoken sentence.
 
-Results, open questions and next steps are in `2026-11-17-handover-for-raiyan.md`.
+Results, open questions and next steps are in `HANDOVER.md` at the top of the repository.
 
 ### Step 2 — Deeper research and better stories (the content fix)
 

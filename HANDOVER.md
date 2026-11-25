@@ -1,5 +1,7 @@
 # Handover
 
+> **Update, 26 November 2026 (branch `feat/engine`):** Quality Steps 2 to 5 are built on top of Step 1: a research plan, a stronger writer model with an edit pass, fact and policy reviews, maps drawn by code, NASA photos, AI illustrations (Cloudflare Workers AI, free tier), background music from `music/<profile>/`, stricter picture matching and shorter credits. 233 tests pass. Three test videos were made and scored: see **Video ledger** at the end of this file, and add a row there for every video either of us makes or watches.
+
 > **Update, 17 November 2026 (branch `feat/engine`):** the engine is built: a Cloudflare Worker dashboard in `dashboard/` and Python jobs `python -m autopilot.engine <trends|comments|make|learn|auth>`, run by `.github/workflows/engine-daily.yml` and `engine-make.yml`. Setup steps for the owner are in `docs/setup-guide.md`; nothing is deployed yet and the cloud steps are untried. Known limits:
 > - The duplicate-video check sees nothing on cloud runs (packages are not kept on the runner).
 > - Gemini free-tier daily limits are not verified.
@@ -69,3 +71,27 @@ Also skipped on purpose: background music, charts, thumbnail images, the owner's
 
 - **Clips match loosely.** A section about cranes and carriages showed a sunset canal over a town, and 8 sections used only 4 different clips. The first search hit is taken as is; picking by tags and avoiding repeats is the next improvement to `footage.py`.
 - **File size:** about 30 MB a minute. Fine for hand upload, large for the cloud job's free storage.
+
+## Video ledger
+
+One row per video made or watched, newest at the bottom. Both of us add to it; never rewrite someone else's row, add a new one instead.
+
+**How to add a row**
+1. Make the video (`docs/niche-test.md` has the commands) and note the commit it was made at (`git log -1 --format=%h`).
+2. Run the AI scorecard: `uv run --env-file .env python -m autopilot.score <package folder>`. It reads only the script, picture descriptions and credits, never the video itself.
+3. Watch it in full and give your own score with the five rows in `docs/niche-test.md` (hook, pictures, learned, would watch next, no factual doubts; 1 to 5 each, out of 25). Your score is the one that counts.
+4. Write what was wrong in **Notes** and what to try next in **Next**.
+
+Videos are not in git (`test-videos/` and `out/` are ignored). Whoever made one shares the file another way if the other person should watch it.
+
+**Caution about the AI score:** it gave all three videos 25 out of 25 while the frames show clear picture problems, so it does not tell good from bad yet. Use the human score to decide.
+
+| Date | Made by | Commit | Niche | Topic | Package folder | Length | AI score | Human score | Notes | Next |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-11-19 | Raiyan + Claude | before `99d78c0` | geography | Why almost all Egyptians live on 5 percent of the land | `test-videos/why-almost-all-egyptians-live-on-5-percent-of-the-land` | 6:09 | not run | not watched | First render, 5 AI calls, 0 issues. Strong hook. 64 shots: 9 maps, 21 photos, 34 clips, 0 cards. Many pictures off topic (London for the Nile, geese for the Blue Nile, the Amazon for the desert). Description 5,932 characters, over YouTube's 5,000. Map label cut off at the bottom. | Fixed in `99d78c0`. |
+| 2026-11-19 | Raiyan + Claude | `99d78c0` | geography | same script, re-rendered | `…-land-v2` | 6:09 | not run | not watched | No AI pictures. 64 shots: 9 maps, 24 photos, 21 clips, 10 plain cards. The worst mismatches are gone; about 6 wrong-place pictures remain (Okavango zebras, Bali rice terraces, a Nile crocodile). Description 4,415 characters. | Add AI pictures for general scenes. |
+| 2026-11-19 | Raiyan + Claude | `34ac12c` | geography | same script, re-rendered | `…-land-ai` | 6:09 | 25/25 | not watched | With AI pictures (dam, canals). Description 1,281 characters, 0 issues. Still off: crocodile, Anubis statue, Bali rice terraces, a Washington "Cairo Apartment" building. Several plain cards in "The Future Frontier". | Watch and score. |
+| 2026-11-19 | Raiyan + Claude | `34ac12c` | history | What really happened to the Library of Alexandria | `test-videos/what-really-happened-to-the-library-of-alexandria-ai` | 9:11 | 25/25 | not watched | Script from a first run with 5 AI calls, whose description was 7,394 characters (fixed in `34ac12c`). Re-render: 0 issues, description 2,885 characters. Good statues, scrolls and old maps; also a container port, sheep, a Gothic courtyard and a stock clip showing a company logo ("GANTEK"). | Watch and score. Pictures for history need work: stock clips rarely fit ancient scenes. |
+| 2026-11-19 | Raiyan + Claude | `34ac12c` | science | What would happen if you fell into a black hole | `test-videos/what-would-happen-if-you-fell-into-a-black-hole-ai` | 8:40 | 25/25 | not watched | Script from a first run with 5 AI calls and 0 issues. Re-render: 0 issues, description 1,595 characters. The most consistent pictures of the three (NASA and AI space images); one off picture (green leaves). | Watch and score. Best candidate niche so far, from frames only. |
+
+Notes in the rows above dated 2026-11-19 come from frame sheets checked by Claude (one frame every 8 seconds, no sound); nobody has watched these videos in full yet.

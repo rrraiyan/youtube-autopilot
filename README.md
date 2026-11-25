@@ -62,6 +62,7 @@ The folder is `out/<topic-as-words-and-hyphens>/`.
 
 1. In your GitHub repository open Settings, then Secrets and variables, then Actions.
 2. Choose "New repository secret" and add `GEMINI_API_KEY`, then add `PIXABAY_API_KEY` (or `PEXELS_API_KEY`) if you want stock clips.
+   For AI illustrations, also add `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_AI_TOKEN`.
 3. Open the Actions tab, choose "Make video", press "Run workflow", type the topic (and optional source URLs separated by spaces) and run it.
 4. When it finishes, open the run and download the `video-package` artifact (a zip of the output, kept for 3 days).
 
@@ -97,7 +98,7 @@ Commands on your computer:
 - Background music is optional: put tracks (`.mp3`, `.wav`, `.m4a`, `.ogg`) in `music/<profile>/`, for example `music/geography/` (the folder is not stored in git). With `--profile`, one track is picked per video (the same one when you make that video again), looped, faded in and out, and mixed 20 dB under the voice. An empty or missing folder means no music. The description gets a line `Music: <file name>`: if the track's licence needs a credit (YouTube Audio Library tracks marked "attribution required" do), replace that line with the credit the track asks for.
 - `GEMINI_WRITER_MODEL` picks the model that writes and edits the script (default `gemini-3-flash-preview`); if it fails, the cheap model (`GEMINI_MODEL`) does it.
 - `WIKIMEDIA_CONTACT` (an email or web address) is added to the User-Agent of research and photo requests, as Wikimedia asks of automated programs.
-- On GitHub the workflows pass only the keys listed above in "Run it on GitHub" and `music/` is not stored in git, so cloud runs get no AI illustrations and no music. The cache key is fixed, so the map data downloads on every cloud run until the key changes.
+- On GitHub the workflows pass only the keys listed above in "Run it on GitHub", so cloud runs make AI illustrations only when the two Cloudflare secrets are set. `music/` is not stored in git, so cloud runs have no music. The cache key is fixed, so the map data downloads on every cloud run until the key changes.
 
 ## Known limits
 

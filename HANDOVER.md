@@ -105,7 +105,7 @@ Engine and cloud:
 - With the engine's cap of 12 AI calls, a cloud run gets at most one retry.
 - Never run for real: the YouTube sign-in (`auth`), the dashboard, the cloud workflows.
 - Cloudflare R2 may ask for a payment card; the Cloudflare Access bypass for `/api/*` is untested.
-- Cloud runs make AI illustrations only after `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_AI_TOKEN` are added as GitHub repository secrets. The README still says cloud runs get none; that sentence predates the workflow change.
+- Cloud runs make AI illustrations only after `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_AI_TOKEN` are added as GitHub repository secrets.
 - `music/` is not in git, so cloud runs have no music.
 
 Cost and limits:

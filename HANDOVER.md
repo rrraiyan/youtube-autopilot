@@ -8,25 +8,34 @@ How to keep it current:
 - Add to "Decisions" when the owner decides something, with the date.
 - Move finished items out of "Next steps" and "Known limits"; don't leave stale ones.
 
-## Start here (next cloud chat, 26 November 2026)
+## Who does what
 
-When the owner says "continue", do this:
-1. Check that the chat runs on the **Autopilot** environment: `env | grep -o '^MODAL_TOKEN_[A-Z]*'` must list `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. If they are missing, the chat is on Default: tell the owner to start a new chat and pick Autopilot in the environment menu. Running chats can't be moved onto Autopilot, because it allows a wildcard host.
-2. Check Modal: `uvx modal app list`. Use `uvx modal ...` (or `uv run --no-project --with modal modal ...`). `uv run --with modal` first syncs the whole project, and that pulls torch.
-3. Install: `uv sync`. Torch comes from `download-r2.pytorch.org`. If that host is blocked, ask the owner to add it to Autopilot's allowed hosts. Until then, `uv sync --no-install-package torch --no-install-package torchvision` works for tests that don't need torch.
-4. Then follow "Next steps" below. Branch: `feat/engine-v6emyl` (holds everything that was on `feat/engine`).
+Steps in "Next steps" are tagged so nobody waits on the wrong person:
+- **🔴 RAIYAN ONLY:** needs Raiyan's PC, accounts, keys or judgment as owner (watching and scoring videos, settings pages, Modal runs from the PC, merging to `main`). No Claude chat or collaborator can do these.
+- **🟡 Raiyan or Prangon:** a person must do it, either of you.
+- **🟢 Any Claude chat:** code, tests and docs a cloud chat can do on its own.
+
+## Start here (next cloud chat)
+
+Updated 26 November 2026 (night). When the owner says "continue", do this:
+1. **Start from the right branch.** The live work is on `feat/engine-v6emyl` (it holds everything from `feat/engine`). `main` is the stale 17 November version. A new cloud chat may be checked out on a fresh branch made from `main`: if `git log -1` shows `db7aa4a`, run `git fetch origin feat/engine-v6emyl` and start your branch from it before changing anything. (On 26 November one chat skipped this and rebuilt clip matching on `main`, which Step 1 had already done better; that work was dropped.)
+2. Check that the chat runs on the **Autopilot** environment: `env | grep -o '^MODAL_TOKEN_[A-Z]*'` must list `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. If they are missing, the chat is on Default: tell the owner to start a new chat and pick Autopilot in the environment menu. Running chats can't be moved onto Autopilot, because it allows a wildcard host.
+3. Check Modal: `uvx modal app list`. Use `uvx modal ...` (or `uv run --no-project --with modal modal ...`). `uv run --with modal` first syncs the whole project, and that pulls torch. **On 26 November (night) this failed in a cloud chat with "Could not connect to the Modal server"**: Modal's client talks gRPC, which the cloud chat's network proxy does not carry. Until that is fixed, Modal runs start from Raiyan's PC (🔴), and a cloud chat can only write code and run tests.
+4. Install: `uv sync`. Torch comes from `download-r2.pytorch.org`, which was **still blocked** on 26 November (night). Raiyan can add that host to the Autopilot environment's allowed hosts (🔴). Until then, `uv sync --no-install-package torch --no-install-package torchvision` installs everything else, and the full suite still passed that way (see "Current status").
+5. Then follow "Next steps" below.
 
 Rules for every cloud chat:
-- The chat runs on a cloud machine, so the owner can close the laptop and follow along on the phone. Launch Modal runs with `modal run --detach`, fetch outputs from the volume with `modal volume get`, and look at an ffmpeg frame contact sheet before reporting.
+- The chat runs on a cloud machine, so the owner can close the laptop and follow along on the phone. Once Modal is reachable from the chat (see step 3), launch Modal runs with `modal run --detach`, fetch outputs from the volume with `modal volume get`, and look at an ffmpeg frame contact sheet before reporting.
 - Never print, commit or paste keys. Pipeline keys live in the Modal secret `autopilot-keys`. The owner pasted the Modal token in chat once, so suggest rotating it once things work.
 - Reports: plain, short, result first. Ask before pushing to `main`, merging, or anything else that persists.
 
-## Current status (26 November 2026, evening checkpoint)
+## Current status (26 November 2026, night)
 
-- Working branch: `feat/engine-v6emyl` (was `feat/engine`). `main` still has the original shipping-niche version; merging needs the owner's go-ahead.
+- Working branch: `feat/engine-v6emyl` (was `feat/engine`). `main` still has the original shipping-niche version, 30 commits behind; merging needs the owner's go-ahead.
+- This status update is in an open pull request: branch `ccr-235c6b3e-ljf8aw` into `feat/engine-v6emyl`. It changes only this file.
 - The project grew from one YouTube explainer channel into a "content machine": explainers with standalone reels, animated story episodes, and (later) brand content, all driven by profiles. Plan and every owner decision: `docs/2026-11-26-content-machine-plan.md`.
 - Videos are now made in the cloud on Modal (CPU only), not on a laptop. See "Run it in the cloud".
-- Tests: 383 passed on the last full run (`uv run pytest -q -n auto`, about 10 minutes). The five reels review fixes landed after that run; their tests pass (`test_reels` 27, `test_pipeline` + `test_voice_slot` 45). A new full run is still due.
+- Tests: **386 passed, 2 skipped** on a full run on 26 November (night), at commit `446c631`, in a cloud chat without torch (`uv run pytest -q -n auto`, 14 minutes). This run includes the five reels review fixes. Without torch the suite still passes, so a cloud chat can check its own work even while the torch host is blocked.
 - Latest video: "Why Roman concrete outlasts modern concrete" (history), made on Modal with 5 reels. See the ledger. Nobody has watched it in full yet.
 - Story mode is built and tested with stand-in pictures, but no real episode exists yet: Cloudflare's free daily image allowance was used up.
 - Nothing is deployed or posted. The dashboard, GitHub cloud jobs and YouTube sign-in have never run for real.
@@ -145,6 +154,7 @@ Setup steps for the cloud are in `docs/setup-guide.md`. Plans: `docs/2026-11-17-
 ## Known limits and things not verified
 
 From the 26 November work (newest first):
+- Cloud chats can't drive Modal: `modal app list` fails with "Could not connect to the Modal server" because the chat's network proxy does not carry gRPC. Torch's download host is also blocked there. So a cloud chat can write code and run tests, but videos are made by starting Modal from Raiyan's PC.
 - Roman concrete video: 34 of its shots reused an earlier picture (the check rejected 1,023 of 2,080 candidates and the free AI allowance ran out). Wrong pictures seen: a London "Pantheon Theatre" engraving as the opening and closing shot, a TV screen reading "Q&A … goodnight", a modern bridge for "ancient harbours". Needs more sources per shot and a check for pictures that contain text.
 - The cloud run took 1,175 s, against 363 s before reels were added. Reel writing, voicing and the picture search run one after another; they should overlap.
 - Cloudflare's free allowance (10,000 neurons a day) ran out on 26 November; after 00:00 UTC it still answered "daily limit used". Story episodes need about 20 to 35 pictures, so one episode a day at most on the free tier. Reset time not confirmed.
@@ -175,13 +185,28 @@ Cost and limits:
 
 ## Next steps (in order)
 
-1. Run the full suite once (`uv run pytest -q -n auto`) to confirm nothing else broke.
-2. Make the first real story episode once Cloudflare answers again: `--refs-only` first, look at the two figurines, then one episode on Modal; check every shot.
-3. Watch the Roman concrete video and its reels; score them in the ledger.
-4. Pictures: more candidates per shot, reject pictures with text, stop the wrong-Pantheon kind of match (proper names must match the place, not just the word).
-5. Speed: overlap reel writing, voicing and picture search; run with `--detach` so no laptop is needed.
-6. Listening (YouTube mostPopular, Google Trends RSS, Wikipedia pageviews) for topic picks.
-7. Later: brand mode on profiles, GPU hero shots once a card is on Modal, merge `feat/engine` into `main` with the owner's go-ahead, then the dashboard and automatic upload.
+Tags are explained in "Who does what" at the top. Updated 26 November 2026 (night).
+
+### 🔴 RAIYAN ONLY (nobody else can do these)
+
+1. **Watch one video in full and score it.** No explainer in the ledger has been watched in full yet (only the hand-made story pilot was); this is the quality gate the whole plan waits on. Start with "Why Roman concrete outlasts modern concrete" and its 5 reels (on the Modal volume: `modal volume get` from your PC, or your local `out/cloud/`). Score it with the five rows in `docs/niche-test.md` and add the human score to the ledger. Share the file if Prangon should watch it too.
+2. **Unblock the cloud chat** (Claude settings, environment "Autopilot"): add `download-r2.pytorch.org` to the allowed hosts so torch installs (tests pass without it, but real picture checks and depth motion need torch). Separately, Modal's client can't get through the cloud chat's proxy (gRPC), so **start Modal runs from your PC** for now: `PYTHONUTF8=1 uv run --with modal modal run --detach cloud/modal_app.py --profile history --topic "<topic>"`.
+3. **Rotate the Modal token** (it was pasted in a chat once): make a new token on modal.com, put it in your PC's environment and the Autopilot environment's settings, and delete the old one.
+4. **Review and merge the open pull request** for this handover update (branch `ccr-235c6b3e-ljf8aw` into `feat/engine-v6emyl`).
+5. **Story episode, when Cloudflare's daily image allowance answers again:** run `python -m autopilot.story --refs-only` from your PC, look at the two figurines and say whether they look right, then one episode on Modal. A Claude chat can check the frames afterwards.
+6. **Decide when `feat/engine-v6emyl` goes into `main`.** `main` is nine days and about 30 commits behind. A Claude chat can open that pull request once you say so.
+7. **Later, needs your accounts:** add a GPU card to Modal (for hero shots), YouTube sign-in (`auth`), Cloudflare dashboard deploy and its secrets, GitHub repository secrets for cloud jobs, the Google API audit, uploads.
+
+### 🟡 Raiyan or Prangon
+
+8. Watch and score the three 19 November test videos (Egypt, Library of Alexandria, black hole) so the niche choice rests on human scores, not the AI scorecard (which gave all three 25/25). The files are in Raiyan's local `test-videos/`; share them if Prangon watches.
+
+### 🟢 Any Claude chat (code and tests)
+
+9. Pictures: more candidates per shot, reject pictures with text (signs, screens, captions), stop the wrong-Pantheon kind of match (proper names must match the place, not just the word). Needs a real run from Raiyan's PC to confirm (🔴).
+10. Speed: overlap reel writing, voicing and picture search (the Roman concrete run took 1,175 s, against 363 s before reels).
+11. Listening (YouTube mostPopular, Google Trends RSS, Wikipedia pageviews) for topic picks.
+12. Later: brand mode on profiles; the dashboard and automatic upload once Raiyan has done the account steps in 7.
 
 ## Local-only files
 

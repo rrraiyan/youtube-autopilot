@@ -11,7 +11,7 @@ An automated YouTube channel on **shipping and sea trade** (see `playbook.md`). 
 `python -m autopilot "<topic>"` turns a topic into an upload package in `out/<topic>/`:
 sources (Wikipedia or `--url`) → AI script with a quoted source per section (Gemini) → quality checks → voiceover (Kokoro) → stock clips (Pixabay) → long video + vertical Shorts (FFmpeg) → `metadata.json` with title, description, tags.
 
-- 96 tests pass: `uv run pytest -q`.
+- 98 tests pass: `uv run pytest -q`.
 - Verified with real keys: research, script writing, fact-check.
 - Verified end to end on Windows on 2026-11-17: "How a container ship is loaded" produced a 6 min 47 s 1080p video (195 MB) and two vertical Shorts (55 s and 46 s) in 3.2 minutes with 2 AI calls and no issues. Nobody has watched it in full yet for quality; that is the Phase 2 gate in the design doc.
 - Never run: the GitHub Actions job `.github/workflows/make-video.yml`.
@@ -56,5 +56,5 @@ Also skipped on purpose: background music, charts, thumbnail images, the owner's
 
 ## Known quality gaps from the first real video
 
-- **Clip matching is untested on a real run.** Clips are now ranked by tag/slug word overlap with the section's `visual_query` and are not repeated within a video unless nothing else fits. This has only been tested with fakes.
+- **Clip matching is untested on a real run.** Clips are now ranked by tag/slug word overlap with the section's `visual_query` and are not repeated within a video, unless the only unused ones match none of the query's words (a matching repeat beats an unrelated clip). This has only been tested with fakes. On the next real run, check `metadata.json` credits for variety and watch whether clips fit. Possible follow-ups: better stemming (only a trailing "s" is stripped), and ignoring camera words like "aerial" or "view" in Pexels page names.
 - **File size:** about 30 MB a minute. Fine for hand upload, large for the cloud job's free storage.

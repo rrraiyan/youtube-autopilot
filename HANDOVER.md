@@ -40,8 +40,24 @@ ffmpeg -framerate 24 -i out/soft-test/frame_%04d.png -vf scale=1080:1920 -c:v li
 On Prangon's laptop (Intel Iris Xe, no separate graphics card) the fast renderer, EEVEE, took about 1 to 2 seconds a frame at half size.
 
 **Known issues:**
-- Frames are rendered one at a time. Blender's own animation render left the first 2 seconds dark on this scene; the cause is not known.
+- **Random dark frames (27 November 2026, fixed in `dd64228`).** On this laptop's Intel graphics, EEVEE sometimes renders a frame with the lights missing. It happened to about a third of the frames, at random, even when each frame was rendered as its own still.
+  - The script now checks each frame's brightness and renders it again, up to 4 tries.
+  - `--redo 3,4,10` re-renders chosen frames.
+  - The finished 10-second video has no dark frames left.
+  - The cause is likely the graphics driver: Blender reports "No Vulkan device found" and falls back to OpenGL. Unverified.
 - The room lights barely shade the floor, so soft shadow patches follow the feet instead.
+
+**In progress, on Prangon's laptop only (not committed yet):**
+- `blender/anim3d/`:
+  - `spec.py`: the shot list and its checks;
+  - `core.py`: shared helpers;
+  - `CONTRACT.md`: how the parts fit together;
+  - first drafts of `characters.py` (Elias and Tom), `sets.py` (lamp room, kitchen, stairs), `actions.py` (walk, turn, look, point, sit, moods) and `camera.py`.
+- `blender/render_shot.py`: one shot list in, frames out.
+- `blender/shots/*.json`: example shot lists.
+- `cloud/blender_app.py`: a Modal renderer.
+
+These were drafted in parallel and stopped part-way to save usage, so they are untested. They will be reviewed and committed once a shot list renders end to end.
 
 **Not done yet (the plan agreed with the owner):**
 1. Turn the test into a module that takes a **shot list** (in) and gives **clips** (out):

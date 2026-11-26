@@ -8,9 +8,22 @@ How to keep it current:
 - Add to "Decisions" when the owner decides something, with the date.
 - Move finished items out of "Next steps" and "Known limits"; don't leave stale ones.
 
+## Start here (next cloud chat, 26 November 2026)
+
+When the owner says "continue", do this:
+1. Check that the chat runs on the **Autopilot** environment: `env | grep -o '^MODAL_TOKEN_[A-Z]*'` must list `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. If they are missing, the chat is on Default: tell the owner to start a new chat and pick Autopilot in the environment menu. Running chats can't be moved onto Autopilot, because it allows a wildcard host.
+2. Check Modal: `uvx modal app list`. Use `uvx modal ...` (or `uv run --no-project --with modal modal ...`). `uv run --with modal` first syncs the whole project, and that pulls torch.
+3. Install: `uv sync`. Torch comes from `download-r2.pytorch.org`. If that host is blocked, ask the owner to add it to Autopilot's allowed hosts. Until then, `uv sync --no-install-package torch --no-install-package torchvision` works for tests that don't need torch.
+4. Then follow "Next steps" below. Branch: `feat/engine-v6emyl` (holds everything that was on `feat/engine`).
+
+Rules for every cloud chat:
+- The chat runs on a cloud machine, so the owner can close the laptop and follow along on the phone. Launch Modal runs with `modal run --detach`, fetch outputs from the volume with `modal volume get`, and look at an ffmpeg frame contact sheet before reporting.
+- Never print, commit or paste keys. Pipeline keys live in the Modal secret `autopilot-keys`. The owner pasted the Modal token in chat once, so suggest rotating it once things work.
+- Reports: plain, short, result first. Ask before pushing to `main`, merging, or anything else that persists.
+
 ## Current status (26 November 2026, evening checkpoint)
 
-- Working branch: `feat/engine`. `main` still has the original shipping-niche version; merging needs the owner's go-ahead.
+- Working branch: `feat/engine-v6emyl` (was `feat/engine`). `main` still has the original shipping-niche version; merging needs the owner's go-ahead.
 - The project grew from one YouTube explainer channel into a "content machine": explainers with standalone reels, animated story episodes, and (later) brand content, all driven by profiles. Plan and every owner decision: `docs/2026-11-26-content-machine-plan.md`.
 - Videos are now made in the cloud on Modal (CPU only), not on a laptop. See "Run it in the cloud".
 - Tests: 383 passed on the last full run (`uv run pytest -q -n auto`, about 10 minutes). The five reels review fixes landed after that run; their tests pass (`test_reels` 27, `test_pipeline` + `test_voice_slot` 45). A new full run is still due.

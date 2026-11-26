@@ -15,19 +15,29 @@ PIXABAY_CACHE_SECONDS = 24 * 3600
 STOPWORDS = set("the and with for from into onto over under of off out its this that".split())
 
 
+# shortcut: only a trailing "s" is stripped, so boxes/box and shipping/ship don't match; upgrade if real runs show missed matches.
 def _words(text: str) -> set[str]:
     words = (w for w in re.findall(r"[a-z]+", text.lower()) if len(w) >= 3 and w not in STOPWORDS)
     return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words}
 
 
-def _rank(query: str, hits: list[dict], text) -> list[dict]:
+def _rank(query: str, hits: list[dict], text) -> list[tuple[int, dict]]:
     wanted = _words(query)
-    return sorted(hits, key=lambda h: -len(wanted & _words(text(h))))
+    scored = [(len(wanted & _words(text(h))), h) for h in hits]
+    return sorted(scored, key=lambda pair: -pair[0])
 
 
 def _choose(acceptable: list[tuple], avoid: Collection[Path]):
-    # A repeat is better than no clip, so fall back to the best-ranked one.
-    return next((a for a in acceptable if a[0] not in avoid), acceptable[0] if acceptable else None)
+    # Prefer an unused clip that matches the query (score >= 1), or any unused clip
+    # when nothing matches at all (score == top). A relevant repeat beats an unrelated
+    # fresh clip, so fall back to the best-ranked entry even if it is already used.
+    if not acceptable:
+        return None
+    top = acceptable[0][0]
+    return next(
+        (a for a in acceptable if a[1] not in avoid and (a[0] >= 1 or a[0] == top)),
+        acceptable[0],
+    )
 
 
 def find_clip(query: str, min_seconds: float, cache_dir: Path, api_key: str, client: httpx.Client, avoid: Collection[Path] = ()) -> Clip | None:
@@ -40,7 +50,7 @@ def find_clip(query: str, min_seconds: float, cache_dir: Path, api_key: str, cli
         r.raise_for_status()
         needed = min(min_seconds, 5)
         acceptable = []
-        for video in _rank(query, r.json()["videos"], lambda v: v["url"]):
+        for score, video in _rank(query, r.json()["videos"], lambda v: v["url"]):
             if video["duration"] < needed:
                 continue
             files = [
@@ -50,10 +60,10 @@ def find_clip(query: str, min_seconds: float, cache_dir: Path, api_key: str, cli
             if not files:
                 continue
             best = max(files, key=lambda f: f["width"] or 0)
-            acceptable.append((cache_dir / f"pexels_{video['id']}.mp4", best, video))
+            acceptable.append((score, cache_dir / f"pexels_{video['id']}.mp4", best, video))
         chosen = _choose(acceptable, avoid)
         if chosen:
-            path, best, video = chosen
+            _, path, best, video = chosen
             if not path.exists():
                 d = client.get(best["link"])
                 d.raise_for_status()
@@ -82,7 +92,7 @@ def find_clip_pixabay(query: str, min_seconds: float, cache_dir: Path, api_key: 
             search.write_text(json.dumps(data), encoding="utf-8")
         needed = min(min_seconds, 5)
         acceptable = []
-        for hit in _rank(query, data["hits"], lambda h: h.get("tags", "")):
+        for score, hit in _rank(query, data["hits"], lambda h: h.get("tags", "")):
             if hit["duration"] < needed:
                 continue
             files = [
@@ -92,10 +102,10 @@ def find_clip_pixabay(query: str, min_seconds: float, cache_dir: Path, api_key: 
             if not files:
                 continue
             best = max(files, key=lambda f: f["width"] or 0)
-            acceptable.append((cache_dir / f"pixabay_{hit['id']}.mp4", best, hit))
+            acceptable.append((score, cache_dir / f"pixabay_{hit['id']}.mp4", best, hit))
         chosen = _choose(acceptable, avoid)
         if chosen:
-            path, best, hit = chosen
+            _, path, best, hit = chosen
             if not path.exists():
                 d = client.get(best["url"])
                 d.raise_for_status()

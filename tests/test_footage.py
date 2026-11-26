@@ -232,6 +232,18 @@ def test_pexels_slug_words_rank_later_video_first(tmp_path):
 
 
 def test_pexels_avoid_skips_used_clip(tmp_path):
-    videos = [_slug_video(1, "container-ship"), _slug_video(2, "sea")]
+    videos = [_slug_video(1, "container-ship"), _slug_video(2, "cargo-ship")]
     clip = find_clip("container ship", 8, tmp_path, "key", _client(videos, []), avoid={tmp_path / "pexels_1.mp4"})
     assert clip.path.name == "pexels_2.mp4"
+
+
+def test_pixabay_repeat_beats_unrelated_fresh_clip(tmp_path):
+    hits = [_hit(id=1, tags="port crane"), _hit(id=2, tags="city street")]
+    clip = find_clip_pixabay("port crane", 8, tmp_path, "k", _pix_client(hits, []), avoid={tmp_path / "pixabay_1.mp4"})
+    assert clip.path.name == "pixabay_1.mp4"
+
+
+def test_pixabay_no_match_at_all_prefers_unused_clip(tmp_path):
+    hits = [_hit(id=1, tags="sea"), _hit(id=2, tags="city street")]
+    clip = find_clip_pixabay("port crane", 8, tmp_path, "k", _pix_client(hits, []), avoid={tmp_path / "pixabay_1.mp4"})
+    assert clip.path.name == "pixabay_2.mp4"

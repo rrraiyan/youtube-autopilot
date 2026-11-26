@@ -132,8 +132,7 @@ def main():
     for n, shot in enumerate(shots):
         problems = spec.validate(shot, marks, characters.CHARACTERS)
         if problems:
-            print(f"Shot {n + 1} has problems:", *("  - " + p for p in problems), sep="
-", flush=True)
+            print(f"Shot {n + 1} has problems:", *("  - " + p for p in problems), sep="\n", flush=True)
             sys.exit(2)
     out = Path(args.out).resolve()
     if len(shots) == 1:

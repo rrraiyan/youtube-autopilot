@@ -8,6 +8,7 @@ does not imply endorsement needs no permission, and NASA should be credited. Som
 rights; the credit line names the photographer or centre so the owner can check.
 """
 import hashlib
+import threading
 import json
 import time
 from pathlib import Path
@@ -51,7 +52,9 @@ def search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
             r = get(client, API, params={"q": query, "media_type": "image"})
             items = r.json()["collection"]["items"]
             cache_dir.mkdir(parents=True, exist_ok=True)
-            cached.write_text(json.dumps(items), encoding="utf-8")
+            _part = cached.with_name(cached.name + f".{threading.get_ident()}.part")
+            _part.write_text(json.dumps(items), encoding="utf-8")
+            _part.replace(cached)
         found = []
         for item in items:
             data = item["data"][0]

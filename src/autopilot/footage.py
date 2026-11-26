@@ -61,7 +61,9 @@ def find_clip_pixabay(query: str, min_seconds: float, cache_dir: Path, api_key: 
             r.raise_for_status()
             data = r.json()
             cache_dir.mkdir(parents=True, exist_ok=True)
-            search.write_text(json.dumps(data), encoding="utf-8")
+            _part = search.with_name(search.name + f".{threading.get_ident()}.part")
+            _part.write_text(json.dumps(data), encoding="utf-8")
+            _part.replace(search)
         needed = min(min_seconds, 5)
         for hit in data["hits"]:
             if hit["duration"] < needed:
@@ -138,7 +140,9 @@ def pixabay_candidates(query: str, cache_dir: Path, api_key: str, client: httpx.
             r.raise_for_status()
             data = r.json()
             cache_dir.mkdir(parents=True, exist_ok=True)
-            search.write_text(json.dumps(data), encoding="utf-8")
+            _part = search.with_name(search.name + f".{threading.get_ident()}.part")
+            _part.write_text(json.dumps(data), encoding="utf-8")
+            _part.replace(search)
         found = []
         for hit in data["hits"]:
             if hit.get("isAiGenerated") or hit.get("isLowQuality"):

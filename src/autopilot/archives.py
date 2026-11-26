@@ -11,6 +11,7 @@ Endpoints checked live on 26 Nov 2026:
 Every function returns [] on any network or format problem; none may print or raise the key-bearing URL.
 """
 import hashlib
+import threading
 import json
 import time
 from pathlib import Path
@@ -37,7 +38,9 @@ def _cached(name: str, query: str, cache_dir: Path, fetch):
         return json.loads(path.read_text(encoding="utf-8"))
     data = fetch()
     cache_dir.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data), encoding="utf-8")
+    _part = path.with_name(path.name + f".{threading.get_ident()}.part")
+    _part.write_text(json.dumps(data), encoding="utf-8")
+    _part.replace(path)
     return data
 
 

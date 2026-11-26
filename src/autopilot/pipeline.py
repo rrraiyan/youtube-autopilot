@@ -404,14 +404,21 @@ def _reel_shot(footage: "_Footage", reel: Reel, mine: list, x: float, y: float) 
     return footage.shot(x, y, described, reel.title, _words(described) or _words(said), named, bool(reel.shots) and _ai_ok(described))
 
 
+def _check(stop: threading.Event | None) -> None:
+    if stop is not None and stop.is_set():
+        raise RuntimeError("the long video failed; the reels branch stopped")
+
+
 def _render_reels(
     reels: list[Reel], work: Path, out_dir: Path, voice: Voice, voice_cache: Path | None, find: Finder,
     find_image: Finder | None, find_map: Finder | None, find_ai: Finder | None, music: Path | None, pacing: tl.Pacing,
+    stop: threading.Event | None = None,
 ) -> MadeReels:
     """Every reel as its own 9:16 video. All reels are voiced together (one TTS call per voice engine), then split by sentence."""
     folder = work / "reels"
     folder.mkdir(exist_ok=True)
     texts = [tl.split_sentences(r.spoken()) for r in reels]
+    _check(stop)
     with _VOICE_LOCK:
         narrated = narrate(voice, texts, folder, voice_cache)  # the voice slot puts a blank line between reels: a clear pause
     narration = folder / "narration.wav"
@@ -434,7 +441,9 @@ def _render_reels(
         name = f"reel_{n + 1}.mp4"
         jobs.append(((narration, a, b, shots, overlays, captions.karaoke_ass(spoken, a, b, vertical=True), folder / name), {"vertical": True}))
         outputs.append({"file": name, "role": "reel", "part": reel.part, "of": reel.of})
+    _check(stop)
     render_jobs(jobs)
+    _check(stop)
     for o in outputs:
         shutil.move(folder / o["file"], out_dir / o["file"])
     return MadeReels(outputs, footage.clips, footage.fallbacks, narrated.calls, narrated.engine, narrated.voice, voice_issues)
@@ -452,6 +461,7 @@ def render_package(
     work = out_dir / "work"
     work.mkdir(parents=True)
     branch_seconds = [0.0]
+    stop, long_voiced = threading.Event(), threading.Event()
     failure = [reels_failed]
 
     def reels_branch() -> "MadeReels | None":
@@ -466,7 +476,10 @@ def render_package(
                     script.reels, failure[0] = [], f"{type(e).__name__}: {e}"
             if not script.reels:
                 return None
-            return _render_reels(script.reels, work, out_dir, voice, voice_cache, find, find_image, find_map, find_ai_reels or find_ai, music, reel_pacing)
+            long_voiced.wait()  # the long video gets the voice first: if the quota runs out, the reels fall back, not the long video
+            _check(stop)
+            # a shared find_ai is then used from two threads (its limit can be exceeded by one); __main__ always passes separate finders
+            return _render_reels(script.reels, work, out_dir, voice, voice_cache, find, find_image, find_map, find_ai_reels or find_ai, music, reel_pacing, stop)
         except BaseException as e:  # voice, pictures or ffmpeg failed: a run never ends without vertical videos
             print(f"Reels failed, cutting Shorts from the long video instead: {type(e).__name__}: {e}")
             for stale in out_dir.glob("reel_*.mp4"):
@@ -484,6 +497,7 @@ def render_package(
         texts = [tl.split_sentences(s.narration) for s in script.sections]
         with _VOICE_LOCK:
             narrated = narrate(voice, texts, work, voice_cache)
+        long_voiced.set()
         lengths = narrated.lengths
         voice_issues = [Issue("media", m) for m in narrated.issues]  # sentences the recording lacks
         narration = work / "narration.wav"
@@ -538,6 +552,8 @@ def render_package(
         shutil.move(work / "video.mp4", out_dir / "video.mp4")
         outputs = [{"file": "video.mp4", "role": "long"}]
     except BaseException:
+        stop.set()
+        long_voiced.set()
         if pool:
             pool.shutdown(wait=True)  # no thread keeps running against a deleted folder
         raise
@@ -545,10 +561,11 @@ def render_package(
 
     # 4. Vertical videos: standalone reels when the script has them, else Shorts cut out of the long video
     clips, fallbacks, reel_meta, voice_info = list(footage.clips), dict(footage.fallbacks), None, narrated.info()
+    waiting = time.monotonic()
     made = branch.result() if branch else None
     if pool:
         pool.shutdown()
-        print(f"Long video: {long_seconds:.0f} s; reels branch: {branch_seconds[0]:.0f} s (overlapped)")
+        print(f"Long video: {long_seconds:.0f} s; reels branch: {branch_seconds[0]:.0f} s; waited for reels: {time.monotonic() - waiting:.0f} s")
     if script.reels:
         if made:
             outputs += made.outputs

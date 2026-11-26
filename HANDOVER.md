@@ -32,7 +32,7 @@ Rules for every cloud chat:
 ## Current status (26 November 2026, night)
 
 - Working branch: `feat/engine-v6emyl` (was `feat/engine`). `main` still has the original shipping-niche version, 30 commits behind; merging needs the owner's go-ahead.
-- This status update is in an open pull request: branch `ccr-235c6b3e-ljf8aw` into `feat/engine-v6emyl`. It changes only this file.
+- This status update is in open pull request [#1](https://github.com/rrraiyan/youtube-autopilot/pull/1) (branch `ccr-235c6b3e-ljf8aw` into `feat/engine-v6emyl`). It changes only this file. Use "Squash and merge".
 - The project grew from one YouTube explainer channel into a "content machine": explainers with standalone reels, animated story episodes, and (later) brand content, all driven by profiles. Plan and every owner decision: `docs/2026-11-26-content-machine-plan.md`.
 - Videos are now made in the cloud on Modal (CPU only), not on a laptop. See "Run it in the cloud".
 - Tests: **386 passed, 2 skipped** on a full run on 26 November (night), at commit `446c631`, in a cloud chat without torch (`uv run pytest -q -n auto`, 14 minutes). This run includes the five reels review fixes. Without torch the suite still passes, so a cloud chat can check its own work even while the torch host is blocked.
@@ -192,7 +192,7 @@ Tags are explained in "Who does what" at the top. Updated 26 November 2026 (nigh
 1. **Watch one video in full and score it.** No explainer in the ledger has been watched in full yet (only the hand-made story pilot was); this is the quality gate the whole plan waits on. Start with "Why Roman concrete outlasts modern concrete" and its 5 reels (on the Modal volume: `modal volume get` from your PC, or your local `out/cloud/`). Score it with the five rows in `docs/niche-test.md` and add the human score to the ledger. Share the file if Prangon should watch it too.
 2. **Unblock the cloud chat** (Claude settings, environment "Autopilot"): add `download-r2.pytorch.org` to the allowed hosts so torch installs (tests pass without it, but real picture checks and depth motion need torch). Separately, Modal's client can't get through the cloud chat's proxy (gRPC), so **start Modal runs from your PC** for now: `PYTHONUTF8=1 uv run --with modal modal run --detach cloud/modal_app.py --profile history --topic "<topic>"`.
 3. **Rotate the Modal token** (it was pasted in a chat once): make a new token on modal.com, put it in your PC's environment and the Autopilot environment's settings, and delete the old one.
-4. **Review and merge the open pull request** for this handover update (branch `ccr-235c6b3e-ljf8aw` into `feat/engine-v6emyl`).
+4. **Review and merge pull request [#1](https://github.com/rrraiyan/youtube-autopilot/pull/1)** (this handover update, into `feat/engine-v6emyl`) with "Squash and merge".
 5. **Story episode, when Cloudflare's daily image allowance answers again:** run `python -m autopilot.story --refs-only` from your PC, look at the two figurines and say whether they look right, then one episode on Modal. A Claude chat can check the frames afterwards.
 6. **Decide when `feat/engine-v6emyl` goes into `main`.** `main` is nine days and about 30 commits behind. A Claude chat can open that pull request once you say so.
 7. **Later, needs your accounts:** add a GPU card to Modal (for hero shots), YouTube sign-in (`auth`), Cloudflare dashboard deploy and its secrets, GitHub repository secrets for cloud jobs, the Google API audit, uploads.

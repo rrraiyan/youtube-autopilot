@@ -103,6 +103,8 @@ Story episodes (`autopilot.story`, profile `lighthouse-tales`) use a series bibl
 
 Keys now used in `.env` (names only; values never go in git or chat): `GEMINI_API_KEY`, `PIXABAY_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN`, `GROQ_API_KEY` (word timing), `COVERR_API_KEY` (stock video, not wired in yet), `YOUTUBE_API_KEY` (hook mining), `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`.
 
+Story mode, for anyone continuing it with their own keys: start with `docs/story-mode.md`. Key names to fill in: `.env.example`.
+
 Story episode on a laptop: `uv run --env-file .env python -m autopilot.story --premise "<idea>"`; `--refs-only` makes the character pictures once; `--continue-with A|B` writes the next part; `--update-bible` logs the episode in `profiles/lighthouse-tales/series.toml`.
 
 ### Run it in the cloud (Modal)

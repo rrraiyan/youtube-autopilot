@@ -14,6 +14,7 @@ from autopilot.models import Source
 CONTACT = os.environ.get("WIKIMEDIA_CONTACT", "")  # Wikimedia asks bots to name a contact; set it in .env
 PLAIN_AGENT = "autopilot-research/0.1"
 CONTACT_AGENT = f"{PLAIN_AGENT} ({CONTACT})" if CONTACT else PLAIN_AGENT
+MAX_WAIT = 30  # a site's Retry-After can be minutes; never wait longer than this
 WAITS = (2, 5, 15)  # seconds to wait after "429 Too Many Requests" before trying again
 
 
@@ -26,7 +27,7 @@ def get(client: httpx.Client, url: str, sleep=time.sleep, **kwargs) -> httpx.Res
         if r.status_code != 429 or wait is None:
             r.raise_for_status()
             return r
-        sleep(float(r.headers.get("Retry-After", wait)) if r.headers.get("Retry-After", "").isdigit() else wait)
+        sleep(min(MAX_WAIT, float(r.headers.get("Retry-After", wait)) if r.headers.get("Retry-After", "").isdigit() else wait))
 WIKI_API = "https://en.wikipedia.org/w/api.php"
 SOURCE_CHARS = 6000  # per source, when there are no research questions
 MAX_ARTICLES = 8

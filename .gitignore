@@ -5,3 +5,4 @@ __pycache__/
 .env
 music/
 test-videos/
+.pytest-tmp/

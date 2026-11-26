@@ -1,0 +1,17 @@
+name = "Lighthouse Tales"
+
+[setting]
+place = "Grey Rock Light: a tall stone lighthouse on a black rock far out in a stormy grey sea, reached only by a small rowing boat. Round lamp room at the top, a spiral iron staircase, a cosy lamp-lit kitchen and a keeper's desk with a logbook, oil lamps, a stove."
+rules = "Quiet, eerie, never gory. The lighthouse keeps small secrets; strange things happen at night and always have a physical clue (a logbook, a lamp, a rope, a bell)."
+
+[[characters]]
+name = "Elias"
+look = "older lighthouse keeper figurine, carved and painted wood with visible ball joints, dark navy wool coat, grey knit flat cap, grey painted beard, small painted dot eyes, stern but kind"
+outfit = "dark navy wool coat, grey knit flat cap, grey painted beard"
+ref = "refs/elias.jpg"
+
+[[characters]]
+name = "Tom"
+look = "younger, slimmer lighthouse assistant figurine, carved and painted wood with visible ball joints, bright yellow oilskin raincoat, no hat, short painted brown hair, small painted dot eyes, nervous and curious"
+outfit = "bright yellow oilskin raincoat, no hat"
+ref = "refs/tom.jpg"

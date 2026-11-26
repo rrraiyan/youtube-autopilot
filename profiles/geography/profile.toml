@@ -1,0 +1,13 @@
+kind = "channel"
+name = "Geography"
+
+[voice]
+engines = ["gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview", "kokoro"]
+gemini_voice = "Charon"
+style_tags = "[calm, clear, documentary]"
+kokoro_voice = "af_heart"  # first letter a = American, b = British English
+speed = 1.0
+
+[listen]
+# what to search YouTube for when mining hook examples (python -m autopilot.hooks --profile geography)
+queries = ["geography explained", "why this country", "borders map", "world geography"]

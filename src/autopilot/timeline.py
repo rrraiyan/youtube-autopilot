@@ -4,8 +4,10 @@ Everything here is plain arithmetic on real sentence lengths (each sentence is s
 so cuts, captions and Shorts never land in the middle of a word.
 """
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import NamedTuple
 
+from autopilot.align import Word
 from autopilot.checks import _normalise
 from autopilot.models import Short
 
@@ -13,6 +15,15 @@ FPS = 30
 GAP_SENTENCE = 0.25  # silence after each sentence
 GAP_SECTION = 0.6  # silence after the last sentence of a section
 MIN_SHOT, MAX_SHOT = 4.0, 8.0
+
+
+class Pacing(NamedTuple):
+    """How long a picture stays on screen, in seconds."""
+    min_shot: float
+    max_shot: float
+
+
+LONG, REEL = Pacing(MIN_SHOT, MAX_SHOT), Pacing(2.0, 3.0)  # a profile's [pacing] may change either
 MIN_FRAGMENT_WORDS = 3
 SHORT_MIN, SHORT_MAX = 30.0, 60.0  # whole Short, cards included
 END_CARD = 2.0
@@ -53,10 +64,15 @@ class Spoken:
     text: str
     start: float
     end: float  # end of speech, before the silence that follows
+    words: list[Word] = field(default_factory=list)  # when each word is said, on the whole timeline; empty: spread by letters
 
 
-def layout(durations: list[list[float]], texts: list[list[str]]) -> tuple[list[Spoken], list[tuple[float, float]]]:
+def layout(
+    durations: list[list[float]], texts: list[list[str]], words: list[list[list[Word]]] | None = None,
+) -> tuple[list[Spoken], list[tuple[float, float]]]:
     """Place every sentence on one timeline. Returns sentences and (start, end) per section.
+
+    `words` holds each sentence's word times from the start of its own recording; they move onto the timeline.
 
     Sections tile the timeline exactly; a section ends after the silence that follows its last sentence.
     """
@@ -64,7 +80,8 @@ def layout(durations: list[list[float]], texts: list[list[str]]) -> tuple[list[S
     for n, (lengths, lines) in enumerate(zip(durations, texts)):
         start = t
         for i, (length, line) in enumerate(zip(lengths, lines)):
-            spoken.append(Spoken(n, line, t, t + length))
+            mine = [Word(w.text, t + w.start, t + w.end) for w in words[n][i]] if words else []
+            spoken.append(Spoken(n, line, t, t + length, mine))
             t += length + (GAP_SECTION if i == len(lengths) - 1 else GAP_SENTENCE)
         bounds.append((start, t))
     return spoken, bounds
@@ -74,24 +91,25 @@ def gaps_after(lengths_per_section: list[list[float]]) -> list[list[float]]:
     return [[GAP_SECTION if i == len(s) - 1 else GAP_SENTENCE for i in range(len(s))] for s in lengths_per_section]
 
 
-def plan_shots(sentences: list[Spoken], start: float, end: float) -> list[tuple[float, float]]:
-    """Cut [start, end) into shots of about MIN_SHOT to MAX_SHOT seconds, cutting where a sentence begins."""
+def plan_shots(sentences: list[Spoken], start: float, end: float, pacing: Pacing = LONG) -> list[tuple[float, float]]:
+    """Cut [start, end) into shots of about pacing.min_shot to pacing.max_shot seconds, cutting where a sentence begins."""
+    min_shot, max_shot = pacing
     cuts = [s.start for s in sentences if start < s.start < end]
     shots, shot_start = [], start
     for i, cut in enumerate(cuts):
         length = cut - shot_start
         next_cut = cuts[i + 1] if i + 1 < len(cuts) else end
-        if length >= MIN_SHOT and (next_cut - shot_start > MAX_SHOT or length >= MAX_SHOT * 0.75):
+        if length >= min_shot and (next_cut - shot_start > max_shot or length >= max_shot * 0.75):
             shots.append((shot_start, cut))
             shot_start = cut
-    if shots and end - shot_start < MIN_SHOT / 2:
+    if shots and end - shot_start < min_shot / 2:
         shots[-1] = (shots[-1][0], end)  # a tiny last piece joins the shot before
     else:
         shots.append((shot_start, end))
-    # a single long sentence still gets new pictures every MAX_SHOT seconds
+    # a single long sentence still gets new pictures every max_shot seconds
     result = []
     for a, b in shots:
-        pieces = max(1, int((b - a) // MAX_SHOT) + (1 if (b - a) % MAX_SHOT > 0.5 else 0))
+        pieces = max(1, int((b - a) // max_shot) + (1 if (b - a) % max_shot > 0.5 else 0))
         step = (b - a) / pieces
         result += [(a + k * step, a + (k + 1) * step) for k in range(pieces)]
     snapped = [snap(a) for a, _ in result] + [snap(end)]

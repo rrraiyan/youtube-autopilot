@@ -11,7 +11,7 @@ from autopilot.checks import ffmpeg_exe
 from autopilot.models import Clip
 from autopilot.pipeline import make_video
 from autopilot.package import slugify
-from fakes import FakeLLM
+from fakes import NOPIC, FakeLLM
 
 URL = "http://example.com/a"
 TEXT = (
@@ -84,7 +84,7 @@ def test_slugify_empty_gives_video():
 def test_happy_path_writes_video_shorts_and_metadata(tmp_path):
     llm = FakeLLM(ANSWERS)  # changed with Step 3: plan, script, edit, facts, policy
     out_dir, issues = run(tmp_path, llm, FakeVoice())
-    assert issues == []
+    assert NOPIC(issues) == []
     assert out_dir == tmp_path / "out" / "black-holes"
     # changed with quality plan Step 1: a Short now starts at a section and may run into the next ones,
     # so the second Short starts further on than section 1
@@ -97,6 +97,7 @@ def test_happy_path_writes_video_shorts_and_metadata(tmp_path):
     assert metadata["thumbnail_text"] == "BLACK HOLES"
     assert metadata["altered_or_synthetic"] is True
     assert metadata["llm_calls"] == 5  # changed with Step 3: plan, script, edit, facts, policy
+    assert metadata["relevance"] == {"scored": 0, "rejected": 0, "unjudged": 0, "available": False, "reason": "model not loaded"}
     shorts = [o["file"] for o in metadata["outputs"] if o["role"] == "short"]
     assert len(shorts) == 2 and shorts[0] == "short_0.mp4"
     assert sorted(p.name for p in out_dir.glob("short_*.mp4")) == sorted(shorts)
@@ -132,10 +133,10 @@ def test_metadata_lists_sources_and_footage_credits(tmp_path):
 
 def test_rerun_overwrites_cleanly(tmp_path):
     out_dir, issues = run(tmp_path, FakeLLM(ANSWERS), FakeVoice())  # changed with Step 3: plan, script, edit, facts, policy
-    assert issues == []
+    assert NOPIC(issues) == []
     (out_dir / "short_5.mp4").write_bytes(b"stale")
     out_dir, issues = run(tmp_path, FakeLLM(ANSWERS), FakeVoice())  # changed with Step 3: plan, script, edit, facts, policy
-    assert issues == []
+    assert NOPIC(issues) == []
     expected = [o["file"] for o in json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))["outputs"][1:]]
     assert sorted(p.name for p in out_dir.glob("short_*.mp4")) == sorted(expected)
     assert "short_5.mp4" not in expected
@@ -215,7 +216,7 @@ def test_shorts_still_made_when_every_section_is_over_a_minute(tmp_path):
             return 5.0
 
     out_dir, issues = run(tmp_path, FakeLLM(ANSWERS), SlowVoice())  # changed with Step 3: plan, script, edit, facts, policy
-    assert issues == []
+    assert NOPIC(issues) == []
     names = sorted(p.name for p in out_dir.glob("short_*.mp4"))
     assert names == ["short_0.mp4", "short_1.mp4"]
     probe = subprocess.run([ffmpeg_exe(), "-i", str(out_dir / "short_0.mp4")], capture_output=True, text=True)
@@ -223,22 +224,12 @@ def test_shorts_still_made_when_every_section_is_over_a_minute(tmp_path):
     assert 30 <= float(seconds) + 60 * int(minutes) <= 60
 
 
-def test_settings_defaults_without_file():
+def test_settings_defaults_without_profile():
     from autopilot.__main__ import load_settings
 
     assert load_settings(None) == {"voice": "af_heart", "speed": 1.0}
-    assert load_settings("no-such-profile") == {"voice": "af_heart", "speed": 1.0}
-
-
-def test_settings_file_overrides(monkeypatch, tmp_path):
-    import autopilot.__main__ as cli
-
-    (tmp_path / "x.toml").write_text('voice = "bm_george"\n', encoding="utf-8")
-    monkeypatch.setattr(cli, "PROFILES", tmp_path)
-    assert cli.load_settings("x") == {"voice": "bm_george", "speed": 1.0}
-    for name in ("geography", "history", "science"):  # the shipped files parse
-        monkeypatch.undo()
-        assert cli.load_settings(name)["voice"][1:3] in ("f_", "m_")
+    for name in ("geography", "history", "science"):  # the shipped profiles parse
+        assert load_settings(name)["voice"][1:3] in ("f_", "m_")
 
 
 def test_free_checks_run_before_the_ai_reviews(tmp_path):
@@ -265,7 +256,7 @@ def test_writer_used_for_script_and_edit(tmp_path):
         "Black holes", [URL], tmp_path / "out", tmp_path / "cache", "playbook", cheap, FakeVoice(),
         lambda *args: None, client(), writer=writer,
     )
-    assert issues == [] and (writer.calls, cheap.calls) == (2, 3)
+    assert NOPIC(issues) == [] and (writer.calls, cheap.calls) == (2, 3)
     assert "Black holes" in writer.prompts[0] and "SCRIPT (JSON)" in writer.prompts[1]
     assert json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))["llm_calls"] == 5
 
@@ -286,5 +277,27 @@ def test_hook_card_uses_short_hook(tmp_path, monkeypatch):
     d["shorts"] = [{"opening": "Sentence a0 number 0 says something", "hook": "THE HOOK"}, {"opening": "no match", "hook": ""}]
     text = json.dumps(d)
     out_dir, issues = run(tmp_path, FakeLLM(["[]", text, text, "[]", "[]"]), FakeVoice())
-    assert issues == []
+    assert NOPIC(issues) == []
     assert cards == ["THE HOOK", "BLACK HOLES"]  # an empty hook shows the thumbnail text
+
+
+def test_voice_slot_engine_is_recorded_in_metadata(tmp_path):
+    from test_voice_slot import FakeTTS, fake_align
+    from autopilot.voice import VoiceSlot
+
+    gemini = FakeTTS("gemini-3.8-flash-tts")
+    out_dir, issues = run(tmp_path, FakeLLM(ANSWERS), VoiceSlot([gemini], None, align=fake_align()))
+    assert NOPIC(issues) == [] and gemini.calls >= 1  # one call per chunk of up to 900 words, never one per sentence
+    meta = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))
+    assert meta["voice"] == {"engine": "gemini-3.8-flash-tts", "voice": "Charon", "calls": gemini.calls}
+
+
+def test_whole_video_falls_back_to_the_next_engine_in_metadata(tmp_path):
+    from test_voice_slot import FakeTTS, fake_align
+    from autopilot.voice import VoiceSlot
+
+    kokoro = FakeTTS("kokoro", voice="af_heart")
+    out_dir, issues = run(tmp_path, FakeLLM(ANSWERS), VoiceSlot([FakeTTS("gemini-3.8-flash-tts", fail=9)], lambda: kokoro, align=fake_align()))
+    assert NOPIC(issues) == []
+    voice = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))["voice"]
+    assert voice["engine"] == "kokoro" and voice["voice"] == "af_heart" and voice["calls"] == kokoro.calls + 1

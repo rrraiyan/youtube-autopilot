@@ -152,12 +152,13 @@ def test_unknown_map_is_searched_as_named_photo():
 
 def test_science_tries_nasa_first(tmp_path, monkeypatch):
     from autopilot import __main__ as cli
+    from autopilot.profile import load_profile
 
     order = []
     monkeypatch.setattr(cli.nasa, "search", lambda *a: order.append("nasa") or [])
     monkeypatch.setattr(cli, "search_images", lambda *a: order.append("commons") or [])
-    cli.image_finder(tmp_path, None, "science")("moon", {"moon"}, set())
-    cli.image_finder(tmp_path, None, "history")("moon", {"moon"}, set())
+    cli.image_finder(tmp_path, None, load_profile("science"))("moon", {"moon"}, set())
+    cli.image_finder(tmp_path, None, load_profile("history"))("moon", {"moon"}, set())
     assert order == ["nasa", "commons", "commons"]
 
 

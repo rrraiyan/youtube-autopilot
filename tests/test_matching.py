@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -120,8 +121,107 @@ def test_description_lists_cited_sources_and_one_stock_line(tmp_path):
     write_package(tmp_path, script, [Source("http://a", "A", "t"), Source("http://b", "B", "t")], clips, [])
     description = json.loads((tmp_path / "metadata.json").read_text(encoding="utf-8"))["description"]
     assert "Sources:\nhttp://a\n" in description and "http://b" not in description
-    assert "Stock video: Pixabay" in description and "Ann" not in description and "Bob" not in description
+    assert "Stock media: Pixabay" in description and "Ann" not in description and "Bob" not in description
     assert "Cy (CC BY-SA 4.0, Wikimedia Commons) - https://commons.wikimedia.org/wiki/File:C.jpg" in description
     # public domain and CC0 need no credit: one shared line, after the credits that are required
     assert "Di" not in description and "Ed (" not in description
-    assert description.endswith("File:C.jpg\nStock video: Pixabay\nPublic domain images: Wikimedia Commons")
+    assert description.endswith("File:C.jpg\nStock media: Pixabay\nPublic domain images: Wikimedia Commons")
+
+
+# --- never a card: the last resorts (AI picture, earlier clip again, any clip, card only with no clip at all) ---
+
+def _ai(clip=None, log=None):
+    def find(query, words, used):
+        if log is not None:
+            log.append(query)
+        return clip
+    return find
+
+
+def test_last_resort_a_ai_picture_without_person_words():
+    log = []
+    footage = _Footage(Finder({}), None, None, _ai(_clip("ai.jpg", {"harbour", "storm"}), log))
+    shot = footage.shot(0, 5, "sailors in harbour storm", "", _words("sailors in harbour storm"))
+    assert shot.clip.name == "ai.jpg" and log == ["in harbour storm"] and sum(footage.fallbacks.values()) == 0
+    # fewer than two strong words left, or no AI finder: not asked
+    log.clear()
+    footage.shot(5, 10, "sailors in storm", "", _words("sailors in storm"))
+    assert log == []
+
+
+def test_last_resort_b_earlier_clip_with_most_overlap_even_if_shown():
+    finder = Finder({
+        "ship lock": [_clip("a.jpg", {"ship", "lock"}, seconds=1e9)],
+        "jungle": [_clip("b.jpg", {"jungle"}, seconds=1e9)],
+        "river": [_clip("c.jpg", {"river"}, seconds=1e9)],
+    })
+    footage = _Footage(finder)
+    for i, q in enumerate(("ship lock", "jungle", "river")):
+        footage.shot(i * 5, i * 5 + 5, q, "", _words(q))
+    shot = footage.shot(15, 20, "ship far away", "", _words("ship far away"))  # nothing new; a.jpg is the best match
+    assert shot.clip.name == "a.jpg" and footage.fallbacks["reused"] == 1
+    again = footage.shot(20, 25, "ship far away", "", _words("ship far away"))  # a.jpg was just shown: another one
+    assert again.clip.name != "a.jpg" and sum(footage.fallbacks.values()) == 2
+
+
+def test_last_resort_video_continues_or_restarts():
+    finder = Finder({"ship lock": [_clip("a.mp4", {"ship", "lock"}, seconds=12)], "jungle": [_clip("b.mp4", {"jungle"}, seconds=5)], "river": [_clip("c.mp4", {"river"}, seconds=5)]})
+    footage = _Footage(finder)
+    footage.shot(0, 5, "ship lock", "", _words("ship lock"))
+    footage.shot(5, 10, "jungle", "", _words("jungle"))
+    first = footage.shot(10, 15, "ship unknown", "", _words("ship unknown"))  # 7 s left of a.mp4: continues at 5
+    footage.shot(15, 20, "river", "", _words("river"))
+    second = footage.shot(20, 28, "ship unknown", "", _words("ship unknown"))  # only 2 s left: restarts from 0
+    assert (first.clip.name, first.offset, second.clip.name, second.offset) == ("a.mp4", 5, "a.mp4", 0)
+
+
+def test_last_resort_c_any_other_clip():
+    finder = Finder({"ship lock": [_clip("a.mp4", {"ship", "lock"})], "jungle": [_clip("b.mp4", {"jungle"}, seconds=5)]})
+    footage = _Footage(finder)
+    footage.shot(0, 5, "ship lock", "", _words("ship lock"))
+    footage.shot(5, 10, "jungle", "", _words("jungle"))
+    shot = footage.shot(10, 15, "volcano crater", "", _words("volcano crater"))  # shares nothing: still not a card
+    assert shot.clip.name == "a.mp4" and footage.fallbacks["any_earlier"] == 1  # not b.mp4, which is on screen
+
+
+def test_last_resort_d_card_only_without_any_clip():
+    footage = _Footage(Finder({}))
+    assert footage.shot(0, 5, "volcano crater", "", _words("volcano crater")).clip is None
+    assert footage.fallbacks == {'reused': 0, 'any_earlier': 0, 'card': 1} and footage.weak
+
+
+def test_run_reports_pictures_issue_and_shorts_have_no_card(tmp_path, monkeypatch):
+    import autopilot.pipeline as pipeline
+    from fakes import FakeLLM
+    from test_pipeline import ANSWERS, FakeVoice, run
+
+    seen = []
+    real = pipeline.render_window
+
+    def spy(narration, a, b, shots, overlays, srt, out, vertical=False, **kw):
+        seen.append((vertical, [s.clip for s in shots], overlays))
+        return real(narration, a, b, shots, overlays, srt, out, vertical=vertical, **kw)
+
+    monkeypatch.setattr(pipeline, "render_window", spy)
+    clip = tmp_path / "c.jpg"
+    from PIL import Image
+    Image.new("RGB", (320, 240), (10, 20, 30)).save(clip)
+    calls = []
+
+    def find(query, words, used):  # one picture for the first shot, then nothing
+        calls.append(query)
+        return Clip(clip, "http://x/1", "a", 1e9, frozenset(words)) if len(calls) == 1 else None
+
+    out_dir, issues = run(tmp_path, FakeLLM(ANSWERS), FakeVoice(), find)
+    shorts = [s for s in seen if s[0]]
+    assert shorts and all(c is not None for _, clips, _ in shorts for c in clips)  # end card runs over a picture
+    assert all(o.style != "card" or o.text == pipeline.END_CARD_TEXT for _, _, ovs in seen for o in ovs)
+    assert issues == []  # repeats are information, not a problem
+    counts = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))["picture_fallbacks"]
+    assert counts["card"] == 0 and counts["reused"] + counts["any_earlier"] > 0
+
+
+def test_commons_preview_uses_the_standard_330_width():
+    from autopilot.images import THUMB_WIDTH, _small
+
+    assert _small(f"https://upload.wikimedia.org/x/{THUMB_WIDTH}px-a.jpg") == "https://upload.wikimedia.org/x/330px-a.jpg"

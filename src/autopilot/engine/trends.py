@@ -4,17 +4,16 @@ import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
-from pathlib import Path
 
 import httpx
 
 from autopilot.engine.api import Api
 from autopilot.llm import LLM
+from autopilot.profile import available, load_profile
 
 GOOGLE_URL = "https://trends.google.com/trending/rss"
 WIKI_URL = "https://wikimedia.org/api/rest_v1/metrics/pageviews/top/en.wikipedia/all-access/{day:%Y/%m/%d}"
 SKIP_PREFIXES = ("Special:", "Wikipedia:", "Portal:", "File:", "Help:", "Talk:", "Category:", "Template:")
-ROOT = Path(__file__).resolve().parents[3]
 MAX_TOPICS = 5
 
 PROMPT = """You suggest YouTube video topics for a channel that follows these rules:
@@ -111,10 +110,7 @@ def scan(api: Api, llm: LLM, client: httpx.Client, env: Mapping[str, str], today
     settings = api.state()["settings"]
     profile = settings["active_profile"]
     keywords = settings.get(f"keywords:{profile}", "").split(",")
-    profile_file = ROOT / "profiles" / f"{profile}.md"
-    if not profile_file.is_file():
-        profile_file = ROOT / "playbook.md"
-    profile_text = profile_file.read_text(encoding="utf-8")
+    profile_text = load_profile(profile if profile in available() else None).brief()
 
     trends, notes = [], []
     for source, fetch in (

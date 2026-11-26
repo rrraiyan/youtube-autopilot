@@ -1,0 +1,6 @@
+{"search": {"total": 3, "objectIDs": [811690, 11131, 555]},
+ "objects": {
+  "811690": {"objectID": 811690, "title": "A Sea Storm", "isPublicDomain": true, "primaryImage": "https://images.metmuseum.org/CRDImages/dp/original/DP881951.jpg", "artistDisplayName": "Joseph Vernet", "objectURL": "https://www.metmuseum.org/art/collection/search/811690", "tags": [{"term": "Storms"}], "objectName": "Print"},
+  "11131": {"objectID": 11131, "title": "Palm Tree, Nassau", "isPublicDomain": false, "primaryImage": "https://images.metmuseum.org/x.jpg", "artistDisplayName": "Winslow Homer", "objectURL": "https://www.metmuseum.org/art/collection/search/11131", "tags": null, "objectName": "Watercolor"},
+  "555": {"objectID": 555, "title": "Storm without picture", "isPublicDomain": true, "primaryImage": "", "artistDisplayName": "", "objectURL": "https://www.metmuseum.org/art/collection/search/555", "tags": [], "objectName": "Vase"}
+ }}

@@ -13,12 +13,14 @@ from pathlib import Path
 
 import httpx
 
+from autopilot import relevance
 from autopilot.models import Clip
 from autopilot.research import get
 
 API = "https://commons.wikimedia.org/w/api.php"
 CACHE_SECONDS = 7 * 24 * 3600
 MIN_WIDTH = 1000  # smaller photos look blurred on a 1080p frame
+THUMB_WIDTH = 1920  # the width asked of the API for the full-size file
 STILL_SECONDS = 1e9  # a photo can be shown for any length, but only once per video
 
 
@@ -49,6 +51,11 @@ def _words(text: str) -> set[str]:
     return words
 
 
+def _small(thumb_url: str) -> str:
+    """The 330 px version of a Commons thumbnail link (the link names its width); the link itself when it has none."""
+    return thumb_url.replace(f"/{THUMB_WIDTH}px-", "/330px-") if f"/{THUMB_WIDTH}px-" in thumb_url else thumb_url
+
+
 def search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
     """Photos for a query, as plain records; [] on any network or format problem."""
     query = query.strip()[:120]
@@ -62,7 +69,7 @@ def search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
             r = get(client, API, params={
                 "action": "query", "format": "json", "generator": "search",
                 "gsrsearch": f"{query} filetype:bitmap", "gsrnamespace": 6, "gsrlimit": 20,
-                "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": 1920,
+                "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": THUMB_WIDTH,
                 "iiextmetadatafilter": "License|LicenseShortName|Artist|ImageDescription|ObjectName",
             })
             r.raise_for_status()
@@ -91,6 +98,7 @@ def search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
                 "licence": meta.get("LicenseShortName", {}).get("value", licence),
                 "words": _words(about),
                 "title_words": _words(title),
+                "preview": _small(info.get("thumburl") or ""),
                 "width": info.get("thumbwidth") or info["width"],
                 "height": info.get("thumbheight") or info["height"],
             })
@@ -101,12 +109,15 @@ def search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
 
 def pick_image(
     records: list[dict], words: set[str], exclude: set[str], cache_dir: Path, client: httpx.Client,
-    min_overlap: int = 1,
+    min_overlap: int = 1, describe: str = "",
 ) -> Clip | None:
     """The best-matching photo not used yet.
 
     The file's title counts most (a description may mention a place the photo does not show), so a photo
     must share a word with what is shown in its title, or min_overlap + 1 words in its description.
+
+    With describe (the shot's picture description), the preview of every photo that passes is scored against it:
+    photos below relevance.MIN_RELEVANCE are dropped and the best score goes first. Nothing changes when scoring is unavailable.
     """
     words = _words(" ".join(words))
 
@@ -117,7 +128,11 @@ def pick_image(
         r for r in records
         if r["key"] not in exclude and (score(r)[0] >= min_overlap or score(r)[1] >= min_overlap + 1)
     ]
-    for record in sorted(fresh, key=lambda r: score(r), reverse=True):
+    ranked = sorted(fresh, key=lambda r: score(r), reverse=True)
+    if describe and ranked:
+        gated = relevance.gate(describe, ranked, lambda r: r.get("preview", ""), cache_dir, client)
+        ranked = ranked if gated is None else gated
+    for record in ranked:
         path = cache_dir / record["key"]
         try:
             if not path.exists():

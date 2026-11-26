@@ -32,6 +32,44 @@ class Short:
 
 
 @dataclass
+class Reel:
+    """A standalone vertical video written as its own mini-story: hook, open question, payoff, cliffhanger."""
+    title: str
+    hook: str  # spoken first; variant A, the one that is rendered
+    hook_variants: list[str]  # two other openings, kept in metadata.json for manual A/B tests
+    lines: list[str]  # the sentences between the hook and the cliffhanger
+    shots: list[str]  # one picture description per spoken sentence (hook and cliffhanger included)
+    cliffhanger: str  # the last spoken line: points to the next part or the full video
+    part: int = 0  # 1-based, set by position
+    of: int = 0
+
+    def spoken(self) -> str:
+        """Everything the voice says, in order, each part closed with a full stop if it has no end mark."""
+        return " ".join(_closed(t) for t in [self.hook, *self.lines, self.cliffhanger])
+
+    def label(self) -> str:
+        return f"Part {self.part}/{self.of}"
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Reel":
+        if not isinstance(d, dict):
+            raise ValueError("each reel must be an object")
+        try:
+            return cls(
+                _check(d["title"], str, "title"), _check(d["hook"], str, "hook"), _strings(d.get("hook_variants", []), "hook_variants"),
+                _strings(d["lines"], "lines"), _strings(d["shots"], "shots"), _check(d["cliffhanger"], str, "cliffhanger"),
+                _check(d.get("part", 0), int, "part"), _check(d.get("of", 0), int, "of"),
+            )
+        except KeyError as e:
+            raise ValueError(f"invalid reel: missing {e}") from e
+
+
+def _closed(text: str) -> str:
+    text = text.strip()
+    return text if text[-1:] in ".!?" or not text else text + "."
+
+
+@dataclass
 class Script:
     topic: str
     title: str
@@ -40,6 +78,7 @@ class Script:
     thumbnail_text: str
     sections: list[Section]
     shorts: list[Short]
+    reels: list[Reel] = field(default_factory=list)  # standalone vertical videos; empty: Shorts are cut from the long video
 
     def narration(self) -> str:
         return "\n\n".join(s.narration for s in self.sections)
@@ -76,6 +115,7 @@ class Script:
             return cls(
                 d["topic"], d["title"], d["description"], list(tags),
                 d["thumbnail_text"], sections, [_short(x, sections) for x in shorts],
+                [Reel.from_dict(r) for r in _check(d.get("reels", []), list, "reels")],
             )
         except (KeyError, TypeError) as e:
             raise ValueError(f"invalid script: {e!r}") from e

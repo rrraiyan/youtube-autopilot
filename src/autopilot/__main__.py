@@ -3,13 +3,12 @@ import json
 import os
 import sys
 import time
-import tomllib
 from pathlib import Path
 
 import httpx
 
 from autopilot.footage import pexels_candidates, pick_clip, pixabay_candidates
-from autopilot import aiimage, nasa
+from autopilot import aiimage, archives, nasa
 from autopilot.images import STILL_SECONDS, _words, pick_image
 from autopilot.images import search as search_images
 from autopilot.maps import map_clip
@@ -17,20 +16,16 @@ from autopilot.models import Clip
 from autopilot.llm import Fallback, GeminiLLM
 from autopilot.package import slugify
 from autopilot.pipeline import load_package, make_video, music_track, render_package
-from autopilot.voice import KokoroVoice
+from autopilot.profile import Profile, load_profile
+from autopilot.voice import GeminiVoice, KokoroVoice, VoiceSlot
 
-PLAYBOOK = Path(__file__).resolve().parents[2] / "playbook.md"  # the friend's shipping rules: the default
-PROFILES = Path(__file__).resolve().parents[2] / "profiles"  # one rules file per niche, e.g. geography.md
 MUSIC = Path(__file__).resolve().parents[2] / "music"  # the owner's tracks, one folder per niche
 
 
 def load_settings(profile: str | None) -> dict:
-    """The profile's voice and speed (profiles/<name>.toml) over today's defaults; no file means the defaults."""
-    settings = {"voice": "af_heart", "speed": 1.0}
-    path = PROFILES / f"{profile}.toml" if profile else None
-    if path and path.is_file():
-        settings |= tomllib.loads(path.read_text(encoding="utf-8"))
-    return settings
+    """The profile's voice and speed (profiles/<name>/profile.toml) over today's defaults."""
+    p = load_profile(profile)
+    return {"voice": p.kokoro_voice, "speed": p.speed}
 
 
 def choose_finder(env, cache_dir: Path, client: httpx.Client):
@@ -45,20 +40,38 @@ def choose_finder(env, cache_dir: Path, client: httpx.Client):
         print("No stock video key set: sections will use plain title cards.")
         return lambda query, words=frozenset(), used=frozenset(): None
     return lambda query, words=frozenset(), used=frozenset(): pick_clip(
-        search(query), set(words), set(used), cache_dir, client, min_overlap=1
+        search(query), set(words), set(used), cache_dir, client, min_overlap=1, describe=query
     )
 
 
-def image_finder(cache_dir: Path, client: httpx.Client, profile: str | None = None):
-    """find(query, words, used_names) -> a real photo, or None. Needs no key.
+def make_voice(profile: Profile, env=None) -> VoiceSlot:
+    """The profile's voice order: its Gemini models (when there is a key), then Kokoro, which is only built if it is needed."""
+    env = os.environ if env is None else env
+    key = env.get("GEMINI_API_KEY")
+    gemini = [GeminiVoice(key, e, profile.gemini_voice, profile.style_tags) for e in profile.engines if e != "kokoro"] if key else []
+    kokoro = (lambda: KokoroVoice(profile.kokoro_voice, profile.speed)) if "kokoro" in profile.engines else None
+    return VoiceSlot(gemini, kokoro)
 
-    Science tries NASA first, then Wikimedia Commons; every other niche uses Commons only.
+
+def image_finder(cache_dir: Path, client: httpx.Client, profile: Profile | None = None, env=None):
+    """find(query, words, used_names) -> a real photo, or None.
+
+    The profile's extra_image_sources (e.g. "nasa") are tried first, then Wikimedia Commons, Openverse, Pixabay
+    photos and Pexels photos (these two only with their key) and The Met; the first source with a fitting photo wins.
     """
-    sources = [nasa.search, search_images] if profile == "science" else [search_images]
+    env = env or {}
+    extra = {"nasa": nasa.search}
+    sources = [extra[s] for s in (profile.extra_image_sources if profile else []) if s in extra] + [search_images]
+    sources.append(archives.openverse_search)
+    if env.get("PIXABAY_API_KEY"):
+        sources.append(lambda q, cache, client: archives.pixabay_photo_search(q, cache, env["PIXABAY_API_KEY"], client))
+    if env.get("PEXELS_API_KEY"):
+        sources.append(lambda q, cache, client: archives.pexels_photo_search(q, cache, env["PEXELS_API_KEY"], client))
+    sources.append(archives.met_search)
 
     def find(query, words=frozenset(), used=frozenset()):
         for search in sources:
-            clip = pick_image(search(query, cache_dir, client), set(words), set(used), cache_dir, client)
+            clip = pick_image(search(query, cache_dir, client), set(words), set(used), cache_dir, client, describe=query)
             if clip is not None:
                 return clip
         return None
@@ -71,11 +84,15 @@ def map_finder(cache_dir: Path, client: httpx.Client):
     return lambda query, words=frozenset(), used=frozenset(): map_clip(query, cache_dir, client)
 
 
-MAX_AI_IMAGES = 30  # new pictures per run, to stay inside the free daily allowance
+MAX_AI_IMAGES = 30  # new pictures per run for the long video when the profile sets no limit, to stay inside the free daily allowance
 
 
-def ai_finder(env, cache_dir: Path, client: httpx.Client):
-    """find(description) -> an AI illustration, or None. None itself (with a note) unless both Cloudflare variables are set."""
+def ai_finder(env, cache_dir: Path, client: httpx.Client, limit: int | None = None):
+    """find(description) -> an AI illustration, or None. None itself (with a note) unless both Cloudflare variables are set.
+
+    At most `limit` new pictures per finder (the profile's max_ai_images; default MAX_AI_IMAGES).
+    """
+    limit = MAX_AI_IMAGES if limit is None else limit
     account, token = env.get("CLOUDFLARE_ACCOUNT_ID"), env.get("CLOUDFLARE_AI_TOKEN")
     if not (account and token):
         print("No Cloudflare keys set: no AI illustrations.")
@@ -85,7 +102,7 @@ def ai_finder(env, cache_dir: Path, client: httpx.Client):
 
     def find(query, words=frozenset(), used=frozenset()):
         fresh = not aiimage.path_for(query, cache_dir).exists()
-        if fresh and len(made) >= MAX_AI_IMAGES:
+        if fresh and len(made) >= limit:
             return None
         if len(failures) >= 2:
             return None
@@ -112,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--url", action="append", default=[], help="a source page to use; repeat for more")
     parser.add_argument("--out", type=Path, default=Path("out"))
     parser.add_argument("--cache", type=Path, default=Path("cache"))
-    parser.add_argument("--profile", help="niche rules to follow, e.g. geography, history, science (default: playbook.md)")
+    parser.add_argument("--profile", help="profile folder under profiles/ to follow, e.g. geography (default: playbook.md)")
     parser.add_argument(
         "--from-package", type=Path, metavar="FOLDER",
         help="re-render a saved package's script (no research, no AI calls); the topic names the new folder",
@@ -122,14 +139,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.from_package:
         return _rerender(args)
-    playbook = PLAYBOOK
-    if args.profile:
-        playbook = PROFILES / f"{args.profile}.md"
-        if not playbook.is_file():
-            names = ", ".join(sorted(p.stem for p in PROFILES.glob("*.md")))
-            print(f"Unknown profile: {args.profile}. Available: {names}", file=sys.stderr)
-            return 2
-    playbook_text = playbook.read_text(encoding="utf-8")
+    profile = load_profile(args.profile)
+    playbook_text = profile.brief()
     if args.notes:
         if not args.notes.is_file():
             print(f"Notes file not found: {args.notes}", file=sys.stderr)
@@ -147,15 +158,17 @@ def main(argv: list[str] | None = None) -> int:
         GeminiLLM(key, os.environ.get("GEMINI_WRITER_MODEL", "gemini-3-flash-preview"), waits=()),
         GeminiLLM(key, cheap_model),
     )
-    settings = load_settings(args.profile)
-    voice = KokoroVoice(settings["voice"], settings["speed"])
+    voice = make_voice(profile)
     try:
         with httpx.Client(timeout=60, follow_redirects=True) as client:
             out_dir, issues = make_video(
                 args.topic, args.url, args.out, args.cache, playbook_text, llm, voice,
-                choose_finder(os.environ, args.cache, client), client, image_finder(args.cache, client, args.profile),
-                writer=writer, find_map=map_finder(args.cache, client), find_ai=ai_finder(os.environ, args.cache, client),
+                choose_finder(os.environ, args.cache, client), client, image_finder(args.cache, client, profile, os.environ),
+                writer=writer, find_map=map_finder(args.cache, client),
+                find_ai=ai_finder(os.environ, args.cache, client, profile.max_ai_images),
                 music=_music(args.profile, slugify(args.topic)),
+                reels=True, find_ai_reels=ai_finder(os.environ, args.cache, client, profile.max_ai_reel_images),
+                long_pacing=profile.long_pacing, reel_pacing=profile.reel_pacing,
             )
     except Exception as e:
         detail = f"{type(e).__name__}: {e}"
@@ -169,9 +182,23 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Package: {out_dir}")
     print(f"AI calls: {llm.calls + writer.calls}")
     print(f"Minutes: {(time.monotonic() - started) / 60:.1f}")
+    _print_fallbacks(out_dir)
     for issue in issues:
         print(f"Issue ({issue.check}): {issue.detail}")
     return 1 if issues else 0
+
+
+def _print_fallbacks(out_dir: Path) -> None:
+    try:
+        meta = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    counts = meta.get("picture_fallbacks")
+    if counts:
+        print(f"Pictures: {counts['reused']} reused, {counts['any_earlier']} any earlier, {counts['card']} cards")
+    seen = meta.get("relevance")
+    if seen:
+        print(f"Relevance: {seen['scored']} candidates scored, {seen['rejected']} rejected")
 
 
 def _rerender(args) -> int:
@@ -179,15 +206,18 @@ def _rerender(args) -> int:
     script, sources = load_package(args.from_package)
     out_dir = args.out / slugify(args.topic)
     with httpx.Client(timeout=60, follow_redirects=True) as client:
-        settings = load_settings(args.profile)
+        profile = load_profile(args.profile)
         issues = render_package(
-            out_dir, script, sources, KokoroVoice(settings["voice"], settings["speed"]), choose_finder(os.environ, args.cache, client),
-            voice_cache=args.cache / "voice", find_image=image_finder(args.cache, client, args.profile),
-            find_map=map_finder(args.cache, client), find_ai=ai_finder(os.environ, args.cache, client),
+            out_dir, script, sources, make_voice(profile), choose_finder(os.environ, args.cache, client),
+            voice_cache=args.cache / "voice", find_image=image_finder(args.cache, client, profile, os.environ),
+            find_map=map_finder(args.cache, client), find_ai=ai_finder(os.environ, args.cache, client, profile.max_ai_images),
             music=_music(args.profile, slugify(args.topic)),
+            find_ai_reels=ai_finder(os.environ, args.cache, client, profile.max_ai_reel_images),
+            long_pacing=profile.long_pacing, reel_pacing=profile.reel_pacing,
         )
     print(f"Package: {out_dir}")
     print(f"Minutes: {(time.monotonic() - started) / 60:.1f}")
+    _print_fallbacks(out_dir)
     for issue in issues:
         print(f"Issue ({issue.check}): {issue.detail}")
     return 1 if issues else 0

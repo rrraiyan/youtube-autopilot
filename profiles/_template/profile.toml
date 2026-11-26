@@ -1,0 +1,42 @@
+# Copy this folder to profiles/<name>/ (no leading underscore). Every key is optional; missing keys use the defaults shown.
+kind = "channel"             # "channel" or "brand"
+name = "My Channel"          # display name
+language = "en"
+audience = ""                # free text: who watches or buys
+regions = ["US", "GB", "IN", "BD"]   # ISO country codes used for trends
+
+[voice]
+# Voice order: the first that works voices the whole video. A Gemini model is tried per chunk; if Gemini cannot
+# finish the whole video, the entire video is voiced again by the next kind ("kokoro" = free local voice), never mixed.
+engines = ["gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview", "kokoro"]
+gemini_voice = "Charon"      # Gemini voice name used by every Gemini model above
+style_tags = "[low, tense, unhurried]"   # delivery hint in square brackets, put before the text (not read aloud)
+kokoro_voice = "af_heart"    # used when "kokoro" is the engine; first letter a = American, b = British English
+speed = 1.0                  # 1.0 is normal
+style = ""                   # free-text direction for an expressive voice engine later
+
+[visuals]
+ai_style = ""                # appended to AI picture prompts later
+extra_image_sources = []     # extra real-photo sources tried first, e.g. ["nasa"]
+max_ai_images = 30           # new AI pictures per run for the long video
+max_ai_reel_images = 20      # new AI pictures per run for all reels together
+
+[pacing]
+# How long a picture stays on screen, in seconds. Missing keys use the defaults shown.
+shot_min = 4.0
+shot_max = 8.0
+reel_shot_min = 2.0
+reel_shot_max = 3.0
+
+[listen]
+# What to search YouTube for when mining hook examples: python -m autopilot.hooks --profile <name> (needs YOUTUBE_API_KEY).
+# One search per region (the first three) costs 100 quota units each; the queries are joined with OR.
+queries = ["your topic explained", "your topic mystery"]
+
+# Only for kind = "brand":
+# [brand]
+# colours = ["#0A3D62", "#F8C291"]
+# font = "Inter"                   # a name or a font file path
+# logo = "logo.png"                # path relative to this folder
+# claims_allowed = ["Free delivery over 50 pounds"]
+# claims_forbidden = ["Cures anything", "Best in the world"]

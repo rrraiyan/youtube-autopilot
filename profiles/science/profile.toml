@@ -1,0 +1,16 @@
+kind = "channel"
+name = "Science"
+
+[voice]
+engines = ["gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview", "kokoro"]
+gemini_voice = "Puck"
+style_tags = "[curious, warm, lively]"
+kokoro_voice = "am_michael"  # first letter a = American, b = British English
+speed = 1.0
+
+[visuals]
+extra_image_sources = ["nasa"]
+
+[listen]
+# what to search YouTube for when mining hook examples (python -m autopilot.hooks --profile science)
+queries = ["science explained", "space mystery", "how does it work", "physics"]

@@ -1,0 +1,12 @@
+kind = "series"
+name = "Lighthouse Tales"
+
+[voice]
+engines = ["gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview", "kokoro"]
+gemini_voice = "Charon"
+style_tags = "[low, hushed, suspenseful, unhurried storyteller]"
+kokoro_voice = "bm_george"
+speed = 0.97
+
+[visuals]
+ai_style = "detailed carved and painted wooden figurines with visible ball joints and wood grain, small painted dot eyes and simple painted expression marks, fixed painted outfits, human-scale in a miniature handmade set, cinematic moody lighting, shallow depth of field, photographed toy-theatre look"

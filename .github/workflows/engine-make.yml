@@ -30,13 +30,16 @@ jobs:
       - name: Install FFmpeg and the speech engine's helper
         run: sudo apt-get update && sudo apt-get install -y ffmpeg espeak-ng
       - run: uv sync --extra voice
-      # shortcut: fixed cache keys never refresh once saved, bump the version number to start a fresh cache
+      # the key carries the run id so every run saves a fresh cache; restore-keys picks the newest earlier one
       - uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cache/huggingface
             cache
-          key: autopilot-cache-v1
+          key: autopilot-cache-v2-${{ github.run_id }}
+          restore-keys: |
+            autopilot-cache-v2-
+            autopilot-cache-v1
       - name: Make the video
         env:
           TOPIC_ID: ${{ inputs.topic_id }}
@@ -62,4 +65,4 @@ jobs:
           path: |
             ~/.cache/huggingface
             cache
-          key: autopilot-cache-v1
+          key: autopilot-cache-v2-${{ github.run_id }}

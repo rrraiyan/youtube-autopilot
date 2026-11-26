@@ -1,0 +1,60 @@
+import re
+
+from autopilot.align import Word
+from autopilot.captions import YELLOW, groups, karaoke_ass
+from autopilot.timeline import Spoken
+
+
+def sentence(text, start, step=0.4):
+    words = [Word(w, start + i * step, start + i * step + 0.3) for i, w in enumerate(text.split())]
+    return Spoken(0, text, start, words[-1].end, words)
+
+
+def dialogue(ass):
+    return [re.match(r"Dialogue: 0,([\d:.]+),([\d:.]+),Karaoke,,0,0,0,,(.*)", l).groups() for l in ass.splitlines() if l.startswith("Dialogue")]
+
+
+def test_one_event_per_word_with_that_word_in_yellow():
+    ass = karaoke_ass([sentence("The ship sailed north.", 0.0)], 0.0, 5.0)
+    events = dialogue(ass)
+    assert len(events) == 4
+    first = events[0][2]
+    assert first.startswith(r"{\c" + YELLOW + r"}The{\c&H00FFFFFF&} ship sailed north.")
+    assert events[0][:2] == ("0:00:00.00", "0:00:00.40")  # the next word starts at 0.4: no blink in between
+    assert "ship{" in events[1][2] and events[1][2].count(YELLOW) == 1
+    assert events[3][1] == "0:00:01.55"  # the last word's end plus a short hold
+
+
+def test_two_to_four_words_on_screen_and_never_across_sentences():
+    s = [sentence("one two three four five six seven", 0.0), sentence("eight nine", 5.0)]
+    sizes = [len(g) for g in groups(s, vertical=False)]
+    assert sizes == [4, 3, 2] and all(2 <= n <= 4 for n in sizes)
+    assert max(len(g) for g in groups(s, vertical=True)) == 3
+    assert all(len({w.text for w in g} & {"seven", "eight"}) < 2 for g in groups(s, vertical=False))
+
+
+def test_window_shifts_times_and_drops_words_outside_it():
+    s = [sentence("alpha beta", 10.0), sentence("gamma delta", 20.0)]
+    ass = karaoke_ass(s, 20.0, 30.0)
+    events = dialogue(ass)
+    assert events[0][0] == "0:00:00.00" and "gamma" in events[0][2] and "alpha" not in ass
+
+
+def test_layout_for_horizontal_and_vertical():
+    wide, tall = karaoke_ass([sentence("a b", 0)], 0, 2), karaoke_ass([sentence("a b", 0)], 0, 2, vertical=True)
+    assert "PlayResX: 1920" in wide and "PlayResY: 1080" in wide and ",-1,0,0,0,100,100,0,0,1,7,0,2,60,60,108,1" in wide
+    assert "PlayResX: 1080" in tall and "PlayResY: 1920" in tall and ",60,60,518,1" in tall  # about 70% down
+    assert "Arial" in wide or "DejaVu" in wide
+
+
+def test_sentences_without_word_times_are_spread_by_letters():
+    ass = karaoke_ass([Spoken(0, "aa bb", 0.0, 2.0)], 0.0, 2.0)
+    assert [e[:2] for e in dialogue(ass)] == [("0:00:00.00", "0:00:01.00"), ("0:00:01.00", "0:00:02.00")]
+
+
+def test_no_two_lines_are_on_screen_at_once():
+    s = [sentence("one two three four", 0.0, step=0.3), sentence("five six", 1.22, step=0.3)]  # 0.02 s between groups
+    ev = dialogue(karaoke_ass(s, 0.0, 5.0))
+    ends = [e[1] for e in ev]
+    starts = [e[0] for e in ev]
+    assert all(e <= st for e, st in zip(ends, starts[1:]))

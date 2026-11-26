@@ -69,6 +69,7 @@ def search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
                 "site": "NASA Image and Video Library",
                 "words": _words(about),
                 "title_words": _words(title),
+                "preview": link["href"].replace("~large.jpg", "~small.jpg") if link["href"].lower().endswith("~large.jpg") else "",
                 "width": link.get("width", 0),
                 "height": link.get("height", 0),
             })

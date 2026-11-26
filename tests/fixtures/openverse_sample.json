@@ -1,0 +1,5 @@
+{"result_count": 3, "results": [
+ {"id": "64b13e7d-aee5-442d-bd44-69e02e2298a3", "title": "Felgueiras Lighthouse Storm", "foreign_landing_url": "https://commons.wikimedia.org/w/index.php?curid=21784168", "url": "https://upload.wikimedia.org/wikipedia/commons/0/0a/Felgueiras_Lighthouse_Storm.jpg", "creator": "Ralf Junghanns", "license": "by-sa", "license_version": "3.0", "filetype": null, "tags": [{"name": "lighthouse"}, {"name": "storm"}], "mature": false, "height": 1488, "width": 1984},
+ {"id": "nc-1", "title": "Lighthouse storm NC", "foreign_landing_url": "https://example.org/nc", "url": "https://example.org/nc.jpg", "creator": "N", "license": "by-nc", "license_version": "2.0", "filetype": "jpg", "tags": [], "mature": false, "height": 1000, "width": 2000},
+ {"id": "nd-1", "title": "Lighthouse storm ND", "foreign_landing_url": "https://example.org/nd", "url": "https://example.org/nd.jpg", "creator": "D", "license": "by-nd", "license_version": "2.0", "filetype": "jpg", "tags": [], "mature": false, "height": 1000, "width": 2000}
+]}

@@ -5,6 +5,7 @@ import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
+from autopilot import captions
 from autopilot.checks import ffmpeg_exe
 from autopilot.voice import wav_seconds
 
@@ -103,6 +104,7 @@ class Shot:
     end: float
     clip: Path | None  # None: plain coloured background
     offset: float = 0.0  # where in the clip to start
+    description: str = ""  # what the picture shows; names a character -> layered 2.5D motion, "map" -> plain zoom
 
 
 @dataclass
@@ -115,6 +117,8 @@ class Overlay:
 
 def _style(style: str, width: int, height: int) -> tuple[int, str, int]:
     vertical = height > width
+    if style == "label":  # a small tag at the top, such as "Part 1/4"
+        return (44 if vertical else 36), "h*0.05", 24
     if style == "callout":
         return (120 if vertical else 110), "h*0.12", 12
     if style == "card":
@@ -150,6 +154,17 @@ def _still(i: int, width: int, height: int, length: float, direction: int) -> st
     )
 
 
+def _moving_still(shot: Shot, i: int, size: tuple[int, int], length: float, out: Path, previous: str | None):
+    """(moving clip, its move) for a still with depth parallax, or None to use the plain zoom. Never raises."""
+    try:
+        from autopilot import motion
+        if not motion.enabled() or "map" in shot.description.lower().split():
+            return None
+        return motion.still_segment(shot.clip, length, size, out, previous, i, shot.description)
+    except Exception:
+        return None
+
+
 def render_window(
     narration: Path, start: float, end: float, shots: list[Shot], overlays: list[Overlay], srt_text: str,
     out_path: Path, vertical: bool = False, tail: float = 0.0,
@@ -162,16 +177,20 @@ def render_window(
     width, height = (1080, 1920) if vertical else (1920, 1080)
     total = end - start + tail
     work = out_path.parent
-    inputs, chains = [], []
+    inputs, chains, last_move = [], [], None
     for i, shot in enumerate(shots):
         length = shot.end - shot.start
         timing = f"trim=duration={length:.4f},setpts=PTS-STARTPTS"
         if shot.clip is None:
             inputs += ["-f", "lavfi", "-i", f"color=c={BACKGROUND}:s={width}x{height}:r=30"]
         elif shot.clip.suffix.lower() in STILLS:
-            inputs += ["-loop", "1", "-framerate", "30", "-i", shot.clip.resolve()]
-            chains.append(_still(i, width, height, length, 1 if i % 2 == 0 else -1))
-            continue
+            moving = _moving_still(shot, i, (width, height), length, work / f"{out_path.stem}.motion{i}.mp4", last_move)
+            if moving is None:  # no depth model, an error, or a map: the plain zoom below
+                inputs += ["-loop", "1", "-framerate", "30", "-i", shot.clip.resolve()]
+                chains.append(_still(i, width, height, length, 1 if i % 2 == 0 else -1))
+                continue
+            last_move = moving[1]
+            inputs += ["-i", moving[0].resolve()]
         else:
             inputs += ["-ss", f"{shot.offset:.3f}", "-i", shot.clip.resolve()]
         chains.append(
@@ -196,10 +215,17 @@ def render_window(
                 f":x=(w-text_w)/2:y={y}:enable='between(t,{overlay.start:.3f},{overlay.end:.3f})'[o{n}]"
             )
             last = f"o{n}"
-    if srt_text.strip():
-        srt = out_path.with_suffix(".srt")
-        srt.write_text(srt_text, encoding="utf-8")
-        graph.append(f"[{last}]subtitles={srt.name}[sub]")
+    if srt_text.strip():  # srt_text is SRT, or an ASS file (karaoke captions) when it starts with [Script Info]
+        if srt_text.lstrip().startswith("[Script Info]"):
+            ass = out_path.with_suffix(".ass")
+            ass.write_text(srt_text, encoding="utf-8")
+            fonts = captions.font()[1]
+            where = ":fontsdir='" + fonts.as_posix().replace(":", r"\:") + "'" if fonts else ""
+            graph.append(f"[{last}]ass={ass.name}{where}[sub]")
+        else:
+            srt = out_path.with_suffix(".srt")
+            srt.write_text(srt_text, encoding="utf-8")
+            graph.append(f"[{last}]subtitles={srt.name}[sub]")
         last = "sub"
     graph.append(f"[{audio}:a]apad=whole_dur={total:.3f}[aud]")
     _run(

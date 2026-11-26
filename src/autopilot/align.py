@@ -1,0 +1,151 @@
+"""Forced alignment: when each script word is spoken in a recording, found by listening to the recording again.
+
+faster-whisper writes down what it hears with a time on every word; difflib then matches those words to the
+script's own words, so captions use the script's spelling and a word the voice skipped is noticed.
+"""
+import difflib
+import os
+import re
+import subprocess
+import tempfile
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+
+MIN_RATIO = 0.85  # below this the voice skipped, repeated or added words: the recording is not trusted
+WHISPER_MODEL = "base.en"
+_model: dict = {}
+
+
+@dataclass
+class Word:
+    text: str
+    start: float
+    end: float
+
+
+@dataclass
+class SentenceTimes:
+    start: float
+    end: float
+    words: list[Word]
+
+
+@dataclass
+class Alignment:
+    ratio: float  # 1.0 when every word heard matches the script; skipped, repeated or extra words lower it
+    sentences: list[SentenceTimes]
+    matched: list[list[bool]] = field(default_factory=list)  # per sentence, per word: heard in the recording (empty = unknown)
+
+
+def script_words(sentence: str) -> list[str]:
+    """The words of a sentence that can be spoken: a lone dash or other punctuation is not a word."""
+    return [w for w in sentence.split() if _norm(w)]
+
+
+def _norm(word: str) -> str:
+    word = unicodedata.normalize("NFKD", word).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]", "", word)  # case, punctuation and the commas in 1,000 do not matter
+
+
+GROQ_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
+GROQ_MODEL = "whisper-large-v3-turbo"
+
+
+def transcribe_groq(path: Path, key: str, client=None) -> list[Word]:
+    """The same list from Groq's hosted Whisper. The audio is sent as 64 kbps mono mp3 (the free tier takes 25 MB)."""
+    import httpx
+
+    from autopilot.checks import ffmpeg_exe
+
+    with tempfile.TemporaryDirectory() as tmp:
+        mp3 = Path(tmp) / "chunk.mp3"
+        subprocess.run([ffmpeg_exe(), "-y", "-nostdin", "-loglevel", "error", "-i", str(path), "-ac", "1", "-b:a", "64k", str(mp3)], check=True)
+        client = client or httpx.Client(timeout=120)
+        r = client.post(
+            GROQ_URL, headers={"Authorization": f"Bearer {key}"},
+            data={"model": GROQ_MODEL, "response_format": "verbose_json", "timestamp_granularities[]": "word", "language": "en"},
+            files={"file": ("chunk.mp3", mp3.read_bytes(), "audio/mpeg")},
+        )
+    r.raise_for_status()
+    return [Word(w["word"].strip(), float(w["start"]), float(w["end"])) for w in r.json().get("words") or [] if w["word"].strip()]
+
+
+def transcribe(path: Path) -> list[Word]:
+    """Every word heard in the recording, with start and end seconds. Groq when GROQ_API_KEY is set, else (or on any error) faster-whisper."""
+    key = os.environ.get("GROQ_API_KEY")
+    if key:
+        try:
+            words = transcribe_groq(path, key)
+            if words:
+                return words
+        except Exception as e:
+            print(f"Groq alignment failed ({type(e).__name__}); using local Whisper.")
+    if "m" not in _model:
+        from faster_whisper import WhisperModel
+
+        _model["m"] = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
+    segments, _ = _model["m"].transcribe(str(path), word_timestamps=True, language="en", beam_size=1)
+    return [Word(w.word.strip(), float(w.start), float(w.end)) for seg in segments for w in (seg.words or []) if w.word.strip()]
+
+
+def align_words(sentences: list[str], heard: list[Word]) -> Alignment:
+    """Match the heard words to the script's words; sentence and word times come from the matches.
+
+    A script word the recording never says gets a time spread between its neighbours, so every word has one.
+    """
+    script = [w for s in sentences for w in script_words(s)]
+    a = [_norm(w) for w in script]
+    heard = [h for h in heard if _norm(h.text)]
+    b = [_norm(h.text) for h in heard]
+    times: list[tuple[float, float] | None] = [None] * len(script)
+    ratio = 0.0
+    if script and heard:
+        matcher = difflib.SequenceMatcher(None, a, b, autojunk=False)
+        ratio = matcher.ratio()
+        for block in matcher.get_matching_blocks():
+            for k in range(block.size):
+                h = heard[block.b + k]
+                times[block.a + k] = (h.start, h.end)
+    known = [i for i, t in enumerate(times) if t is not None]
+    was_heard = [t is not None for t in times]
+    if not known:
+        return Alignment(0.0, [SentenceTimes(0.0, 0.0, [Word(w, 0.0, 0.0) for w in script_words(s)]) for s in sentences], [[False] * len(script_words(s)) for s in sentences])
+    for i in range(len(times)):  # fill the gaps: evenly between the nearest matched words
+        if times[i] is not None:
+            continue
+        before = max((k for k in known if k < i), default=None)
+        after = min((k for k in known if k > i), default=None)
+        if before is None:
+            times[i] = (times[after][0], times[after][0])
+        elif after is None:
+            times[i] = (times[before][1], times[before][1])
+        else:
+            lo, hi = times[before][1], times[after][0]
+            step = max(0.0, hi - lo) / (after - before - 1)  # the unmatched words between them share the gap
+            times[i] = (lo + step * (i - before - 1), lo + step * (i - before))
+    out, flags, i = [], [], 0
+    for s in sentences:
+        words = []
+        for w in script_words(s):
+            words.append(Word(w, *times[i]))
+            i += 1
+        flags.append(was_heard[i - len(words) : i])
+        out.append(SentenceTimes(words[0].start, words[-1].end, words) if words else SentenceTimes(0.0, 0.0, []))
+    return Alignment(ratio, out, flags)
+
+
+def align_chunk(path: Path, sentences: list[str]) -> Alignment:
+    return align_words(sentences, transcribe(path))
+
+
+def spread_words(text: str, start: float, end: float) -> list[Word]:
+    """Word times for a sentence whose only known times are its own start and end: shared out by letter count."""
+    words = text.split()
+    total = sum(len(w) for w in words) or 1
+    out, done = [], 0
+    for w in words:
+        a = start + (end - start) * done / total
+        done += len(w)
+        out.append(Word(w, a, start + (end - start) * done / total))
+    return out

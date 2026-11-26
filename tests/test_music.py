@@ -8,7 +8,7 @@ import pytest
 from autopilot.checks import ffmpeg_exe
 from autopilot.pipeline import make_video, mix_music, music_track
 from autopilot.voice import wav_seconds
-from fakes import FakeLLM
+from fakes import NOPIC, FakeLLM
 from test_pipeline import ANSWERS, FakeVoice, client
 
 
@@ -67,7 +67,7 @@ def _run(tmp_path, music):
 
 def test_render_without_music_unchanged(tmp_path):
     out_dir, issues = _run(tmp_path, None)
-    assert issues == []
+    assert NOPIC(issues) == []
     metadata = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))
     assert "music" not in metadata and "Music:" not in metadata["description"]
 
@@ -75,7 +75,7 @@ def test_render_without_music_unchanged(tmp_path):
 def test_music_is_mixed_and_credited(tmp_path, tones):
     _, music = tones
     out_dir, issues = _run(tmp_path, music)
-    assert issues == []
+    assert NOPIC(issues) == []
     metadata = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))
     assert metadata["music"] == "music.wav" and "Music: music.wav" in metadata["description"]
     assert (out_dir / "video.mp4").exists()
@@ -85,5 +85,5 @@ def test_broken_music_never_fails_the_run(tmp_path):
     bad = tmp_path / "bad.mp3"
     bad.write_bytes(b"not audio")
     out_dir, issues = _run(tmp_path, bad)
-    assert issues == []
+    assert NOPIC(issues) == []
     assert "music" not in json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 
+from autopilot import relevance
 from autopilot.models import Clip
 
 SEARCH_URL = "https://api.pexels.com/videos/search"
@@ -99,6 +100,7 @@ class Candidate:
     url: str
     page_url: str
     author: str
+    preview: str = ""  # a small picture of the clip, for the relevance check
 
 
 def _words(text: str) -> set[str]:
@@ -110,6 +112,14 @@ def _words(text: str) -> set[str]:
         if len(w) > 2:
             words.add(w)
     return words
+
+
+def _pixabay_preview(hit: dict, best: dict) -> str:
+    sizes = hit.get("videos", {})
+    for name in ("tiny", "small", "medium", "large"):  # the smallest picture offered
+        if sizes.get(name, {}).get("thumbnail"):
+            return sizes[name]["thumbnail"]
+    return f"https://i.vimeocdn.com/video/{hit['picture_id']}_295x166.jpg" if hit.get("picture_id") else ""
 
 
 def pixabay_candidates(query: str, cache_dir: Path, api_key: str, client: httpx.Client) -> list[Candidate]:
@@ -138,7 +148,7 @@ def pixabay_candidates(query: str, cache_dir: Path, api_key: str, client: httpx.
             best = max(files, key=lambda f: f["width"])
             found.append(Candidate(
                 f"pixabay_{hit['id']}.mp4", _words(hit.get("tags", "")), float(hit["duration"]),
-                best["url"], hit["pageURL"], hit["user"],
+                best["url"], hit["pageURL"], hit["user"], _pixabay_preview(hit, best),
             ))
         return found
     except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError, OSError):
@@ -164,7 +174,7 @@ def pexels_candidates(query: str, cache_dir: Path, api_key: str, client: httpx.C
             best = max(files, key=lambda f: f["width"])
             found.append(Candidate(
                 f"pexels_{video['id']}.mp4", _words(video["url"]), float(video["duration"]),
-                best["link"], video["url"], video["user"]["name"],
+                best["link"], video["url"], video["user"]["name"], video.get("image") or "",
             ))
         return found
     except (httpx.HTTPError, KeyError, ValueError, TypeError):
@@ -173,12 +183,15 @@ def pexels_candidates(query: str, cache_dir: Path, api_key: str, client: httpx.C
 
 def pick_clip(
     candidates: list[Candidate], words: set[str], exclude: set[str], cache_dir: Path, client: httpx.Client,
-    min_seconds: float = 5, min_overlap: int = 0,
+    min_seconds: float = 5, min_overlap: int = 0, describe: str = "",
 ) -> Clip | None:
     """Best-matching clip not used yet in this video: most shared words, then search order.
 
     With min_overlap, a clip must share at least that many words with what is being said, so an
     unrelated clip is never chosen just because the search returned it.
+
+    With describe (the shot's picture description), the preview of every clip that passes is scored against it:
+    clips below relevance.MIN_RELEVANCE are dropped and the best score goes first. Nothing changes when scoring is unavailable.
     """
     words = _words(" ".join(words))
     fresh = [
@@ -186,6 +199,9 @@ def pick_clip(
         if c.key not in exclude and c.seconds >= min_seconds and len(c.tags & words) >= min_overlap
     ]
     ranked = sorted(fresh, key=lambda c: -len(c.tags & words))  # stable: ties keep the site's order
+    if describe and ranked:
+        gated = relevance.gate(describe, ranked, lambda c: c.preview, cache_dir, client)
+        ranked = ranked if gated is None else gated
     for c in ranked:
         path = cache_dir / c.key
         try:

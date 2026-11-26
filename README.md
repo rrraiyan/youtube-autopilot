@@ -1,7 +1,7 @@
 # YouTube Autopilot
 
 Give it a topic. It reads sources, writes a script, speaks it, adds stock footage and captions, and saves a video package.
-The package holds one long video, 2 or 3 Shorts (vertical clips under a minute), and the title, description and tags to paste into YouTube.
+The package holds one long video, 3 to 5 vertical reels (each its own mini-story with a hook, one open question, a payoff and a cliffhanger; if the reels cannot be made, 2 or 3 Shorts cut from the long video instead), and the title, description and tags to paste into YouTube.
 It never uploads anything. You watch the video and upload it yourself.
 
 ## Set up on your computer
@@ -37,7 +37,7 @@ uv run python -m autopilot "Why black holes are not holes"
 
 Optional: `--url https://example.com/page` (use that page as a source; repeat for more pages), `--out out` (where packages go), `--cache cache` (where downloads are kept).
 
-To follow a niche's rules instead of the default `playbook.md`: `--profile geography` (or `history`, `science`). Each niche's rules are a file in `profiles/`; add a file there to add a niche.
+To follow a niche's rules instead of the default `playbook.md`: `--profile geography` (or `history`, `science`). Each profile (a channel or a brand) is a folder in `profiles/` holding `profile.toml`, `playbook.md`, and optionally `lessons.md` and `examples/`; copy `profiles/_template/` to add one. Teach a profile with `uv run python -m autopilot.teach --profile geography "lesson text"`; the writer sees the lesson from the next video.
 
 To compare the niches, make one video in each and score them: see `docs/niche-test.md`. `uv run python -m autopilot.score out/<folder>` adds an AI second opinion (`scorecard.json`).
 
@@ -53,6 +53,7 @@ The folder is `out/<topic-as-words-and-hyphens>/`.
 | --- | --- |
 | `video.mp4` | The long video |
 | `short_<n>.mp4` | A vertical Short of 30 to 60 seconds: whole sentences starting at section n (it may run into the next sections), a hook card first and a "Full story on the channel" card last |
+| `reel_<n>.mp4` | A standalone vertical reel (part n of N) of about 40 to 60 seconds, written as its own mini-story from the checked script and voiced in one TTS call together with the other reels. `metadata.json` lists each reel's hook, two hook variants (for manual A/B tests) and cliffhanger |
 | `metadata.json` | Title, description (with source and footage credits), tags, thumbnail text, a note that the video uses AI voice, and `outputs`: every video file made and its role |
 | `script.json` | The full script and the quotes backing each claim |
 | `issues.json` | Problems found by the checks. An empty list `[]` means none |
@@ -89,7 +90,8 @@ Commands on your computer:
 ## Licences
 
 - Photos under CC BY-SA (a Wikimedia Commons licence) are used and credited in the description. Share-alike may oblige the video to carry the same licence. This is not legal advice. To turn it off, edit `allowed_licence` in `src/autopilot/images.py`.
-- Each profile can set its voice in `profiles/<name>.toml` (`voice` is a Kokoro voice name, `speed` is 1.0 for normal).
+- Hook examples: `YOUTUBE_API_KEY=... uv run python -m autopilot.hooks --profile history` saves the 40 most viewed recent titles (3 searches, 300 quota units) to `profiles/<name>/examples/top_titles.txt`; the writer sees them as tone and hook examples. The search terms are `[listen] queries` in `profile.toml`; picture length is `[pacing]` and the AI picture budgets are `[visuals] max_ai_images` (long video, default 30) and `max_ai_reel_images` (all reels, default 20).
+- Each profile can set its voice in `profiles/<name>/profile.toml` under `[voice]` (`kokoro_voice` is a Kokoro voice name, `speed` is 1.0 for normal).
 
 ## Pictures and optional settings
 

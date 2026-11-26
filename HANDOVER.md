@@ -8,13 +8,15 @@ How to keep it current:
 - Add to "Decisions" when the owner decides something, with the date.
 - Move finished items out of "Next steps" and "Known limits"; don't leave stale ones.
 
-## Current status (26 November 2026)
+## Current status (26 November 2026, evening checkpoint)
 
-- Working branch: `feat/engine`. It holds everything: the engine, Prangon's Quality Step 1 (from `improve-quality-and-engine`) and Quality Steps 2 to 5.
-- `main` still has the original shipping-niche version. Merging `feat/engine` into `main` needs the owner's go-ahead; scheduled runs and "Make now" only work after that merge.
-- 233 tests pass (`uv run pytest -q`, about 5 minutes; most of that is video rendering).
-- Three test videos (geography, history, science) have been made and scored by the AI scorecard. Nobody has watched them in full yet. See the "Video ledger".
-- Nothing is deployed. The dashboard, cloud jobs and YouTube sign-in have never run for real.
+- Working branch: `feat/engine`. `main` still has the original shipping-niche version; merging needs the owner's go-ahead.
+- The project grew from one YouTube explainer channel into a "content machine": explainers with standalone reels, animated story episodes, and (later) brand content, all driven by profiles. Plan and every owner decision: `docs/2026-11-26-content-machine-plan.md`.
+- Videos are now made in the cloud on Modal (CPU only), not on a laptop. See "Run it in the cloud".
+- Tests: 383 passed on the last full run (`uv run pytest -q -n auto`, about 10 minutes). The five reels review fixes landed after that run; their targeted tests are listed in "Known limits" if not yet confirmed.
+- Latest video: "Why Roman concrete outlasts modern concrete" (history), made on Modal with 5 reels. See the ledger. Nobody has watched it in full yet.
+- Story mode is built and tested with stand-in pictures, but no real episode exists yet: Cloudflare's free daily image allowance was used up.
+- Nothing is deployed or posted. The dashboard, GitHub cloud jobs and YouTube sign-in have never run for real.
 
 ## What this project is
 
@@ -41,6 +43,17 @@ Agreed on 17 to 19 November (Raiyan's session):
 - Music: the owner drops tracks into `music/<profile>/`.
 - Maps are drawn by code.
 
+Agreed on 26 November (Raiyan's session; details in `docs/2026-11-26-content-machine-plan.md`):
+- Three products: explainers (one 16:9 video plus 3 to 5 standalone 9:16 reels, each with its own hook and a cliffhanger), animated story series (recurring characters, hook, twist, two-choice cliffhanger, part 2 follows the comments), and brand content later.
+- No paid AI for now. Never a plain text card when a picture search fails.
+- Profiles are the base: every output belongs to a profile folder (a channel, a series or a brand). New channel or brand = new folder, not new code, so the structure can later serve many customers.
+- Audience: English, global mix (US, GB, IN, BD).
+- Voice: `gemini-3.8-flash-tts` with inline style tags such as `[low, tense, unhurried]`, then `gemini-3.1-flash-tts-preview`, then Kokoro. One engine per video.
+- "Slots": writer, voice, pictures and video each have a free default; a paid key added to `.env` takes over later, with automatic fallback.
+- Story look: detailed carved and painted wooden figurines; layered 2.5D animation. GPU video (Wan 2.2) is skipped until a card is added to Modal.
+- Cloud: the engine runs on Modal ($30/month free credit), CPU only; sections and reels render in parallel containers.
+- Pexels is off (it no longer issues keys). CC BY-SA pictures stay, with full credits.
+
 ## How a video is made
 
 `python -m autopilot --profile <niche> "<topic>"` writes a package folder with `video.mp4`, the Shorts, `script.json`, `metadata.json` (title, description, tags, credits), `issues.json` and the sources.
@@ -50,10 +63,14 @@ Agreed on 17 to 19 November (Raiyan's session):
 3. Script: the writer model writes 8 or 9 sections with a quoted source for each claim, a heading, and one picture description per sentence.
 4. Edit pass: the writer grades the script, rewrites the two weakest sections and repairs quotes that are not word for word.
 5. Checks: free checks first (quotes, similarity, limits), then AI fact and policy reviews.
-6. Voice (Kokoro, sentence by sentence), then pictures for every shot of 4 to 8 seconds, in this order: a map for `map: <country>`; a real photo for named things (Wikimedia Commons, NASA first for science); a stock clip (Pixabay) or an AI illustration for general scenes; a plain card when nothing fits.
-7. Music under the voice if `music/<profile>/` has tracks, then the long video and Shorts (FFmpeg).
+6. Reels: one writer call turns the script into 3 to 5 standalone reels (hook, open question, payoff, cliffhanger). A free hook check flags weak hooks; reels may only use numbers the script uses.
+7. Voice: Gemini TTS in chunks of whole sections (up to about 900 words), with the profile's style tags; all reels in one extra call. Each chunk is checked word by word against the script (Groq Whisper or faster-whisper); a missing sentence re-voices the chunk, and any failure re-voices the whole video on the next engine. Loudness is normalised.
+8. Word times from that check drive shot cuts and karaoke captions (2 to 4 words, the spoken word in yellow).
+9. Pictures, per shot: a map for `map: <country>`; then Commons, Openverse, Pixabay, The Met (and NASA for science). Up to 8 candidates per shot are scored by an image model (open_clip) against the description; anything under 0.20 is rejected. If nothing passes: an AI picture (Cloudflare FLUX), then the best earlier picture again, then any earlier picture. A plain card only if the whole video has no picture at all.
+10. Motion: stills get depth parallax (Depth-Anything-V2-Small) or layered motion; otherwise a slow zoom.
+11. Render (FFmpeg): sections and reels render in parallel containers on Modal.
 
-A picture must contain every proper name in its description and share two of the description's subject words (one if there is only one). Common words like "aerial", "view", "green", "water" and "landscape" don't count toward a match.
+Story episodes (`autopilot.story`, profile `lighthouse-tales`) use a series bible, one Gemini call for the episode, character reference pictures, FLUX scene pictures that reuse those references, a Gemini vision check per picture (figure count, outfits, size, no human skin) with one re-roll, one TTS call, layered motion and captions ending with "A or B? Comment below".
 
 ## Run it
 
@@ -70,6 +87,19 @@ A picture must contain every proper name in its description and share two of the
 4. Make the same script again without AI calls (after a visual fix): `uv run --env-file .env python -m autopilot --profile geography --from-package <folder> "<new name>"`.
 5. AI second opinion: `uv run --env-file .env python -m autopilot.score <folder>`.
 6. Exit code 0 means a clean package; 1 means issues (listed in `issues.json`); 2 means a setup problem such as a missing key.
+
+Keys now used in `.env` (names only; values never go in git or chat): `GEMINI_API_KEY`, `PIXABAY_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN`, `GROQ_API_KEY` (word timing), `COVERR_API_KEY` (stock video, not wired in yet), `YOUTUBE_API_KEY` (hook mining), `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`.
+
+Story episode on a laptop: `uv run --env-file .env python -m autopilot.story --premise "<idea>"`; `--refs-only` makes the character pictures once; `--continue-with A|B` writes the next part; `--update-bible` logs the episode in `profiles/lighthouse-tales/series.toml`.
+
+### Run it in the cloud (Modal)
+
+Set-up (once per Modal account): export `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, then store the pipeline keys (not the Modal tokens) as the Modal secret `autopilot-keys`: `modal secret create autopilot-keys --force GEMINI_API_KEY=... PIXABAY_API_KEY=... CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_AI_TOKEN=... GROQ_API_KEY=... YOUTUBE_API_KEY=...`. Details: `cloud/README.md`.
+
+- Explainer with reels: `PYTHONUTF8=1 uv run --with modal modal run cloud/modal_app.py --profile history --topic "<topic>"`. Without `--detach` the run stops if the computer that started it disconnects; with `--detach` it keeps going and the package stays on the Modal volume `/vol/out` (fetch it later with `modal volume get`).
+- Story episode: add `--story --topic "<premise>"` (`--story-args "--continue-with A"` for part 2). Not run for real yet.
+- Image check: `modal run cloud/modal_app.py::smoke`.
+- Cost so far: about $0.10 per explainer; the Roman concrete run took 1,175 s in the cloud.
 
 Models: the writer is `gemini-3-flash-preview` (`GEMINI_WRITER_MODEL`); the cheap model for planning and reviews is `gemini-flash-lite-latest` (`GEMINI_MODEL`). On this key, Gemini 2.5 models are not available to new users, Pro models have no free quota, and `gemini-flash-latest` timed out. A clean video uses 5 AI calls.
 
@@ -88,13 +118,29 @@ Files are in `src/autopilot/` unless a path is given.
 | Package | `package.py` | `metadata.json` with an `outputs` list, description with cited sources only and credits |
 | Scorecard | `score.py` | AI second opinion out of 25 |
 | Engine | `engine/`, and at the top level `dashboard/` and `.github/workflows/engine-*.yml` | Trends, comments, make, learn, YouTube sign-in; Cloudflare Worker dashboard |
-| Niches | `profiles/*.md`, `profiles/*.toml` | Rules per niche; voice and speed per niche |
+| Profiles | `profiles/<name>/` (`profile.toml`, `playbook.md`, `lessons.md`, `examples/`), `src/autopilot/profile.py` | One folder per channel or brand: rules, voice, picture sources, lessons taught with `autopilot.teach`; `profiles/_template/` shows how to add one |
+| Picture sources | `archives.py` | Openverse (commercial licences only), Pixabay photos, The Met; Pexels stays off |
+| Picture check | `relevance.py`, `tools/calibrate_relevance.py` | open_clip score per candidate, threshold 0.20 (calibrated on 233 hand-labelled pictures) |
+| Voice and timing | `voice.py`, `align.py`, `captions.py` | Gemini TTS slot with fallbacks, word-by-word check, karaoke captions |
+| Motion | `motion.py` | Depth parallax and layered character motion |
+| Reels and hooks | `reels.py`, `hooks.py` | Standalone reel writer, hook check, YouTube title mining (`profiles/history/examples/top_titles.txt`) |
+| Story mode | `story.py`, `story_images.py`, `profiles/lighthouse-tales/` | Series bible, episode writer, character references, FLUX shots, vision check and re-roll |
+| Cloud | `cloud/modal_app.py`, `cloud/README.md` | Whole run on Modal; sections and reels in parallel containers |
 
 Setup steps for the cloud are in `docs/setup-guide.md`. Plans: `docs/2026-11-17-quality-plan.md`, `docs/2026-11-17-engine-plan.md`, `docs/superpowers/plans/`.
 
 ## Known limits and things not verified
 
-Pictures and quality:
+From the 26 November work (newest first):
+- Roman concrete video: 34 of its shots reused an earlier picture (the check rejected 1,023 of 2,080 candidates and the free AI allowance ran out). Wrong pictures seen: a London "Pantheon Theatre" engraving as the opening and closing shot, a TV screen reading "Q&A … goodnight", a modern bridge for "ancient harbours". Needs more sources per shot and a check for pictures that contain text.
+- The cloud run took 1,175 s, against 363 s before reels were added. Reel writing, voicing and the picture search run one after another; they should overlap.
+- Cloudflare's free allowance (10,000 neurons a day) ran out on 26 November; after 00:00 UTC it still answered "daily limit used". Story episodes need about 20 to 35 pictures, so one episode a day at most on the free tier. Reset time not confirmed.
+- Story mode: no real episode yet; the Modal image may lack `transformers`/`opencv` for layered motion in the cloud; layered motion showed a "ghost head" artefact on stand-in stills.
+- Reels review fixes (missing-sentence issues reported, hook retry keeps one whole set, spelled-out numbers, stricter hook check, reel voice in metadata) were written at the checkpoint; confirm with `uv run pytest -q -n auto tests/test_reels.py tests/test_pipeline.py tests/test_voice_slot.py`.
+- Gemini TTS: time per 900-word call not re-measured (the code assumes about 40 s; timeout 180 s). Daily free limit unknown.
+- Pictures that contain text (signs, screens, captions) are not filtered yet.
+
+Pictures and quality (19 November):
 - Matching still lets through wrong-place pictures that share the right words (a Nile crocodile for the Nile Delta, Bali rice terraces for Egyptian farmers). History suffers most, because stock clips rarely fit ancient scenes.
 - AI illustrations sometimes paint a fake watermark along the bottom; the bottom 7% of every AI picture is cut off. A watermark elsewhere would still show.
 - The AI scorecard is too generous: it gave all three test videos 25 out of 25. Only a human score tells good from bad.
@@ -116,13 +162,13 @@ Cost and limits:
 
 ## Next steps (in order)
 
-1. Watch the three test videos, fill in the human scores in the ledger, and pick the launch niche.
-2. Add the two Cloudflare values as GitHub repository secrets.
-3. Put music tracks in `music/<profile>/`.
-4. Improve pictures where the ledger shows problems (history first).
-5. With the owner's go-ahead, merge `feat/engine` into `main`, then follow `docs/setup-guide.md` to deploy the dashboard.
-6. Cut render cost for the cloud: smaller clip renditions, fewer new clips per section.
-7. Later: Google API audit and automatic upload, then approval off, then monetization.
+1. Confirm the reels fix tests pass (command in "Known limits").
+2. Make the first real story episode once Cloudflare answers again: `--refs-only` first, look at the two figurines, then one episode on Modal; check every shot.
+3. Watch the Roman concrete video and its reels; score them in the ledger.
+4. Pictures: more candidates per shot, reject pictures with text, stop the wrong-Pantheon kind of match (proper names must match the place, not just the word).
+5. Speed: overlap reel writing, voicing and picture search; run with `--detach` so no laptop is needed.
+6. Listening (YouTube mostPopular, Google Trends RSS, Wikipedia pageviews) for topic picks.
+7. Later: brand mode on profiles, GPU hero shots once a card is on Modal, merge `feat/engine` into `main` with the owner's go-ahead, then the dashboard and automatic upload.
 
 ## Local-only files
 
@@ -152,5 +198,7 @@ Videos are not in git. Whoever made one shares the file another way if the other
 | 2026-11-19 | Raiyan + Claude | `34ac12c` | geography | Same script, made again | `…-land-ai` | 6:09 | 25/25 | not watched | With AI pictures (dam, canals). Description 1,281 characters, 0 issues. Still off: crocodile, Anubis statue, Bali rice terraces, a "Cairo Apartment" building that is in Washington. Several plain cards in "The Future Frontier". | Watch and score. |
 | 2026-11-19 | Raiyan + Claude | `34ac12c` | history | What really happened to the Library of Alexandria | `test-videos/what-really-happened-to-the-library-of-alexandria-ai` | 9:11 | 25/25 | not watched | The first run (5 AI calls) had a 7,394-character description, fixed in `34ac12c`. Made again: 0 issues, description 2,885 characters. Good statues, scrolls and old maps; also a container port, sheep, a Gothic courtyard and a stock clip showing a company logo ("GANTEK"). | Watch and score. Pictures for history need work. |
 | 2026-11-19 | Raiyan + Claude | `34ac12c` | science | What would happen if you fell into a black hole | `test-videos/what-would-happen-if-you-fell-into-a-black-hole-ai` | 8:40 | 25/25 | not watched | First run: 5 AI calls, 0 issues. Made again: 0 issues, description 1,595 characters. The most consistent pictures of the three (NASA and AI space images); one off picture (green leaves). | Watch and score. Best niche so far, judged from frames only. |
+| 2026-11-26 | Raiyan + Claude | checkpoint commit on `feat/engine` (before the reels review fixes) | history | Why Roman concrete outlasts modern concrete | `out/cloud/why-roman-concrete-outlasts-modern-concrete` | 8:22 + 5 reels (~1 min each) | not run | not watched | First Modal run with reels: 1,175 s, 7 AI calls, Gemini 3.8 voice (Charon), 0 cards. Mostly on-topic real photos (Roman ruins, Appian Way, Pantheon dome in reel 1), karaoke captions. 34 reused pictures; wrong ones: London Pantheon Theatre engraving, TV "Q&A goodnight" screen, modern bridge for ancient harbours. | Better picture variety; text-in-picture filter; faster run. |
+| 2026-11-26 | Raiyan + Claude | before the checkpoint | story | Lighthouse keeper pilot (hand-made) | `test-videos/story-pilot/episode1.mp4` | 0:59 | not run | owner watched | Owner: story, background and narration good; animation too basic and inconsistent (keeper shrank and stood on a table, stray mannequins). | Story mode with references, checks and layered motion (built, not run for real). |
 
-The notes for the 2026-11-19 rows come from frame sheets Claude checked (one frame every 8 seconds, no sound). The 2026-11-17 rows come from the two earlier handover notes.
+The notes for the 2026-11-26 Roman concrete row come from a 16-frame sheet and a reel frame sheet Claude checked. The notes for the 2026-11-19 rows come from frame sheets Claude checked (one frame every 8 seconds, no sound). The 2026-11-17 rows come from the two earlier handover notes.

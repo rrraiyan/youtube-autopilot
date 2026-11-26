@@ -1,0 +1,173 @@
+"""Does a picture show what the narration describes? A small CLIP model scores text against pictures on the CPU.
+
+Every function returns None when the model cannot load (no internet, package missing): the caller then falls back to
+word matching. Nothing here raises.
+"""
+import hashlib
+import io
+from concurrent.futures import ThreadPoolExecutor
+import subprocess
+import threading
+from pathlib import Path
+
+import httpx
+from imageio_ffmpeg import get_ffmpeg_exe
+
+from autopilot.research import CONTACT_AGENT, PLAIN_AGENT
+
+MODEL = "ViT-B-32"
+WEIGHTS = "laion2b_s34b_b79k"  # MIT licence on the model card; the open_clip code is MIT too
+MODELS_DIR = Path(__file__).resolve().parents[2] / "cache" / "models"
+
+MIN_RELEVANCE = 0.20  # raw score; on 251 real shots it kept 182 of 182 right pictures and let 3 of 51 wrong ones through
+
+Image = Path | bytes
+TOP = 8  # candidates scored per choice: the best by word match
+PREVIEW_WORKERS = 8
+PREVIEW_TIMEOUT = 10.0  # seconds per preview request
+STATS = {"scored": 0, "rejected": 0, "unjudged": 0}  # candidates looked at in this run, those turned away, those with no usable preview
+_state: dict = {}  # "model" -> (model, preprocess, tokenizer) once loaded, or None after a failed load
+
+
+def _load():
+    if "model" not in _state:
+        try:
+            import open_clip
+            import torch
+
+            model, _, preprocess = open_clip.create_model_and_transforms(
+                MODEL, pretrained=WEIGHTS, cache_dir=str(MODELS_DIR)
+            )
+            model.eval()
+            _state["model"] = (model, preprocess, open_clip.get_tokenizer(MODEL), torch)
+        except Exception as e:  # missing package, no network, corrupt download
+            reason = f"{type(e).__name__}: {e}"[:300]
+            print(f"WARNING: picture relevance model not available ({reason}); pictures are chosen by word matching only, unscored.")
+            _state["model"] = None
+            _state["reason"] = reason
+    return _state["model"]
+
+
+def status() -> dict:
+    """{"available": True} when the picture-check model loads, else {"available": False, "reason": why}."""
+    if _load() is not None:
+        return {"available": True}
+    return {"available": False, "reason": _state.get("reason", "model not loaded")}
+
+
+def _open(image: Image):
+    from PIL import Image as PILImage
+
+    return PILImage.open(io.BytesIO(image) if isinstance(image, bytes) else image).convert("RGB")
+
+
+def _embed_images(images: list[Image]):
+    model, preprocess, _, torch = _load()
+    batch = torch.stack([preprocess(_open(i)) for i in images])
+    with torch.no_grad():
+        v = model.encode_image(batch)
+    return v / v.norm(dim=-1, keepdim=True)
+
+
+def _embed_text(text: str):
+    model, _, tokenize, torch = _load()
+    with torch.no_grad():
+        v = model.encode_text(tokenize([text]))
+    return v / v.norm(dim=-1, keepdim=True)
+
+
+def score(text: str, images: list[Image]) -> list[float] | None:
+    """Cosine similarity of the text to each picture (typically 0.15 to 0.35 for CLIP); None if the model is unavailable.
+    An unreadable picture makes the whole call return None."""
+    if not images:
+        return []
+    try:
+        if _load() is None:
+            return None
+        sims = _embed_images(images) @ _embed_text(text).T
+        return [float(x) for x in sims.squeeze(1)]
+    except Exception as e:
+        print(f"Relevance scoring failed ({type(e).__name__}); using word matching.")
+        return None
+
+
+def relative(text: str, image: Image, controls: list[Image]) -> float | None:
+    """The picture's score minus the mean score of the same text against unrelated control pictures."""
+    if not controls:
+        return None
+    both = score(text, [image, *controls])
+    return None if both is None else margin(both[0], both[1:])
+
+
+def margin(own: float, control_scores: list[float]) -> float:
+    return own - sum(control_scores) / len(control_scores)
+
+
+def frame_of(video: Path, at: float) -> bytes | None:
+    """One frame of a video clip as JPEG bytes (the project's FFmpeg); None if it cannot be read."""
+    try:
+        r = subprocess.run(
+            [get_ffmpeg_exe(), "-nostdin", "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, at):.3f}", "-i",
+             str(video), "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+            capture_output=True,
+        )
+    except Exception:
+        return None
+    return r.stdout if r.returncode == 0 and r.stdout else None
+
+
+def reset_stats() -> None:
+    STATS.update(scored=0, rejected=0, unjudged=0)
+
+
+def _preview(url: str, cache_dir: Path, client: httpx.Client) -> Path | None:
+    """A small preview picture saved under cache/previews; None when it cannot be fetched."""
+    if not url:
+        return None
+    path = cache_dir / "previews" / f"{hashlib.sha1(url.encode('utf-8')).hexdigest()}.jpg"
+    try:
+        if not path.exists():
+            # one try, no waiting: a preview that is refused (429) is simply not judged, so a busy site never stalls the run
+            wiki = httpx.URL(url).host.endswith(("wikipedia.org", "wikimedia.org"))
+            d = client.get(url, headers={"User-Agent": CONTACT_AGENT if wiki else PLAIN_AGENT}, timeout=PREVIEW_TIMEOUT)
+            d.raise_for_status()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            part = path.with_name(path.name + f".{threading.get_ident()}.part")
+            part.write_bytes(d.content)
+            part.replace(path)
+        return path
+    except (httpx.HTTPError, OSError, ValueError):
+        return None
+
+
+def gate(text: str, items: list, preview_of, cache_dir: Path, client: httpx.Client) -> list | None:
+    """The items whose preview shows `text`, best score first (ties keep the given order).
+
+    Only the first TOP items are looked at, their previews fetched side by side. Items below MIN_RELEVANCE are dropped. An item with no usable preview is not judged (counted in STATS): it only follows scored items that passed, and is never chosen when none did.
+    None when nothing could be scored (model unavailable): the caller then keeps today's choice.
+    """
+    if _load() is None:
+        return None
+    items = items[:TOP]
+    with ThreadPoolExecutor(PREVIEW_WORKERS) as pool:
+        previews = list(pool.map(lambda i: _preview(preview_of(i), cache_dir, client), items))
+    have = [n for n, p in enumerate(previews) if p is not None]
+    if not have:
+        STATS["unjudged"] += len(items)
+        return []
+    scores = score(text, [previews[n] for n in have])
+    if scores is None and len(have) > 1:  # one unreadable preview must not switch the check off for the others
+        scores = [(score(text, [previews[n]]) or [None])[0] for n in have]
+        scores = None if all(x is None for x in scores) else scores
+    if scores is None:
+        STATS["unjudged"] += len(items)
+        return []
+    by_item: list[float | None] = [None] * len(items)
+    for n, x in zip(have, scores):
+        by_item[n] = x
+    judged = [x for x in by_item if x is not None]
+    STATS["scored"] += len(judged)
+    STATS["rejected"] += sum(x < MIN_RELEVANCE for x in judged)
+    STATS["unjudged"] += len(items) - len(judged)
+    kept = sorted(((i, x) for i, x in zip(items, by_item) if x is not None and x >= MIN_RELEVANCE), key=lambda t: -t[1])
+    return [i for i, _ in kept] + ([i for i, x in zip(items, by_item) if x is None] if kept else [])

@@ -1,0 +1,13 @@
+kind = "channel"
+name = "History"
+
+[voice]
+engines = ["gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview", "kokoro"]
+gemini_voice = "Charon"
+style_tags = "[low, tense, unhurried]"
+kokoro_voice = "bm_george"  # first letter a = American, b = British English
+speed = 1.0
+
+[listen]
+# what to search YouTube for when mining hook examples (python -m autopilot.hooks --profile history)
+queries = ["history mystery", "ancient history", "lost civilization", "what really happened"]

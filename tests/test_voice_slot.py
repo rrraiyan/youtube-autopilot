@@ -1,0 +1,295 @@
+import base64
+import json
+import wave
+
+import httpx
+import pytest
+
+from autopilot.align import Alignment, SentenceTimes, Word, spread_words
+from autopilot import voice as voice_module
+from autopilot.align import align_words
+from autopilot.voice import GeminiVoice, quiet_point, VoiceError, VoiceSlot, cache_key, chunk_text, make_chunks, voice_sentences, wav_seconds
+
+
+def write_wav(path, seconds):
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(24000)
+        w.writeframes(bytes(2 * round(24000 * seconds)))
+
+
+class FakeTTS:
+    """Stands for a Gemini model (or Kokoro): 0.3 s per word; `fail` is how many of its first calls raise."""
+
+    def __init__(self, engine, fail=0, voice="Charon"):
+        self.engine, self.voice_name, self.style_tags, self.name = engine, voice, "[tense]", engine
+        self.fail, self.calls, self.texts = fail, 0, []
+
+    def speak(self, text, path):
+        self.calls += 1
+        self.texts.append(text)
+        if self.calls <= self.fail:
+            raise VoiceError(f"{self.engine}: HTTP 429")
+        write_wav(path, 0.3 * len(text.split()))
+        return 0.0
+
+
+def fake_align(*ratios):
+    """An aligner that says every word lasts 0.3 s and reports the given match ratios, one per call (then 1.0)."""
+    queue = list(ratios)
+
+    def align(path, sentences):
+        ratio, t, out = (queue.pop(0) if queue else 1.0), 0.0, []
+        for s in sentences:
+            words = spread_words(s, t, t + 0.3 * len(s.split()))
+            out.append(SentenceTimes(words[0].start, words[-1].end, words))
+            t = words[-1].end
+        return Alignment(ratio, out)
+
+    return align
+
+
+TEXTS = [["One two three.", "Four five six."], ["Seven eight nine ten."], ["Eleven twelve."]]
+
+
+def test_chunks_are_whole_sections_up_to_the_word_cap():
+    assert [len(c) for c in make_chunks(TEXTS, cap=900)] == [4]  # everything fits: one call
+    # sections 0 (6 words) and 1 (4) fit in 10 words; section 2 starts a new chunk
+    chunks = make_chunks(TEXTS, cap=10)
+    assert [[(n, j) for n, j, _ in c] for c in chunks] == [[(0, 0), (0, 1), (1, 0)], [(2, 0)]]
+
+
+def test_a_section_over_the_cap_is_cut_between_sentences():
+    chunks = make_chunks([["a b c.", "d e f.", "g h i."]], cap=6)
+    assert [[j for _, j, _ in c] for c in chunks] == [[0, 1], [2]]
+
+
+def test_chunk_text_has_a_blank_line_between_sections():
+    assert chunk_text(make_chunks(TEXTS)[0]) == "One two three. Four five six.\n\nSeven eight nine ten.\n\nEleven twelve."
+
+
+def test_cache_key_changes_with_engine_voice_style_and_text():
+    base = cache_key("m1", "Charon", "[low]", "text")
+    assert base == cache_key("m1", "Charon", "[low]", "text")
+    assert len({base, cache_key("m2", "Charon", "[low]", "text"), cache_key("m1", "Puck", "[low]", "text"),
+                cache_key("m1", "Charon", "[high]", "text"), cache_key("m1", "Charon", "[low]", "other")}) == 5
+
+
+def test_one_call_voices_the_script_and_each_sentence_gets_its_own_file(tmp_path):
+    a = FakeTTS("model-a")
+    slot = VoiceSlot([a], None, align=fake_align())
+    out = slot.voice_script(TEXTS, tmp_path, None)
+    assert a.calls == 1 and out.info() == {"engine": "model-a", "voice": "Charon", "calls": 1}
+    assert [len(p) for p in out.paths] == [2, 1, 1]
+    assert out.lengths[0][0] == pytest.approx(0.9, abs=0.02)  # three words of 0.3 s, no air in the fake recording
+    assert [w.text for w in out.words[0][0]] == ["One", "two", "three."]
+    assert out.words[0][0][0].start == pytest.approx(0.0, abs=0.01)  # times count from the start of the sentence's file
+
+
+def test_falls_to_the_next_model_when_one_fails(tmp_path):
+    a, b = FakeTTS("model-a", fail=9), FakeTTS("model-b")
+    out = VoiceSlot([a, b], None, align=fake_align()).voice_script(TEXTS, tmp_path, None)
+    assert (a.calls, b.calls) == (1, 1)
+    assert out.engine == "model-b" and out.calls == 2
+
+
+def test_a_mismatched_recording_is_made_once_more_then_the_next_model_takes_it(tmp_path):
+    a, b = FakeTTS("model-a"), FakeTTS("model-b")
+    out = VoiceSlot([a, b], None, align=fake_align(0.5, 0.95)).voice_script(TEXTS, tmp_path, None)
+    assert a.calls == 2 and b.calls == 0 and out.engine == "model-a"  # the second try matched
+    a, b = FakeTTS("model-a"), FakeTTS("model-b")
+    out = VoiceSlot([a, b], None, align=fake_align(0.5, 0.5, 0.95)).voice_script(TEXTS, tmp_path, None)
+    assert a.calls == 2 and b.calls == 1 and out.engine == "model-b"
+
+
+def test_whole_video_goes_to_kokoro_when_gemini_cannot_finish_it(tmp_path):
+    class Flaky(FakeTTS):  # the first chunk works, the second never does
+        def speak(self, text, path):
+            if "Eleven" in text:
+                self.calls += 1
+                raise VoiceError("HTTP 429")
+            return super().speak(text, path)
+
+    a, b, kokoro = Flaky("model-a"), Flaky("model-b"), FakeTTS("kokoro", voice="af_heart")
+    slot = VoiceSlot([a, b], lambda: kokoro, align=fake_align(), cap=10)
+    out = slot.voice_script(TEXTS, tmp_path, None)
+    assert out.engine == "kokoro" and out.voice == "af_heart"  # one voice for the whole video
+    assert kokoro.calls == 4  # every sentence again, none of the Gemini chunk 1 audio kept
+    assert out.calls == 4 + 4  # kokoro's sentences plus the Gemini requests already spent (each model: 1 ok, 1 refused)
+    assert [len(p) for p in out.paths] == [2, 1, 1]
+    assert out.words[0][0][-1].end == pytest.approx(out.lengths[0][0])  # words spread over the sentence
+
+
+def test_no_engine_left_is_an_error(tmp_path):
+    with pytest.raises(VoiceError):
+        VoiceSlot([FakeTTS("a", fail=9)], None, align=fake_align()).voice_script(TEXTS, tmp_path, None)
+
+
+def test_chunks_are_cached_and_a_bad_recording_is_not(tmp_path):
+    cache = tmp_path / "cache"
+    a = FakeTTS("model-a")
+    VoiceSlot([a], None, align=fake_align()).voice_script(TEXTS, tmp_path, cache)
+    again = VoiceSlot([a], None, align=fake_align()).voice_script(TEXTS, tmp_path, cache)
+    assert a.calls == 1 and again.calls == 0  # the second run is free
+    assert len(list(cache.glob("*.wav"))) == 1
+    b, cache2 = FakeTTS("model-b"), tmp_path / "cache2"
+    with pytest.raises(VoiceError):
+        VoiceSlot([b], None, align=fake_align(0.2, 0.2)).voice_script(TEXTS, tmp_path, cache2)
+    assert not list(cache2.glob("*.wav"))
+
+
+def test_plain_voice_speaks_sentence_by_sentence_with_spread_words(tmp_path):
+    k = FakeTTS("kokoro", voice="af_heart")
+    out = voice_sentences(k, TEXTS, tmp_path, None)
+    assert k.calls == 4 and out.info()["engine"] == "kokoro"
+    assert wav_seconds(out.paths[1][0]) == pytest.approx(1.2, abs=0.01)
+    assert out.words[1][0][0].start == 0.0
+
+
+def reply(pcm):
+    return {"candidates": [{"content": {"parts": [{"inlineData": {"data": base64.b64encode(pcm).decode()}}]}}]}
+
+
+def test_gemini_voice_posts_the_style_tag_and_voice_name_and_writes_a_wav(tmp_path):
+    seen = {}
+
+    def handler(request):
+        seen["body"], seen["key"], seen["url"] = json.loads(request.content), request.headers["x-goog-api-key"], str(request.url)
+        return httpx.Response(200, json=reply(bytes(48000)))
+
+    v = GeminiVoice("k-secret", "gemini-3.8-flash-tts", "Charon", "[low, tense]", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert v.speak("Hello there.", tmp_path / "o.wav") == pytest.approx(1.0)
+    assert seen["body"]["contents"][0]["parts"][0]["text"] == "[low, tense] Hello there."
+    assert seen["body"]["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == "Charon"
+    assert seen["key"] == "k-secret" and "k-secret" not in seen["url"] and "gemini-3.8-flash-tts:generateContent" in seen["url"]
+
+
+@pytest.mark.parametrize("response", [httpx.Response(429, text="quota"), httpx.Response(503), httpx.Response(200, json={"candidates": []}),
+                                      httpx.Response(200, json=reply(b"\0\0"))])
+def test_gemini_voice_errors_become_voice_errors(tmp_path, response):
+    v = GeminiVoice("k", "m", client=httpx.Client(transport=httpx.MockTransport(lambda r: response)))
+    with pytest.raises(VoiceError):
+        v.speak("Hello there.", tmp_path / "o.wav")
+
+
+def test_gemini_voice_timeout_becomes_a_voice_error_without_the_key(tmp_path):
+    def slow(request):
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    v = GeminiVoice("k-secret", "m", client=httpx.Client(transport=httpx.MockTransport(slow)))
+    with pytest.raises(VoiceError) as e:
+        v.speak("Hello there.", tmp_path / "o.wav")
+    assert "k-secret" not in str(e.value)
+
+
+LONG = [[f"Sentence {k} says word{k} again and again and again." for k in range(100)]]  # 100 sentences of 9 words
+
+
+def heard_words(skip_from=None, tail_cut=0):
+    """What a recognizer would hear for LONG: every word 0.3 s apart, optionally nothing from word index skip_from on."""
+    words = [w for s in LONG[0] for w in s.split()]
+    if skip_from is not None:
+        words = words[:skip_from]
+    return [Word(w, 0.3 * i, 0.3 * i + 0.25) for i, w in enumerate(words)]
+
+
+def test_a_voice_that_drops_the_last_tenth_is_caught_even_though_the_whole_chunk_ratio_passes(tmp_path):
+    a = FakeTTS("model-a")
+    heard = heard_words(skip_from=810)  # last 90 of 900 words never spoken
+    full = align_words(LONG[0], heard)
+    assert full.ratio >= 0.85  # the old check would have accepted this
+    slot = VoiceSlot([a], None, align=lambda path, lines: align_words(lines, heard))
+    out = slot.voice_script(LONG, tmp_path, None)  # the only engine: kept as the last resort, but the loss is named
+    assert len(out.issues) == 10
+
+
+def test_missing_sentences_become_issues_when_nothing_else_can_voice_the_script(tmp_path):
+    a = FakeTTS("model-a")
+    heard = heard_words(skip_from=810)
+    slot = VoiceSlot([a], None, align=lambda path, lines: align_words(lines, heard))
+    out = slot._gemini_script(a, LONG, tmp_path, None, True)  # the last engine, no Kokoro behind it: keep the audio, name what is lost
+    assert len(out.issues) == 10 and "Sentence 99" in out.issues[-1]
+
+
+def test_all_chunks_use_one_engine_and_a_failure_restarts_with_the_next(tmp_path):
+    class FailsSecondChunk(FakeTTS):
+        def speak(self, text, path):
+            if "Eleven" in text:
+                self.calls += 1
+                raise VoiceError("HTTP 429")
+            return super().speak(text, path)
+
+    a, b = FailsSecondChunk("model-a"), FakeTTS("model-b")
+    out = VoiceSlot([a, b], None, align=fake_align(), cap=10).voice_script(TEXTS, tmp_path, None)
+    assert out.engine == "model-b" and (a.calls, b.calls) == (2, 2)  # model-b voiced both chunks, not "a+b"
+
+
+def test_cached_chunks_are_reused_when_the_script_restarts(tmp_path):
+    class FailsSecondChunk(FakeTTS):
+        def speak(self, text, path):
+            if "Eleven" in text:
+                self.calls += 1
+                raise VoiceError("HTTP 429")
+            return super().speak(text, path)
+
+    cache, a = tmp_path / "cache", FailsSecondChunk("model-a")
+    with pytest.raises(VoiceError):
+        VoiceSlot([a], None, align=fake_align(), cap=10).voice_script(TEXTS, tmp_path, cache)
+    again = FakeTTS("model-a")
+    out = VoiceSlot([again], None, align=fake_align(), cap=10).voice_script(TEXTS, tmp_path, cache)
+    assert again.calls == 1 and out.engine == "model-a"  # chunk 1 came from the cache
+
+
+def test_no_aligner_keeps_the_gemini_audio_and_estimates_times_before_any_paid_call(tmp_path):
+    a, order = FakeTTS("model-a"), []
+    ready = lambda: order.append(a.calls) or False
+
+    def never(path, lines):
+        raise AssertionError("must not be asked")
+
+    out = VoiceSlot([a], None, align=never, aligner_ready=ready).voice_script(TEXTS, tmp_path, None)
+    assert order == [0] and a.calls == 1 and out.engine == "model-a"  # checked before the first request
+    assert "estimated" in out.note and out.info()["note"] == out.note
+    assert out.words[0][0][-1].end == pytest.approx(out.lengths[0][0], abs=0.4)
+
+
+def test_gemini_voice_retries_once_on_429_after_retry_after(tmp_path, monkeypatch):
+    waits, answers = [], [httpx.Response(429, headers={"retry-after": "100"}), httpx.Response(200, json=reply(bytes(48000)))]
+    monkeypatch.setattr(voice_module, "_sleep", waits.append)
+    v = GeminiVoice("k", "m", client=httpx.Client(transport=httpx.MockTransport(lambda r: answers.pop(0))))
+    assert v.speak("Hello there.", tmp_path / "o.wav") == pytest.approx(1.0)
+    assert waits == [30.0]  # capped at 30 s
+
+
+def test_gemini_voice_retry_default_wait_and_second_failure(tmp_path, monkeypatch):
+    waits, calls = [], []
+    monkeypatch.setattr(voice_module, "_sleep", waits.append)
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(503)
+
+    v = GeminiVoice("k", "m", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(VoiceError):
+        v.speak("Hello there.", tmp_path / "o.wav")
+    assert waits == [5.0] and len(calls) == 2
+
+
+def test_punctuation_only_tokens_are_not_words():
+    out = align_words(["Rome — fell."], [Word("Rome", 0, 1), Word("fell", 1, 2)])
+    assert [w.text for w in out.sentences[0].words] == ["Rome", "fell."] and out.matched == [[True, True]]
+
+
+def test_cuts_fall_at_the_quietest_moment_between_sentences():
+    rate = 24000
+    loud = array_of(rate, 1.0, 8000) + array_of(rate, 0.3, 40) + array_of(rate, 0.7, 8000)  # a faint breath inside the gap
+    cut = quiet_point(loud, rate, 0.9, 1.9)  # whisper said sentence 1 ended at 0.9 and 2 began at 1.9
+    assert 1.0 <= cut <= 1.3  # inside the quiet part, not at the 0.9 s end or the middle of the gap
+    assert quiet_point(bytes(48000), rate, 0.2, 0.4) == pytest.approx(0.3, abs=0.01)  # all silence: the middle
+
+
+def array_of(rate, seconds, amplitude):
+    import struct
+
+    return struct.pack("<h", amplitude) * round(rate * seconds)

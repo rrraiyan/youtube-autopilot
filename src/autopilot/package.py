@@ -13,20 +13,29 @@ def slugify(topic: str) -> str:
 
 DESCRIPTION_LIMIT = 5000
 STOCK_SITES = {"pixabay.com": "Pixabay", "pexels.com": "Pexels"}
-SHARED = ["Stock video: Pixabay", "Stock video: Pexels", "Public domain images: Wikimedia Commons"]
+SHARED = [
+    "Stock media: Pixabay", "Stock media: Pexels", "Public domain images: Wikimedia Commons",
+    "Public domain images: museum collections",
+]
+MUSEUMS = ("metmuseum.org", "artic.edu")
 
 
 def _shared_credit(clip: Clip) -> str | None:
     for site, name in STOCK_SITES.items():
         if site in clip.page_url:
-            return f"Stock video: {name}"
+            return f"Stock media: {name}"
     if "commons.wikimedia.org" in clip.page_url and re.search(r"\((Public domain|CC0)", clip.author):
         return SHARED[2]
+    if any(site in clip.page_url for site in MUSEUMS) and re.search(r"\((Public domain|CC0)", clip.author):
+        return SHARED[3]
     return None
 
 
 def _short_author(author: str) -> str:
-    return author if len(author) <= 80 else author[:79] + "…"
+    """Shorten a long creator name; the "(licence, source)" ending is a legal credit and is always kept whole."""
+    cut = author.rfind(" (") if author.endswith(")") else -1
+    name, tail = (author[:cut], author[cut:]) if cut > 0 else (author, "")
+    return (name if len(name) <= 80 else name[:79] + "…") + tail
 
 
 def _write_json(path: Path, data) -> None:
@@ -36,6 +45,8 @@ def _write_json(path: Path, data) -> None:
 def write_package(
     out_dir: Path, script: Script, sources: list[Source], clips: list[Clip | None], issues: list[Issue],
     llm_calls: int = 0, outputs: list[dict] | None = None, music: str | None = None,
+    picture_fallbacks: dict | None = None, relevance: dict | None = None, voice: dict | None = None,
+    extra: dict | None = None,
 ) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(out_dir / "sources", ignore_errors=True)
@@ -65,5 +76,9 @@ def write_package(
         "altered_or_synthetic": True,
         "llm_calls": llm_calls,
         **({"music": music} if music else {}),
+        **({"picture_fallbacks": picture_fallbacks} if picture_fallbacks is not None else {}),
+        **({"relevance": relevance} if relevance is not None else {}),
+        **({"voice": voice} if voice is not None else {}),  # engine, voice name and how many TTS calls were made
+        **(extra or {}),  # e.g. "reels": every reel's hook variants for manual A/B tests
         "outputs": outputs or [],  # every video file made, with its role: the engine reads this, never guesses names
     })

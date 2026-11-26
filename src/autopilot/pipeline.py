@@ -1,22 +1,26 @@
 import hashlib
+import importlib
 import json
+import os
 import re
 import shutil
 import subprocess
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
 import httpx
 
-from autopilot import timeline as tl
+from autopilot import captions, relevance, timeline as tl
 from autopilot.checks import ffmpeg_exe, check_claims, check_facts, check_limits, check_media, check_policy, check_similarity
 from autopilot.llm import LLM
-from autopilot.models import Clip, Issue, Script, Source
+from autopilot.models import Clip, Issue, Reel, Script, Source
 from autopilot.package import slugify, write_package
 from autopilot.render import STILLS, Overlay, Shot, concat, render_window
+from autopilot.reels import hook_note, write_reels
 from autopilot.research import STOPWORDS, content_words as _words, fetch_sources, passages, research_plan
 from autopilot.script import edit_script, write_script
-from autopilot.voice import Voice, join_wavs, wav_seconds
+from autopilot.voice import Voice, join_wavs, narrate, wav_seconds
 
 # find(visual_query, words_of_the_section, clip_files_already_used) -> a new clip, or None
 Finder = Callable[[str, set[str], set[str]], Clip | None]
@@ -40,7 +44,7 @@ def _earlier_narrations(out_root: Path, out_dir: Path) -> list[str]:
 
 def _clear_outputs(out_dir: Path) -> None:
     shutil.rmtree(out_dir / "work", ignore_errors=True)
-    for stale in (out_dir / "video.mp4", out_dir / "issues.json", out_dir / "metadata.json", *out_dir.glob("short_*.mp4")):
+    for stale in (out_dir / "video.mp4", out_dir / "issues.json", out_dir / "metadata.json", *out_dir.glob("short_*.mp4"), *out_dir.glob("reel_*.mp4")):
         stale.unlink(missing_ok=True)
 
 
@@ -48,6 +52,8 @@ def make_video(
     topic: str, urls: list[str], out_root: Path, cache_dir: Path, playbook: str,
     llm: LLM, voice: Voice, find: Finder, client: httpx.Client, find_image: Finder | None = None,
     writer: LLM | None = None, find_map: Finder | None = None, find_ai: Finder | None = None, music: Path | None = None,
+    reels: bool = False, find_ai_reels: Finder | None = None,
+    long_pacing: tl.Pacing = tl.LONG, reel_pacing: tl.Pacing = tl.REEL,
 ) -> tuple[Path, list[Issue]]:
     out_dir = out_root / slugify(topic)
     _clear_outputs(out_dir)
@@ -69,9 +75,30 @@ def make_video(
     if issues:
         write_package(out_dir, script, sources, [], issues, calls())
         return out_dir, issues
+    reels_failed = ""
+    if reels:  # one more writer call, only for a script that passed every check; a failure leaves the Shorts fallback
+        try:
+            script.reels = write_reels(script, playbook, writer)
+        except Exception as e:
+            print(f"Reels skipped, Shorts will be cut from the long video: {type(e).__name__}: {e}")
+            script.reels, reels_failed = [], f"{type(e).__name__}: {e}"
     return out_dir, render_package(
         out_dir, script, sources, voice, find, calls(), cache_dir / "voice", find_image, find_map=find_map, find_ai=find_ai, music=music,
+        find_ai_reels=find_ai_reels, long_pacing=long_pacing, reel_pacing=reel_pacing,
+        reels_failed=reels_failed,
     )
+
+
+def render_jobs(jobs: list[tuple[tuple, dict]]) -> None:
+    """Run render_window(*args, **kwargs) for every job. Serial here; AUTOPILOT_RENDERER="module:function" swaps in
+    another runner (the cloud one fans the jobs out to containers). The jobs are independent of each other."""
+    runner = os.environ.get("AUTOPILOT_RENDERER")
+    if runner:
+        module, name = runner.split(":")
+        getattr(importlib.import_module(module), name)(jobs)
+    else:
+        for args, kwargs in jobs:
+            render_window(*args, **kwargs)
 
 
 def load_package(folder: Path) -> tuple[Script, list[Source]]:
@@ -110,13 +137,14 @@ PEOPLE = frozenset(
 )
 
 
+def _person(w: str) -> bool:
+    return w in PEOPLE or w.removesuffix("s") in PEOPLE or w.removesuffix("es") in PEOPLE or w.removesuffix("men") + "man" in PEOPLE
+
+
 def _ai_ok(described: str) -> bool:
     """Whether an AI picture may be made for a picture description: model-written (all lower case), no person word."""
     words = re.findall(r"[a-z]+", described)
-    return bool(described.strip()) and described == described.lower() and not any(
-        w in PEOPLE or w.removesuffix("s") in PEOPLE or w.removesuffix("es") in PEOPLE or w.removesuffix("men") + "man" in PEOPLE
-        for w in words
-    )
+    return bool(described.strip()) and described == described.lower() and not any(_person(w) for w in words)
 
 
 def _keywords(text: str, count: int = 3) -> str:
@@ -134,7 +162,9 @@ class _Footage:
 
     Each shot searches with its own sentence's picture description. A clip must share a word with what
     is said; parts of clips already downloaded are reused only when they match well; no part of a clip
-    is shown twice; when nothing fits, the shot becomes a plain card instead of an unrelated clip.
+    is shown twice, except in the last resort: when nothing fits, the shot never becomes a plain card.
+    It gets an AI picture of the scene without people, else an earlier clip again (the best match first),
+    and only a video with no clip at all yet gets a card.
     """
 
     def __init__(
@@ -148,6 +178,8 @@ class _Footage:
         self.clips: list[Clip] = []  # for the credits
         self.shown: dict[str, float] = {}
         self.last: Clip | None = None
+        self.fallbacks = {"reused": 0, "any_earlier": 0, "card": 0}  # last-resort shots, by kind
+        self.weak = False  # whether the latest shot was a last resort
 
     def _remaining(self, clip: Clip) -> float:
         return (clip.seconds or 10.0) - self.shown[clip.path.name]
@@ -210,13 +242,40 @@ class _Footage:
         clip = clip or old or self._new(fallback_query, words, names=names)
         if clip is None and self.last is not None and self._remaining(self.last) >= length and names <= self.last.tags:
             clip = self.last  # nothing new fits: let the current clip run on rather than cut to a card, unless it is not the named thing
+        self.weak = False
+        offset = None
         if clip is None:
+            clip = self._new_ai(query, words)  # a. an AI picture of the scene with the people words taken out
+        if clip is None:
+            clip, offset, kind = self._again(words, length)  # b, c. an earlier picture shown again
+            self.weak = True
+            self.fallbacks[kind] += 1
+        if clip is None:  # d. the video has no picture at all yet
             return Shot(start, end, None)
-        shot = Shot(start, end, clip.path, self.shown[clip.path.name])
+        shot = Shot(start, end, clip.path, self.shown[clip.path.name] if offset is None else offset)
         # a photo is shown once; a video clip's next part can be shown later
-        self.shown[clip.path.name] = clip.seconds if clip.path.suffix.lower() in STILLS else self.shown[clip.path.name] + length
+        self.shown[clip.path.name] = clip.seconds if clip.path.suffix.lower() in STILLS else shot.offset + length
         self.last = clip
         return shot
+
+    def _new_ai(self, query: str, words: set[str]) -> Clip | None:
+        """An AI picture for the description without person words, when at least two strong words are left."""
+        strong = {w for w in words - WEAK if not _person(w)}
+        if len(strong) < 2:
+            return None
+        kept = [t for t in re.findall(r"[a-z]+", query.lower()) if not _person(t)]
+        return self._new(" ".join(kept) if len(_words(" ".join(kept)) - WEAK) >= 2 else " ".join(sorted(strong)), words, finder=self.find_ai)
+
+    def _again(self, words: set[str], length: float) -> tuple[Clip | None, float | None, str]:
+        """An earlier clip shown again, never the one on screen just before: the most tag overlap first, then any.
+        A video continues at its unshown part when that is long enough, else restarts from 0."""
+        others = [c for c in self.clips if c is not self.last]
+        matching = [c for c in others if c.tags & words]
+        pool = matching or others or ([self.last] if self.last else [])
+        if not pool:
+            return None, None, "card"
+        best = max(pool, key=lambda c: (len(c.tags & words), self._remaining(c)))
+        return best, (self.shown[best.path.name] if self._remaining(best) >= length else 0.0), "reused" if matching else "any_earlier"
 
 
 def _window(items, start: float, end: float):
@@ -237,21 +296,6 @@ def _tile(shots: list[Shot]) -> list[Shot]:
     """Snap shot edges to whole frames so the pieces add up exactly."""
     edges = [tl.snap(s.start) for s in shots] + [tl.snap(shots[-1].end)]
     return [Shot(edges[i], edges[i + 1], s.clip, s.offset) for i, s in enumerate(shots) if edges[i + 1] > edges[i]]
-
-
-def _speak(voice: Voice, text: str, path: Path, cache: Path | None) -> None:
-    """Speak one sentence, reusing an earlier recording of the same words by the same voice."""
-    if cache is None:
-        voice.speak(text, path)
-        return
-    key = hashlib.sha1(f"{type(voice).__name__}|{getattr(voice, 'name', '')}|{text}".encode("utf-8")).hexdigest()
-    saved = cache / f"{key}.wav"
-    if not saved.exists():
-        cache.mkdir(parents=True, exist_ok=True)
-        voice.speak(text, path)
-        shutil.copyfile(path, saved)
-    else:
-        shutil.copyfile(saved, path)
 
 
 MUSIC_TYPES = (".mp3", ".wav", ".m4a", ".ogg")
@@ -293,38 +337,120 @@ def mix_music(narration: Path, track: Path, out: Path) -> None:
         raise RuntimeError(f"ffmpeg failed: {r.stderr[-300:]}")
 
 
+LOUDNESS = "loudnorm=I=-14:TP=-1.5"  # the level YouTube plays at; one pass over the final mix
+
+
+def normalize_loudness(narration: Path, out: Path) -> None:
+    r = subprocess.run(
+        [ffmpeg_exe(), "-y", "-nostdin", "-hide_banner", "-i", str(narration), "-af", LOUDNESS, "-ar", "24000", "-ac", "1", str(out)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"ffmpeg failed: {r.stderr[-300:]}")
+
+
+def _finish_audio(narration: Path, work: Path, music: Path | None, tag: str = "") -> tuple[Path, str | None]:
+    """The narration with music under it (if there is a track) and at YouTube's loudness. A failed step is skipped, never fatal."""
+    used = None
+    if music is not None:
+        try:
+            mix_music(narration, music, work / f"{tag}mixed.wav")
+            narration, used = work / f"{tag}mixed.wav", music.name
+        except Exception as e:  # a broken track must not fail the run: the video goes out without music
+            print(f"Music skipped: {type(e).__name__}")
+    try:
+        normalize_loudness(narration, work / f"{tag}level.wav")
+        narration = work / f"{tag}level.wav"
+    except Exception as e:  # a failed level pass must not fail the run
+        print(f"Loudness skipped: {type(e).__name__}")
+    return narration, used
+
+
+@dataclass
+class MadeReels:
+    outputs: list[dict]
+    clips: list[Clip]
+    fallbacks: dict
+    calls: int  # TTS requests the reels used
+    engine: str = ""
+    voice: str = ""
+    issues: list[Issue] = field(default_factory=list)  # sentences the reels' recording lacks
+
+
+CLIFFHANGER_SECONDS = 2.0
+
+
+def _reel_shot(footage: "_Footage", reel: Reel, mine: list, x: float, y: float) -> Shot:
+    """One picture for [x, y) of a reel, chosen like the long video's: from the picture description of the sentence being said."""
+    inside = [i for i, s in enumerate(mine) if x <= s.start < y] or [max((i for i, s in enumerate(mine) if s.start <= x), default=0)]
+    first = inside[0]
+    if reel.shots:
+        described = reel.shots[min(len(reel.shots) - 1, first * len(reel.shots) // len(mine))]
+        named = described[:1].isupper() or _names(described)
+    else:
+        described = _keywords(mine[first].text)
+        named = _names(described)
+    said = " ".join(mine[i].text for i in inside)
+    return footage.shot(x, y, described, reel.title, _words(described) or _words(said), named, bool(reel.shots) and _ai_ok(described))
+
+
+def _render_reels(
+    reels: list[Reel], work: Path, out_dir: Path, voice: Voice, voice_cache: Path | None, find: Finder,
+    find_image: Finder | None, find_map: Finder | None, find_ai: Finder | None, music: Path | None, pacing: tl.Pacing,
+) -> MadeReels:
+    """Every reel as its own 9:16 video. All reels are voiced together (one TTS call per voice engine), then split by sentence."""
+    folder = work / "reels"
+    folder.mkdir(exist_ok=True)
+    texts = [tl.split_sentences(r.spoken()) for r in reels]
+    narrated = narrate(voice, texts, folder, voice_cache)  # the voice slot puts a blank line between reels: a clear pause
+    narration = folder / "narration.wav"
+    voice_issues = [Issue("media", m) for m in narrated.issues]
+    join_wavs([p for ps in narrated.paths for p in ps], [g for gs in tl.gaps_after(narrated.lengths) for g in gs], narration)
+    narration, _ = _finish_audio(narration, folder, music)
+    spoken, bounds = tl.layout(narrated.lengths, texts, narrated.words)
+    bounds = [(tl.snap(a), tl.snap(b)) for a, b in bounds]
+    footage = _Footage(find, find_image, find_map, find_ai)
+    outputs, jobs = [], []
+    for n, (reel, (a, b)) in enumerate(zip(reels, bounds)):
+        mine = [s for s in spoken if s.section == n]
+        shots = _tile(_window([_reel_shot(footage, reel, mine, x, y) for x, y in tl.plan_shots(mine, a, b, pacing)], a, b))
+        length = b - a
+        overlays = [
+            Overlay(0.0, shots[0].end, reel.hook, "title"),  # the hook over the first picture
+            Overlay(0.0, length, reel.label(), "label"),
+            Overlay(max(0.0, length - CLIFFHANGER_SECONDS), length, reel.cliffhanger, "card"),
+        ]
+        name = f"reel_{n + 1}.mp4"
+        jobs.append(((narration, a, b, shots, overlays, captions.karaoke_ass(spoken, a, b, vertical=True), folder / name), {"vertical": True}))
+        outputs.append({"file": name, "role": "reel", "part": reel.part, "of": reel.of})
+    render_jobs(jobs)
+    for o in outputs:
+        shutil.move(folder / o["file"], out_dir / o["file"])
+    return MadeReels(outputs, footage.clips, footage.fallbacks, narrated.calls, narrated.engine, narrated.voice, voice_issues)
+
+
 def render_package(
     out_dir: Path, script: Script, sources: list[Source], voice: Voice, find: Finder, llm_calls: int = 0,
     voice_cache: Path | None = None, find_image: Finder | None = None,
     find_map: Finder | None = None, find_ai: Finder | None = None, music: Path | None = None,
+    find_ai_reels: Finder | None = None, long_pacing: tl.Pacing = tl.LONG, reel_pacing: tl.Pacing = tl.REEL,
+    reels_failed: str = "",
 ) -> list[Issue]:
     _clear_outputs(out_dir)
+    relevance.reset_stats()
     work = out_dir / "work"
     work.mkdir(parents=True)
 
-    # 1. Voice, one sentence at a time, so every cut and caption knows exactly where each sentence is
-    # shortcut: every sentence is voiced on its own, which may flatten the delivery; upgrade to voicing a paragraph and splitting by timestamps
+    # 1. Voice: a profile's voice slot voices big chunks and finds each sentence by listening again (align.py);
+    # a plain voice speaks one sentence at a time. Either way every cut and caption knows where each sentence is
     texts = [tl.split_sentences(s.narration) for s in script.sections]
-    paths: list[list[Path]] = []
-    lengths: list[list[float]] = []
-    for n, lines in enumerate(texts):
-        paths.append([])
-        lengths.append([])
-        for j, line in enumerate(lines):
-            path = work / f"s{n}_{j}.wav"
-            _speak(voice, line, path, voice_cache)
-            paths[-1].append(path)
-            lengths[-1].append(wav_seconds(path))  # the real length, not the reported one
+    narrated = narrate(voice, texts, work, voice_cache)
+    lengths = narrated.lengths
+    voice_issues = [Issue("media", m) for m in narrated.issues]  # sentences the recording lacks
     narration = work / "narration.wav"
-    join_wavs([p for ps in paths for p in ps], [g for gs in tl.gaps_after(lengths) for g in gs], narration)
-    used_music = None
-    if music is not None:
-        try:
-            mix_music(narration, music, work / "mixed.wav")
-            narration, used_music = work / "mixed.wav", music.name
-        except Exception as e:  # a broken track must not fail the run: the video goes out without music
-            print(f"Music skipped: {type(e).__name__}")
-    spoken, bounds = tl.layout(lengths, texts)
+    join_wavs([p for ps in narrated.paths for p in ps], [g for gs in tl.gaps_after(lengths) for g in gs], narration)
+    narration, used_music = _finish_audio(narration, work, music)
+    spoken, bounds = tl.layout(lengths, texts, narrated.words)
     bounds = [(tl.snap(a), tl.snap(b)) for a, b in bounds]
 
     # 2. Shots and on-screen text for the whole video
@@ -334,7 +460,7 @@ def render_package(
     for n, (section, (a, b)) in enumerate(zip(script.sections, bounds)):
         mine = [s for s in spoken if s.section == n]
         section_shots = []
-        for x, y in tl.plan_shots(mine, a, b):
+        for x, y in tl.plan_shots(mine, a, b, long_pacing):
             # the sentences that start inside the shot, or the one still being spoken when it starts
             inside = [i for i, s in enumerate(mine) if x <= s.start < y] or [
                 max((i for i, s in enumerate(mine) if s.start <= x), default=0)
@@ -350,8 +476,8 @@ def render_package(
             said = " ".join(mine[i].text for i in inside)
             shot = footage.shot(x, y, described, section.visual_query, _words(described) or _words(said), named, ai_ok)
             section_shots.append(shot)
-            if shot.clip is None and section.heading.strip() and x >= a + TITLE_SECONDS:
-                overlays.append(Overlay(x, y, section.heading, "card"))
+            if footage.weak and section.heading.strip() and x >= a + TITLE_SECONDS:  # the heading as text over the picture
+                overlays.append(Overlay(x, y, section.heading, "title"))
         shots += section_shots
         if n > 0 and section.heading.strip():
             overlays.append(Overlay(a, a + TITLE_SECONDS, section.heading, "title"))
@@ -361,42 +487,81 @@ def render_package(
                 if text and shot.start <= s.start < shot.end and s.start >= a + TITLE_SECONDS:
                     overlays.append(Overlay(s.start, min(s.end, s.start + CALLOUT_SECONDS), text, "callout"))
                     break
-    cues = tl.cues(spoken, 12)
-    vertical_cues = tl.cues(spoken, 5)
 
     # 3. The long video, one section at a time, then joined
-    parts = []
+    parts, jobs = [], []
     for n, (a, b) in enumerate(bounds):
         part = work / f"section_{n}.mp4"
-        render_window(narration, a, b, _tile(_window(shots, a, b)), _window(overlays, a, b), tl.srt(cues, a, b), part)
+        jobs.append(((narration, a, b, _tile(_window(shots, a, b)), _window(overlays, a, b), captions.karaoke_ass(spoken, a, b), part), {}))
         parts.append(part)
+    render_jobs(jobs)
     concat(parts, work / "video.mp4")
     shutil.move(work / "video.mp4", out_dir / "video.mp4")
     outputs = [{"file": "video.mp4", "role": "long"}]
 
-    # 4. Shorts: whole sentences, 30-60 seconds, a hook card first and an end card last
-    hook = script.thumbnail_text.strip() or script.title
-    starts: dict[int, int] = {}
-    for span in tl.short_spans(spoken, bounds, script.shorts):
-        starts[span.section] = starts.get(span.section, 0) + 1
-        suffix = "" if starts[span.section] == 1 else f"_{chr(96 + starts[span.section])}"  # a second Short in a section: _b
-        name = f"short_{span.section}{suffix}.mp4"
-        speech = span.end - span.start
-        short_shots = _tile(_window(shots, span.start, span.end) + [Shot(speech, speech + tl.END_CARD, None)])
-        short_overlays = [
-            Overlay(0.0, TITLE_SECONDS, span.hook or hook, "title"),
-            *[o for o in _window(overlays, span.start, span.end) if o.style == "callout" and o.start >= TITLE_SECONDS],
-            Overlay(speech, speech + tl.END_CARD, END_CARD_TEXT, "card"),
-        ]
-        render_window(
-            narration, span.start, span.end, short_shots, short_overlays,
-            tl.srt(vertical_cues, span.start, span.end), work / name, vertical=True, tail=tl.END_CARD,
-        )
-        shutil.move(work / name, out_dir / name)
-        outputs.append({"file": name, "role": "short", "starts_at_section": span.section})
+    # 4. Vertical videos: standalone reels when the script has them, else Shorts cut out of the long video
+    clips, fallbacks, reel_meta, voice_info = list(footage.clips), dict(footage.fallbacks), None, narrated.info()
+    if script.reels:
+        try:
+            made = _render_reels(script.reels, work, out_dir, voice, voice_cache, find, find_image, find_map, find_ai_reels or find_ai, music, reel_pacing)
+        except Exception as e:  # voice, pictures or ffmpeg failed: a run never ends without vertical videos
+            print(f"Reels failed, cutting Shorts from the long video instead: {type(e).__name__}: {e}")
+            for stale in out_dir.glob("reel_*.mp4"):
+                stale.unlink(missing_ok=True)
+            made = None
+        if made:
+            outputs += made.outputs
+            clips += [c for c in made.clips if c.path not in {k.path for k in clips}]
+            fallbacks = {k: fallbacks[k] + made.fallbacks[k] for k in fallbacks}
+            voice_info["reel_calls"] = made.calls
+            voice_info["reel_engine"], voice_info["reel_voice"] = made.engine, made.voice
+            voice_issues += made.issues
+            reel_meta = {"made": [
+                {"file": o["file"], "title": r.title, "hook": r.hook, "hook_variants": r.hook_variants,
+                 "cliffhanger": r.cliffhanger, "hook_check": hook_note(r)}
+                for o, r in zip(made.outputs, script.reels)
+            ]}
+        else:
+            reel_meta = {"fallback": "reels could not be made; Shorts were cut from the long video"}
+    else:
+        why = f"reels could not be written ({reels_failed})" if reels_failed else "the script has no reels"
+        reel_meta = {"fallback": f"{why}; Shorts were cut from the long video"}
+    if not any(o["role"] == "reel" for o in outputs):
+        hook = script.thumbnail_text.strip() or script.title
+        starts: dict[int, int] = {}
+        short_jobs, short_files = [], []
+        for span in tl.short_spans(spoken, bounds, script.shorts):
+            starts[span.section] = starts.get(span.section, 0) + 1
+            suffix = "" if starts[span.section] == 1 else f"_{chr(96 + starts[span.section])}"  # a second Short in a section: _b
+            name = f"short_{span.section}{suffix}.mp4"
+            speech = span.end - span.start
+            inside = _window(shots, span.start, span.end)
+            closing = inside[-1]  # the end text sits over the last picture running on
+            short_shots = _tile(inside + [Shot(speech, speech + tl.END_CARD, closing.clip, closing.offset + closing.end - closing.start)])
+            short_overlays = [
+                Overlay(0.0, TITLE_SECONDS, span.hook or hook, "title"),
+                *[o for o in _window(overlays, span.start, span.end) if o.style == "callout" and o.start >= TITLE_SECONDS],
+                Overlay(speech, speech + tl.END_CARD, END_CARD_TEXT, "card"),
+            ]
+            short_jobs.append(((
+                narration, span.start, span.end, short_shots, short_overlays,
+                captions.karaoke_ass(spoken, span.start, span.end, vertical=True), work / name,
+            ), {"vertical": True, "tail": tl.END_CARD}))
+            short_files.append(name)
+            outputs.append({"file": name, "role": "short", "starts_at_section": span.section})
+        render_jobs(short_jobs)
+        for name in short_files:
+            shutil.move(work / name, out_dir / name)
 
-    issues = [i for o in outputs for i in check_media(out_dir / o["file"])]
-    write_package(out_dir, script, sources, footage.clips, issues, llm_calls, outputs, used_music)
-    if not issues:
+    issues = [*voice_issues, *(i for o in outputs for i in check_media(out_dir / o["file"]))]
+    defects = list(issues)  # a plain-card note alone leaves nothing to inspect in the work folder
+    if fallbacks["card"]:
+        cards = fallbacks["card"]
+        issues.append(Issue("media", f"{cards} shot(s) are plain cards: the video has no picture at all yet"))
+    write_package(
+        out_dir, script, sources, clips, issues, llm_calls, outputs, used_music, fallbacks, {**relevance.STATS, **relevance.status()},
+        voice=voice_info, extra={"reels": reel_meta},
+    )
+    if not defects:
         shutil.rmtree(work)
     return issues

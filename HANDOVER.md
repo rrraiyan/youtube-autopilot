@@ -18,6 +18,43 @@ How to keep it current:
 - Story mode is built and tested with stand-in pictures, but no real episode exists yet: Cloudflare's free daily image allowance was used up.
 - Nothing is deployed or posted. The dashboard, GitHub cloud jobs and YouTube sign-in have never run for real.
 
+## 3D character animation (branch `feat/animate-3d`, Prangon, 26 November 2026)
+
+Branched from `feat/engine` at `214256e`. Adds only the `blender/` folder; no existing file changed except this handover.
+
+**Why:** the owner watched the story pilot and wants characters that really walk and act, with a softer, more lifelike look than wooden figurines. This replaces "carved wooden figurines, layered 2.5D animation" for story mode (proposed decision, Raiyan to agree).
+
+**What exists:**
+- `blender/soft_character_test.py`: one 10-second test shot built entirely from code in Blender 5.3 (free).
+  - **Elias:** a skeleton with soft body shapes grown around it (Skin modifier plus Subdivision), so bending never stretches or tears. Wool coat, cap, beard, and a face with eyes that look around and blink, eyelids, and eyebrows for mood. No lip-sync, by the owner's choice.
+  - **The lamp room:** walls, windows, the great lamp and the desk.
+  - **Motion:** a heel-to-toe walk with feet kept on the floor, hip sway, a chest that turns against the hips, arms that swing a beat late, a head that leads the turn, a look up at the lamp, and a startled reaction to lightning. There are also soft contact shadows under the feet and a slow camera push-in.
+  - Options: `--probe` prints foot heights per frame; `--still N` renders one frame.
+- `blender/lamp_room_test.py`: the first, wooden version, kept for comparison.
+
+**Run it:**
+```
+blender -b --factory-startup --python blender/soft_character_test.py -- --out out/soft-test --scale 50 --samples 16
+ffmpeg -framerate 24 -i out/soft-test/frame_%04d.png -vf scale=1080:1920 -c:v libx264 -pix_fmt yuv420p out/soft-test/shot.mp4
+```
+On Prangon's laptop (Intel Iris Xe, no separate graphics card) the fast renderer, EEVEE, took about 1 to 2 seconds a frame at half size.
+
+**Known issues:**
+- Frames are rendered one at a time. Blender's own animation render left the first 2 seconds dark on this scene; the cause is not known.
+- The room lights barely shade the floor, so soft shadow patches follow the feet instead.
+
+**Not done yet (the plan agreed with the owner):**
+1. Turn the test into a module that takes a **shot list** (in) and gives **clips** (out):
+   - sets: lamp room, kitchen, stairs;
+   - characters: Elias and Tom, each defined once;
+   - actions: walk to, turn, look at, sit, point, react, mood;
+   - camera moves.
+2. **Cloud test on Modal.** Modal machines have no graphics card, so EEVEE may not run there. Try EEVEE in software mode, then Cycles on processors, with a shot's frames split across many machines (like `render_one.map` in `cloud/modal_app.py`). Measure time and cost per frame **before** relying on it.
+3. Story mode: the episode writer also writes the shot list; the voice timing sets each shot's length; Blender renders every shot in parallel; the existing pipeline adds voice, captions, music and reels.
+4. The first automatic episode, then the owner reviews it.
+
+**Untouched on purpose:** `story.py`, `cloud/modal_app.py` and the other files Raiyan is changing. The connection point will be the shot list.
+
 ## What this project is
 
 A YouTube channel that runs mostly by itself: it finds trending topics, researches and writes a script, makes a long video and 2 to 3 Shorts, and later replies to comments. The owner approves every video and uploads it by hand until Google's API audit allows automatic upload. Running cost target: $0. The owner is in Bangladesh and has little time each week.

@@ -24,10 +24,11 @@ MIN_RELEVANCE = 0.20  # raw score; on 251 real shots it kept 182 of 182 right pi
 
 # shortcut: the text check compares two CLIP scores and is not calibrated; calibrate with tools/calibrate_relevance.py once pictures with text are labelled.
 TEXT_PROBE = "a picture of written words: a sign, a screen, a caption or a page of text"
-TEXT_SUBJECTS = frozenset("map sign signs scroll scrolls manuscript manuscripts inscription inscriptions letter letters book books newspaper poster document documents papyrus tablet tablets page pages text writing screen".split())
+TEXT_SUBJECTS = frozenset("map sign signs scroll scrolls manuscript manuscripts inscription inscriptions letter letters book books newspaper poster document documents papyrus tablet tablets page pages text writing screen maps screens posters newspapers texts treaty treaties charter parchment codex chart charts diagram".split())
 
 Image = Path | bytes
-TOP = 8  # candidates scored per choice: the best by word match
+TOP = 8  # candidates scored per batch: the best by word match
+MAX_LOOK = 16  # candidates looked at per choice: a second batch only when no item of the first passed
 PREVIEW_WORKERS = 8
 PREVIEW_TIMEOUT = 10.0  # seconds per preview request
 STATS = {"scored": 0, "rejected": 0, "unjudged": 0}  # candidates looked at in this run, those turned away, those with no usable preview
@@ -158,28 +159,21 @@ def _without_text_pictures(text: str, passing: list[tuple[int, float]], previews
     return kept
 
 
-def gate(text: str, items: list, preview_of, cache_dir: Path, client: httpx.Client) -> list | None:
-    """The items whose preview shows `text`, best score first (ties keep the given order).
-
-    Only the first TOP items are looked at, their previews fetched side by side. Items below MIN_RELEVANCE are dropped. An item with no usable preview is not judged (counted in STATS): it only follows scored items that passed, and is never chosen when none did.
-    None when nothing could be scored (model unavailable): the caller then keeps today's choice.
-    """
-    if _load() is None:
-        return None
-    items = items[:TOP]
+def _look(text: str, items: list, preview_of, cache_dir: Path, client: httpx.Client) -> tuple[list[tuple], list]:
+    """Fetch and score one batch: (the (item, score) pairs that passed, the items with no usable preview or score)."""
     with ThreadPoolExecutor(PREVIEW_WORKERS) as pool:
         previews = list(pool.map(lambda i: _preview(preview_of(i), cache_dir, client), items))
     have = [n for n, p in enumerate(previews) if p is not None]
     if not have:
         STATS["unjudged"] += len(items)
-        return []
+        return [], list(items)
     scores = score(text, [previews[n] for n in have])
     if scores is None and len(have) > 1:  # one unreadable preview must not switch the check off for the others
         scores = [(score(text, [previews[n]]) or [None])[0] for n in have]
         scores = None if all(x is None for x in scores) else scores
     if scores is None:
         STATS["unjudged"] += len(items)
-        return []
+        return [], list(items)
     by_item: list[float | None] = [None] * len(items)
     for n, x in zip(have, scores):
         by_item[n] = x
@@ -188,5 +182,25 @@ def gate(text: str, items: list, preview_of, cache_dir: Path, client: httpx.Clie
     STATS["rejected"] += sum(x < MIN_RELEVANCE for x in judged)
     STATS["unjudged"] += len(items) - len(judged)
     passing = _without_text_pictures(text, [(n, x) for n, x in enumerate(by_item) if x is not None and x >= MIN_RELEVANCE], previews)
-    kept = sorted(((items[n], x) for n, x in passing), key=lambda t: -t[1])
-    return [i for i, _ in kept] + ([i for i, x in zip(items, by_item) if x is None] if kept else [])
+    return [(items[n], x) for n, x in passing], [i for i, x in zip(items, by_item) if x is None]
+
+
+def gate(text: str, items: list, preview_of, cache_dir: Path, client: httpx.Client) -> list | None:
+    """The items whose preview shows `text`, best score first (ties keep the given order).
+
+    The first TOP items are looked at, their previews fetched side by side; only when none of them passes, the next TOP, up to MAX_LOOK items in all. Items below MIN_RELEVANCE, or that look more like writing, are dropped. An item with no usable preview is not judged (counted in STATS): it only follows scored items that passed, and is never chosen when none did.
+    None when nothing could be scored (model unavailable): the caller then keeps today's choice.
+    """
+    if _load() is None:
+        return None
+    items = items[:MAX_LOOK]
+    kept: list[tuple] = []
+    unjudged: list = []
+    for start in range(0, len(items), TOP):
+        passed, bare = _look(text, items[start:start + TOP], preview_of, cache_dir, client)
+        kept += passed
+        unjudged += bare
+        if kept:
+            break
+    kept.sort(key=lambda t: -t[1])
+    return [i for i, _ in kept] + (unjudged if kept else [])

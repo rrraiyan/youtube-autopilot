@@ -68,7 +68,7 @@ def search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
         else:
             r = get(client, API, params={
                 "action": "query", "format": "json", "generator": "search",
-                "gsrsearch": f"{query} filetype:bitmap", "gsrnamespace": 6, "gsrlimit": 20,
+                "gsrsearch": f"{query} filetype:bitmap", "gsrnamespace": 6, "gsrlimit": 40,
                 "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": THUMB_WIDTH,
                 "iiextmetadatafilter": "License|LicenseShortName|Artist|ImageDescription|ObjectName",
             })

@@ -13,7 +13,7 @@ How to keep it current:
 - Working branch: `feat/engine`. `main` still has the original shipping-niche version; merging needs the owner's go-ahead.
 - The project grew from one YouTube explainer channel into a "content machine": explainers with standalone reels, animated story episodes, and (later) brand content, all driven by profiles. Plan and every owner decision: `docs/2026-11-26-content-machine-plan.md`.
 - Videos are now made in the cloud on Modal (CPU only), not on a laptop. See "Run it in the cloud".
-- Tests: 383 passed on the last full run (`uv run pytest -q -n auto`, about 10 minutes). The five reels review fixes landed after that run; their targeted tests are listed in "Known limits" if not yet confirmed.
+- Tests: 383 passed on the last full run (`uv run pytest -q -n auto`, about 10 minutes). The five reels review fixes landed after that run; their tests pass (`test_reels` 27, `test_pipeline` + `test_voice_slot` 45). A new full run is still due.
 - Latest video: "Why Roman concrete outlasts modern concrete" (history), made on Modal with 5 reels. See the ledger. Nobody has watched it in full yet.
 - Story mode is built and tested with stand-in pictures, but no real episode exists yet: Cloudflare's free daily image allowance was used up.
 - Nothing is deployed or posted. The dashboard, GitHub cloud jobs and YouTube sign-in have never run for real.
@@ -136,7 +136,7 @@ From the 26 November work (newest first):
 - The cloud run took 1,175 s, against 363 s before reels were added. Reel writing, voicing and the picture search run one after another; they should overlap.
 - Cloudflare's free allowance (10,000 neurons a day) ran out on 26 November; after 00:00 UTC it still answered "daily limit used". Story episodes need about 20 to 35 pictures, so one episode a day at most on the free tier. Reset time not confirmed.
 - Story mode: no real episode yet; the Modal image may lack `transformers`/`opencv` for layered motion in the cloud; layered motion showed a "ghost head" artefact on stand-in stills.
-- Reels review fixes (missing-sentence issues reported, hook retry keeps one whole set, spelled-out numbers, stricter hook check, reel voice in metadata) were written at the checkpoint; confirm with `uv run pytest -q -n auto tests/test_reels.py tests/test_pipeline.py tests/test_voice_slot.py`.
+- Reels review fixes (missing-sentence issues reported, hook retry keeps one whole set, spelled-out numbers, stricter hook check, reel voice in metadata) are in and their tests pass, but no real video has been made with them yet.
 - Gemini TTS: time per 900-word call not re-measured (the code assumes about 40 s; timeout 180 s). Daily free limit unknown.
 - Pictures that contain text (signs, screens, captions) are not filtered yet.
 
@@ -162,7 +162,7 @@ Cost and limits:
 
 ## Next steps (in order)
 
-1. Confirm the reels fix tests pass (command in "Known limits").
+1. Run the full suite once (`uv run pytest -q -n auto`) to confirm nothing else broke.
 2. Make the first real story episode once Cloudflare answers again: `--refs-only` first, look at the two figurines, then one episode on Modal; check every shot.
 3. Watch the Roman concrete video and its reels; score them in the ledger.
 4. Pictures: more candidates per shot, reject pictures with text, stop the wrong-Pantheon kind of match (proper names must match the place, not just the word).

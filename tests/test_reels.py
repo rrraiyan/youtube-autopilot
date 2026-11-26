@@ -348,7 +348,7 @@ def test_spoken_numbers_count_like_digits():
     three = lambda extra: [Reel.from_dict({**reel_dict(1), "lines": reel_dict(1)["lines"] + [extra]})] * 3
     assert any("5000" in p for p in reel_problems(s, three("Five thousand workers died.")))
     assert not any("numbers" in p for p in reel_problems(s, three("Parts 2 and 3 show more.")))
-    known = Script("T", "T", "d", ["t"], "T", [Section("It was the nineteenth century, with twenty-one gates and 5,000 men.", "c", [Claim("c", URL, "x")], "H", [])] * 6, [])
+    known = Script("T", "T", "d", ["t"], "T", [Section("It was the nineteenth century, with twenty-one gates and 5,000 men. In 1453 the siege began and lasted 53 days.", "c", [Claim("c", URL, "x")], "H", [])] * 6, [])
     ok = [Reel.from_dict({**reel_dict(1), "lines": reel_dict(1)["lines"] + ["The 19th century had 21 gates and five thousand men. Part two shows more."]})] * 3
     assert not any("numbers" in p for p in reel_problems(known, ok))
 

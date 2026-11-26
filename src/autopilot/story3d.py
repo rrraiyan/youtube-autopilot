@@ -1,0 +1,282 @@
+"""Story episodes rendered as real 3D animation (Blender) instead of AI stills.
+
+    python -m autopilot.story3d --premise "..."                  # write, voice, plan, render, assemble
+    python -m autopilot.story3d --script out/story3d/ep1-x/script.json   # re-render a written episode
+    python -m autopilot.story3d ... --scale 40 --step 2           # faster: smaller frames, animation on twos
+
+The episode writer, voice, timing and captions are story mode's own (autopilot.story); only the pictures change:
+1. The voice is recorded first, so every beat's length is known.
+2. One cheap AI call turns the beats into 3D shot lists (set, marks, who does what, mood, camera) using only the
+   sets, marks, characters and actions the 3D system has (blender/anim3d/catalogue.json). Every shot is checked with
+   anim3d/spec.validate; a shot that fails gets a safe stand-in (the characters at their marks, in the beat's mood).
+3. Blender renders every shot in one process (blender/render_shot.py with an episode file).
+4. The clips, the narration, karaoke captions, the hook line and "A or B? Comment below" become episode.mp4.
+Free: Gemini free tier for writing and planning, Kokoro or Gemini voice, Blender. Nothing is uploaded.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from autopilot.captions import karaoke_ass
+from autopilot.checks import ffmpeg_exe
+from autopilot.llm import GeminiLLM
+from autopilot.profile import PROFILES, load_profile
+from autopilot.render import Shot, render_window
+from autopilot.story import (CTA_SECONDS, HOOK_SECONDS, WRITER_MODEL, add_title_cards, join_wavs, load_env, load_series,
+                             make_voice, narrate, normalise, slug, split_sentences, timeline, write_episode)
+
+ROOT = Path(__file__).resolve().parents[2]
+BLENDER_DIR = ROOT / "blender"
+sys.path.insert(0, str(BLENDER_DIR))
+from anim3d import spec as shotspec  # noqa: E402  (plain Python, no Blender needed)
+
+CATALOGUE = BLENDER_DIR / "anim3d" / "catalogue.json"
+FPS = 24
+BLENDER_DEFAULT = r"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe"
+
+SET_WORDS = {
+    "kitchen": ("kitchen", "stove", "table", "chair", "supper", "tea", "meal", "shelf", "jar"),
+    "stairs": ("stair", "staircase", "steps", "bell", "rope", "outside door", "bottom", "shaft", "climb"),
+    "lamp_room": ("lamp", "lens", "light room", "lamp room", "top", "logbook", "desk", "beam", "gallery"),
+}
+MOOD_WORDS = {
+    "scared": ("scared", "fear", "terrified", "afraid", "dread"), "surprised": ("surprise", "shock", "sudden", "gasp", "startle"),
+    "worried": ("worried", "uneasy", "tense", "anxious", "eerie", "nervous"), "curious": ("curious", "wonder", "puzzled", "strange"),
+    "sad": ("sad", "grief", "lonely", "loss"), "happy": ("warm", "happy", "relief", "smile", "cosy", "cozy"),
+    "angry": ("angry", "furious", "stern"),
+}
+
+
+# ---------- what the 3D system knows ----------
+
+def blender_exe() -> str:
+    return os.environ.get("BLENDER") or shutil.which("blender") or BLENDER_DEFAULT
+
+
+def catalogue() -> dict:
+    if not CATALOGUE.is_file():
+        subprocess.run([blender_exe(), "-b", "--factory-startup", "--python", str(BLENDER_DIR / "catalogue.py"), "--", str(CATALOGUE)],
+                       check=True, capture_output=True)
+    return json.loads(CATALOGUE.read_text(encoding="utf-8"))
+
+
+def cast_ids(series: dict, known: list[str]) -> dict[str, str]:
+    """Series character name -> 3D character id (lower-case name), only for those the 3D system has."""
+    return {c["name"]: c["name"].lower() for c in series["characters"] if c["name"].lower() in known}
+
+
+# ---------- planning: beats -> shot lists ----------
+
+def _words(text: str, table: dict) -> str | None:
+    t = text.lower()
+    return next((key for key, words in table.items() if any(w in t for w in words)), None)
+
+
+def fallback_shot(beat: dict, seconds: float, ids: dict[str, str], cat: dict, prev_set: str | None) -> dict:
+    """A safe shot when the planner's one fails its checks: the beat's characters at marks, in the beat's mood."""
+    s = beat.get("shot", {})
+    text = " ".join(str(s.get(k, "")) for k in ("setting", "action", "mood")) + " " + beat.get("narration", "")
+    set_name = _words(text, SET_WORDS) or prev_set or "lamp_room"
+    marks = [m for m in cat["sets"][set_name] if m != "camera_front"]
+    who = [ids[n] for n in s.get("characters", []) if n in ids][:2] or [next(iter(ids.values()))]
+    mood = _words(text, MOOD_WORDS) or "calm"
+    cast = [{"id": c, "at": marks[(i * 2 + 1) % len(marks)], "facing": "camera", "mood": mood} for i, c in enumerate(who)]
+    actions = [{"who": who[0], "do": "look_at", "target": who[1] if len(who) > 1 else "camera",
+                "start": 0.2, "end": max(0.5, seconds - 0.2)}] if seconds > 1 else []
+    framing = s.get("framing", "medium") if s.get("framing") in shotspec.FRAMINGS else "medium"
+    return {"set": set_name, "seconds": round(seconds, 3), "fps": FPS, "size": [1080, 1920], "characters": cast,
+            "actions": actions, "camera": {"move": "push_in" if framing != "wide" else "static", "subject": who[0],
+                                           "framing": framing, "angle": "front"}, "events": []}
+
+
+PLAN_PROMPT = """You are the director of a short animated episode made with a 3D animation system. Turn each beat into one
+3D shot. Use ONLY the sets, marks, characters, actions, moods, reactions, camera moves, framings, angles and events
+listed here; anything else cannot be rendered.
+
+SETS AND THEIR MARKS (named spots where characters can stand or walk to):
+{sets}
+CHARACTERS: {chars}
+ACTIONS (what a character does over a time span): {actions}
+MOODS: {moods}    REACTIONS (for "react"): {reactions}
+CAMERA moves: {moves}; framings: {framings}; angles: {angles}
+EVENTS: {events}
+
+Rules:
+- One shot per beat, in order. Each shot's "seconds" is given below; all times are seconds from the start of that shot.
+- A character must start at a mark ("at") of that shot's set. Targets are marks, other characters in the shot, or "camera".
+- Keep the story readable: a character who walks in one shot should be at the walk's target at the start of the next
+  shot in the same set. Vary the camera: no more than two shots in a row with the same framing.
+- One body action (walk_to, turn_to, sit, stand_up, point, pick_up) at a time per character; mood, look_at, nod,
+  shake_head and react may overlap them. Walks need about 1 second per metre: keep walk spans at least 2 seconds.
+- Use "events" for lightning, a lamp flicker, a door slam or a wind gust when the narration calls for them.
+- Shots with no character in the beat still need one character (put them at a mark, looking at the thing).
+
+BEATS:
+{beats}
+
+Answer with JSON only: {{"shots": [ {{"set": "...", "seconds": <given>, "characters": [{{"id": "...", "at": "<mark>",
+"facing": "camera", "mood": "calm"}}], "actions": [{{"who": "...", "do": "...", "target": "...", "value": "...",
+"start": 0.0, "end": 1.0}}], "camera": {{"move": "...", "subject": "<character id>", "framing": "...", "angle": "..."}},
+"events": [{{"type": "...", "at": 0.0}}]}} ]}}"""
+
+
+def plan_prompt(ep: dict, lengths: list[float], ids: dict[str, str], cat: dict) -> str:
+    sets = "\n".join(f"- {name}: {', '.join(m for m in marks if m != 'camera_front')}" for name, marks in cat["sets"].items())
+    beats = "\n".join(
+        f"{i + 1}. seconds={lengths[i]:.2f} | narration: {b['narration']} | shot idea: {json.dumps(b.get('shot', {}), ensure_ascii=False)}"
+        for i, b in enumerate(ep["beats"]))
+    return PLAN_PROMPT.format(
+        sets=sets, chars=", ".join(f"{v} ({k})" for k, v in ids.items()),
+        actions="; ".join(f"{k}: {v}" for k, v in shotspec.ACTIONS.items()), moods=", ".join(shotspec.MOODS),
+        reactions=", ".join(shotspec.REACTIONS), moves=", ".join(shotspec.MOVES), framings=", ".join(shotspec.FRAMINGS),
+        angles=", ".join(shotspec.ANGLES), events=", ".join(shotspec.EVENTS), beats=beats)
+
+
+def _parse(answer: str) -> list:
+    text = re.sub(r"^```\w*\s*|\s*```$", "", answer.strip())
+    data = json.loads(text)
+    return data["shots"] if isinstance(data, dict) else data
+
+
+def plan_shots(ep: dict, lengths: list[float], ids: dict[str, str], cat: dict, llm=None) -> tuple[list[dict], dict]:
+    """One shot list per beat. Returns (shots, report): how many came from the planner and how many are stand-ins."""
+    planned = []
+    if llm is not None:
+        try:
+            planned = _parse(llm.complete(plan_prompt(ep, lengths, ids, cat)))
+        except Exception as e:  # any planner failure: every shot falls back
+            print(f"shot planner failed ({type(e).__name__}); using stand-in shots", flush=True)
+    marks = {n: list(m) for n, m in cat["sets"].items()}
+    shots, report, prev_set = [], {"planned": 0, "stand_ins": 0, "problems": []}, None
+    for i, beat in enumerate(ep["beats"]):
+        shot = planned[i] if i < len(planned) and isinstance(planned[i], dict) else None
+        if shot is not None:
+            shot.update({"seconds": round(lengths[i], 3), "fps": FPS, "size": [1080, 1920]})
+            for a in shot.get("actions", []):  # stretch or clip the planner's times into this beat's real length
+                if isinstance(a, dict) and isinstance(a.get("end"), (int, float)):
+                    a["end"] = min(a["end"], lengths[i])
+                    a["start"] = min(a.get("start", 0), max(0.0, a["end"] - 0.3))
+            shot["events"] = [e for e in shot.get("events", []) if isinstance(e, dict) and isinstance(e.get("at"), (int, float))
+                              and 0 <= e["at"] < lengths[i]]
+            problems = shotspec.validate(shot, marks, {v: 1 for v in ids.values()})
+        if shot is None or problems:
+            report["problems"].append({"beat": i + 1, "problems": problems if shot is not None else ["not planned"]})
+            shot = fallback_shot(beat, lengths[i], ids, cat, prev_set)
+            report["stand_ins"] += 1
+        else:
+            report["planned"] += 1
+        prev_set = shot["set"]
+        shots.append(shot)
+    return shots, report
+
+
+# ---------- rendering and assembly ----------
+
+def render_shots(shots: list[dict], work: Path, scale: int, step: int, engine: str) -> list[Path]:
+    """Render every shot with one Blender run and encode each as a clip of exactly its length."""
+    episode = work / "shots.json"
+    episode.write_text(json.dumps({"shots": shots}, indent=1), encoding="utf-8")
+    frames_dir = work / "frames"
+    cmd = [blender_exe(), "-b", "--factory-startup", "--python", str(BLENDER_DIR / "render_shot.py"), "--",
+           "--spec", str(episode), "--out", str(frames_dir), "--scale", str(scale), "--step", str(step), "--engine", engine]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") as p:
+        for line in p.stdout:
+            if line.startswith(("SHOT ", "Shot ", "  - ", "DONE")) or "came out dark" in line or "Error" in line:
+                print(line.rstrip(), flush=True)
+    if p.returncode:
+        raise RuntimeError(f"Blender failed with exit code {p.returncode}")
+    clips = []
+    for n, shot in enumerate(shots, 1):
+        folder = frames_dir / f"shot{n:02d}" if len(shots) > 1 else frames_dir
+        clip = work / f"shot{n:02d}.mp4"
+        pattern = sorted(folder.glob("frame_*.png"))
+        listing = folder / "frames.txt"  # concat list: each rendered frame held for `step` frames
+        listing.write_text("".join(f"file '{f.as_posix()}'\nduration {step / FPS:.6f}\n" for f in pattern)
+                           + (f"file '{pattern[-1].as_posix()}'\n" if pattern else ""), encoding="utf-8")
+        r = subprocess.run([ffmpeg_exe(), "-y", "-nostdin", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
+                            "-vf", f"scale=1080:1920:flags=lanczos,fps={FPS}", "-t", f"{shot['seconds']:.3f}",
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", str(clip)], capture_output=True, text=True)
+        if r.returncode:
+            raise RuntimeError("encoding a shot failed: " + r.stderr[-300:])
+        clips.append(clip)
+    return clips
+
+
+def make_episode(ep: dict, series: dict, profile, voice, out_dir: Path, cache: Path, llm, scale: int, step: int, engine: str) -> dict:
+    t0 = time.time()
+    work = out_dir / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    cat = catalogue()
+    ids = cast_ids(series, cat["characters"])
+    if not ids:
+        raise RuntimeError("none of the series' characters exists in the 3D system")
+    texts = [split_sentences(b["narration"]) for b in ep["beats"]]
+    narr = narrate(voice, texts, work, cache / "voice")
+    spoken, starts, paths, gaps, speech_end = timeline(narr, ep["beats"])
+    total = speech_end + CTA_SECONDS
+    ends = starts[1:] + [total]
+    lengths = [b - a for a, b in zip(starts, ends)]
+    raw, loud = work / "narration_raw.wav", work / "narration.wav"
+    join_wavs(paths, gaps, raw)
+    normalise(raw, loud)
+    shots, report = plan_shots(ep, lengths, ids, cat, llm)
+    (out_dir / "shots.json").write_text(json.dumps({"shots": shots}, indent=1), encoding="utf-8")
+    print(f"planned {report['planned']} shots, {report['stand_ins']} stand-ins", flush=True)
+    t_render = time.time()
+    clips = render_shots(shots, work, scale, step, engine)
+    render_seconds = time.time() - t_render
+    ass = add_title_cards(karaoke_ass(spoken, 0.0, total, vertical=True), ep["hook"], min(HOOK_SECONDS, starts[1] if len(starts) > 1 else total), total)
+    final = work / "episode.mp4"
+    render_window(loud, 0.0, total, [Shot(a, b, c) for a, b, c in zip(starts, ends, clips)], [], ass, final, vertical=True)
+    shutil.copyfile(final, out_dir / "episode.mp4")
+    return {"title": ep["title"], "seconds": round(total, 1), "shots": len(shots), "plan": report, "voice": narr.info(),
+            "render_seconds": round(render_seconds), "scale": scale, "step": step, "engine": engine,
+            "wall_seconds": round(time.time() - t0)}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m autopilot.story3d")
+    ap.add_argument("--profile", default="lighthouse-tales")
+    ap.add_argument("--out", type=Path, default=Path("out") / "story3d")
+    ap.add_argument("--cache", type=Path, default=Path("cache"))
+    ap.add_argument("--premise", default="")
+    ap.add_argument("--continue-with", choices=["A", "B"], dest="choice")
+    ap.add_argument("--script", type=Path, help="render this script.json instead of calling the writer")
+    ap.add_argument("--scale", type=int, default=50, help="render size in percent of 1080x1920 (upscaled after)")
+    ap.add_argument("--step", type=int, default=2, help="render every Nth frame: 2 = animation on twos, half the time")
+    ap.add_argument("--engine", choices=("eevee", "cycles"), default="eevee")
+    args = ap.parse_args(argv)
+    load_env()
+    profile = load_profile(args.profile)
+    series = load_series(PROFILES / args.profile)
+    key = os.environ.get("GEMINI_API_KEY")
+    if args.script:
+        ep = json.loads(args.script.read_text(encoding="utf-8"))
+    else:
+        if not key:
+            print("Missing environment variable: GEMINI_API_KEY", file=sys.stderr)
+            return 2
+        writer = GeminiLLM(key, os.environ.get("GEMINI_WRITER_MODEL", WRITER_MODEL), waits=())
+        chosen = (series["episodes"][-1], args.choice) if args.choice else None
+        ep = write_episode(writer, profile, series, args.premise, chosen)
+        if chosen:
+            ep["continues"] = [chosen[0]["number"], chosen[1]]
+    planner = GeminiLLM(key, os.environ.get("GEMINI_MODEL", "gemini-flash-lite-latest")) if key else None
+    out_dir = args.out / f"ep{ep.get('number', 1)}-{slug(ep['title'])}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "script.json").write_text(json.dumps(ep, indent=1, ensure_ascii=False), encoding="utf-8")
+    meta = make_episode(ep, series, profile, make_voice(profile), out_dir, args.cache, planner, args.scale, args.step, args.engine)
+    (out_dir / "metadata.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8")
+    print(json.dumps(meta))
+    print(f"Package: {out_dir}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

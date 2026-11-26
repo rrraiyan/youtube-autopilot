@@ -1,0 +1,19 @@
+{
+  "set": "stairs",
+  "seconds": 6.0,
+  "fps": 24,
+  "size": [1080, 1920],
+  "characters": [
+    {"id": "tom", "at": "stairs_foot", "facing": "camera", "mood": "curious"},
+    {"id": "elias", "at": "landing", "facing": "tom", "mood": "calm"}
+  ],
+  "actions": [
+    {"who": "tom", "do": "point", "target": "bell", "start": 0.8, "end": 3.2},
+    {"who": "tom", "do": "look_at", "target": "bell", "start": 0.6, "end": 3.0},
+    {"who": "elias", "do": "look_at", "target": "bell", "start": 1.6, "end": 4.2},
+    {"who": "elias", "do": "mood", "value": "worried", "start": 2.0, "end": 6.0},
+    {"who": "tom", "do": "look_at", "target": "elias", "start": 3.4, "end": 6.0}
+  ],
+  "camera": {"move": "static", "subject": "tom", "framing": "medium", "angle": "over_shoulder"},
+  "events": [{"type": "lamp_flicker", "at": 2.5}]
+}

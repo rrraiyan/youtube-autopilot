@@ -1,0 +1,18 @@
+{
+  "set": "lamp_room",
+  "seconds": 7.0,
+  "fps": 24,
+  "size": [1080, 1920],
+  "characters": [
+    {"id": "elias", "at": "door", "facing": "camera", "mood": "calm"}
+  ],
+  "actions": [
+    {"who": "elias", "do": "walk_to", "target": "window", "start": 0.3, "end": 3.6},
+    {"who": "elias", "do": "look_at", "target": "window", "start": 3.6, "end": 4.6},
+    {"who": "elias", "do": "mood", "value": "surprised", "start": 4.6, "end": 7.0},
+    {"who": "elias", "do": "react", "value": "startle", "start": 4.6, "end": 5.2},
+    {"who": "elias", "do": "turn_to", "target": "camera", "start": 5.0, "end": 6.0}
+  ],
+  "camera": {"move": "push_in", "subject": "elias", "framing": "medium", "angle": "front"},
+  "events": [{"type": "lightning", "at": 4.6}]
+}

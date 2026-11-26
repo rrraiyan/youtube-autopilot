@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import re
+import threading
 from pathlib import Path
 
 import httpx
@@ -35,7 +36,7 @@ def country_names(cache_dir: Path, client: httpx.Client) -> dict[str, dict]:
         if not path.exists():
             r = get(client, DATA_URL)
             cache_dir.mkdir(parents=True, exist_ok=True)
-            part = path.with_name(path.name + ".part")
+            part = path.with_name(path.name + f".{threading.get_ident()}.part")
             part.write_bytes(r.content)
             part.replace(path)
         names: dict[str, dict] = {}

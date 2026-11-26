@@ -32,26 +32,34 @@ MAX_LOOK = 16  # candidates looked at per choice: a second batch only when no it
 PREVIEW_WORKERS = 8
 PREVIEW_TIMEOUT = 10.0  # seconds per preview request
 STATS = {"scored": 0, "rejected": 0, "unjudged": 0}  # candidates looked at in this run, those turned away, those with no usable preview
+_LOCK = threading.Lock()  # guards the first model load and the STATS updates (never held while scoring)
 _state: dict = {}  # "model" -> (model, preprocess, tokenizer) once loaded, or None after a failed load
 
 
 def _load():
-    if "model" not in _state:
-        try:
-            import open_clip
-            import torch
+    with _LOCK:
+        if "model" not in _state:
+            try:
+                import open_clip
+                import torch
 
-            model, _, preprocess = open_clip.create_model_and_transforms(
-                MODEL, pretrained=WEIGHTS, cache_dir=str(MODELS_DIR)
-            )
-            model.eval()
-            _state["model"] = (model, preprocess, open_clip.get_tokenizer(MODEL), torch)
-        except Exception as e:  # missing package, no network, corrupt download
-            reason = f"{type(e).__name__}: {e}"[:300]
-            print(f"WARNING: picture relevance model not available ({reason}); pictures are chosen by word matching only, unscored.")
-            _state["model"] = None
-            _state["reason"] = reason
-    return _state["model"]
+                model, _, preprocess = open_clip.create_model_and_transforms(
+                    MODEL, pretrained=WEIGHTS, cache_dir=str(MODELS_DIR)
+                )
+                model.eval()
+                _state["model"] = (model, preprocess, open_clip.get_tokenizer(MODEL), torch)
+            except Exception as e:  # missing package, no network, corrupt download
+                reason = f"{type(e).__name__}: {e}"[:300]
+                print(f"WARNING: picture relevance model not available ({reason}); pictures are chosen by word matching only, unscored.")
+                _state["model"] = None
+                _state["reason"] = reason
+        return _state["model"]
+
+
+def _count(**deltas: int) -> None:
+    with _LOCK:
+        for k, v in deltas.items():
+            STATS[k] += v
 
 
 def status() -> dict:
@@ -123,7 +131,8 @@ def frame_of(video: Path, at: float) -> bytes | None:
 
 
 def reset_stats() -> None:
-    STATS.update(scored=0, rejected=0, unjudged=0)
+    with _LOCK:
+        STATS.update(scored=0, rejected=0, unjudged=0)
 
 
 def _preview(url: str, cache_dir: Path, client: httpx.Client) -> Path | None:
@@ -155,7 +164,7 @@ def _without_text_pictures(text: str, passing: list[tuple[int, float]], previews
     if probe is None:
         return passing
     kept = [(n, x) for (n, x), t in zip(passing, probe) if not t > x]
-    STATS["rejected"] += len(passing) - len(kept)
+    _count(rejected=len(passing) - len(kept))
     return kept
 
 
@@ -165,22 +174,20 @@ def _look(text: str, items: list, preview_of, cache_dir: Path, client: httpx.Cli
         previews = list(pool.map(lambda i: _preview(preview_of(i), cache_dir, client), items))
     have = [n for n, p in enumerate(previews) if p is not None]
     if not have:
-        STATS["unjudged"] += len(items)
+        _count(unjudged=len(items))
         return [], list(items)
     scores = score(text, [previews[n] for n in have])
     if scores is None and len(have) > 1:  # one unreadable preview must not switch the check off for the others
         scores = [(score(text, [previews[n]]) or [None])[0] for n in have]
         scores = None if all(x is None for x in scores) else scores
     if scores is None:
-        STATS["unjudged"] += len(items)
+        _count(unjudged=len(items))
         return [], list(items)
     by_item: list[float | None] = [None] * len(items)
     for n, x in zip(have, scores):
         by_item[n] = x
     judged = [x for x in by_item if x is not None]
-    STATS["scored"] += len(judged)
-    STATS["rejected"] += sum(x < MIN_RELEVANCE for x in judged)
-    STATS["unjudged"] += len(items) - len(judged)
+    _count(scored=len(judged), rejected=sum(x < MIN_RELEVANCE for x in judged), unjudged=len(items) - len(judged))
     passing = _without_text_pictures(text, [(n, x) for n, x in enumerate(by_item) if x is not None and x >= MIN_RELEVANCE], previews)
     return [(items[n], x) for n, x in passing], [i for i, x in zip(items, by_item) if x is None]
 

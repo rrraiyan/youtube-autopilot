@@ -10,6 +10,7 @@ Tested against the real service on 2026-11-19 (1024x1024 JPEG). The token is nev
 import base64
 import hashlib
 import io
+import threading
 from pathlib import Path
 
 import httpx
@@ -45,7 +46,7 @@ def generate(prompt: str, cache_dir: Path, client: httpx.Client, account_id: str
         # shortcut: a fixed strip; upgrade to text detection if watermarks show up elsewhere
         image = image.crop((0, 0, image.width, round(image.height * (1 - TRIM))))
         path.parent.mkdir(parents=True, exist_ok=True)
-        part = path.with_name(path.name + ".part")
+        part = path.with_name(path.name + f".{threading.get_ident()}.part")
         image.save(part, "JPEG", quality=92)
         part.replace(path)
         return path

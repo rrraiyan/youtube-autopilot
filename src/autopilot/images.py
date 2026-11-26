@@ -9,6 +9,7 @@ import html
 import json
 import re
 import time
+import threading
 from pathlib import Path
 
 import httpx
@@ -139,7 +140,7 @@ def pick_image(
                 d = get(client, record["url"])
                 d.raise_for_status()
                 cache_dir.mkdir(parents=True, exist_ok=True)
-                part = path.with_name(path.name + ".part")
+                part = path.with_name(path.name + f".{threading.get_ident()}.part")
                 part.write_bytes(d.content)
                 part.replace(path)
             return Clip(

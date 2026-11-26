@@ -93,3 +93,52 @@ def test_failed_load_warns_loudly_and_status_says_why(monkeypatch, capsys):
 def test_status_is_available_when_the_model_loads(monkeypatch):
     monkeypatch.setattr(relevance, "_state", {"model": object()})
     assert relevance.status() == {"available": True}
+
+
+def test_concurrent_first_load_creates_the_model_once(monkeypatch):
+    import sys
+    import threading
+    import time
+    import types
+
+    calls = []
+
+    class FakeModel:
+        def eval(self):
+            pass
+
+    def create(*a, **k):
+        calls.append(1)
+        time.sleep(0.2)
+        return FakeModel(), None, None
+
+    fake_clip = types.SimpleNamespace(create_model_and_transforms=create, get_tokenizer=lambda m: None)
+    monkeypatch.setitem(sys.modules, "open_clip", fake_clip)
+    monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))
+    monkeypatch.setattr(relevance, "_state", {})
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(relevance._load())) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(calls) == 1
+    assert results[0] is results[1] and results[0] is not None
+
+
+def test_stats_updates_from_threads_are_not_lost():
+    import threading
+
+    relevance.reset_stats()
+
+    def work():
+        for _ in range(20000):
+            relevance._count(scored=1)
+
+    threads = [threading.Thread(target=work) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert relevance.STATS["scored"] == 80000
+    relevance.reset_stats()

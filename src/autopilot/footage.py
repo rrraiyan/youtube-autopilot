@@ -2,6 +2,7 @@ import hashlib
 import json
 import re
 import time
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,7 +40,7 @@ def find_clip(query: str, min_seconds: float, cache_dir: Path, api_key: str, cli
                 d = client.get(best["link"])
                 d.raise_for_status()
                 cache_dir.mkdir(parents=True, exist_ok=True)
-                part = path.with_name(path.name + ".part")
+                part = path.with_name(path.name + f".{threading.get_ident()}.part")
                 part.write_bytes(d.content)
                 part.replace(path)
             return Clip(path, page_url=video["url"], author=video["user"]["name"])
@@ -77,7 +78,7 @@ def find_clip_pixabay(query: str, min_seconds: float, cache_dir: Path, api_key: 
                 d = client.get(best["url"])
                 d.raise_for_status()
                 cache_dir.mkdir(parents=True, exist_ok=True)
-                part = path.with_name(path.name + ".part")
+                part = path.with_name(path.name + f".{threading.get_ident()}.part")
                 part.write_bytes(d.content)
                 part.replace(path)
             return Clip(path, page_url=hit["pageURL"], author=hit["user"])
@@ -209,7 +210,7 @@ def pick_clip(
                 d = client.get(c.url)
                 d.raise_for_status()
                 cache_dir.mkdir(parents=True, exist_ok=True)
-                part = path.with_name(path.name + ".part")
+                part = path.with_name(path.name + f".{threading.get_ident()}.part")
                 part.write_bytes(d.content)
                 part.replace(path)
             return Clip(path, page_url=c.page_url, author=c.author, seconds=c.seconds, tags=frozenset(c.tags))

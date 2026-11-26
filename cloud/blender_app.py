@@ -43,19 +43,19 @@ app = modal.App("autopilot-3d", image=image)
 
 @app.function(cpu=4, memory=8192, timeout=3600)
 def render_frames(spec_json: str, first: int, last: int, engine: str = "cycles", scale: int = 100,
-                  samples: int = 32, time_limit: float = 0.0) -> list:
+                  samples: int = 32, time_limit: float = 0.0, step: int = 1, tag: int = 0) -> list:
     """Render frames first..last of one shot; returns [(frame, png bytes)]."""
     work = Path(tempfile.mkdtemp())
     (work / "shot.json").write_text(spec_json, encoding="utf-8")
     cmd = [BLENDER, "-b", "--factory-startup", "--python", "/root/blender/render_shot.py", "--",
            "--spec", str(work / "shot.json"), "--out", str(work / "frames"), "--first", str(first),
            "--last", str(last), "--engine", engine, "--scale", str(scale), "--samples", str(samples),
-           "--time-limit", str(time_limit)]
+           "--time-limit", str(time_limit), "--step", str(step)]
     r = subprocess.run(cmd, capture_output=True, text=True)
     print(r.stdout[-3000:], r.stderr[-2000:])
     if r.returncode != 0:
         raise RuntimeError(f"Blender failed on frames {first}-{last} (exit {r.returncode})")
-    return [(int(p.stem.split("_")[1]), p.read_bytes()) for p in sorted((work / "frames").glob("frame_*.png"))]
+    return [(tag, int(p.stem.split("_")[1]), p.read_bytes()) for p in sorted((work / "frames").glob("frame_*.png"))]
 
 
 @app.function()
@@ -93,7 +93,7 @@ def main(spec: str, out: str = "", chunk: int = 12, engine: str = "cycles", scal
     jobs = [(text, a, b, engine, scale, samples, time_limit) for a, b in chunks]
     n = 0
     for result in render_frames.starmap(jobs, order_outputs=False):
-        for frame, png in result:
+        for _tag, frame, png in result:
             (frames_dir / f"frame_{frame:04d}.png").write_bytes(png)
             n += 1
         print(f"  {n}/{total} frames back", flush=True)
@@ -106,3 +106,40 @@ def main(spec: str, out: str = "", chunk: int = 12, engine: str = "cycles", scal
                     "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-movflags", "+faststart", str(mp4)],
                    check=True)
     print(f"Wrote {mp4}  (render {t1 - t0:.0f}s, encode {time.time() - t1:.0f}s)")
+
+
+@app.local_entrypoint()
+def episode(shots: str, frames_dir: str, fps: int = 24, chunk: int = 12, engine: str = "cycles", scale: int = 50,
+            step: int = 2, samples: int = 16):
+    """Render every shot of an episode file ({"shots": [...]}) at once into frames_dir/shotNN/frame_NNNN.png.
+
+    Used by `python -m autopilot.story3d --cloud`. Frames already on disk are skipped, so a re-run resumes.
+    chunk must be a multiple of step, so every container starts on a frame the step would render.
+    """
+    t0 = time.time()
+    chunk = max(step, chunk // step * step)
+    shot_list = json.loads(Path(shots).read_text(encoding="utf-8"))["shots"]
+    jobs, wanted = [], {}
+    for n, shot in enumerate(shot_list, 1):
+        folder = Path(frames_dir) / f"shot{n:02d}"
+        folder.mkdir(parents=True, exist_ok=True)
+        total = int(round(shot["seconds"] * fps))
+        wanted[n] = len(range(1, total + 1, step))
+        text = json.dumps(shot)
+        for a in range(1, total + 1, chunk):
+            b = min(a + chunk - 1, total)
+            if all((folder / f"frame_{f:04d}.png").is_file() for f in range(a, b + 1, step)):
+                continue
+            jobs.append((text, a, b, engine, scale, samples, 0.0, step, n))
+    print(f"{len(shot_list)} shots, {len(jobs)} cloud jobs ({engine}, {samples} samples, {scale}%, step {step})...", flush=True)
+    got = 0
+    for result in render_frames.starmap(jobs, order_outputs=False):
+        for n, frame, png in result:
+            (Path(frames_dir) / f"shot{n:02d}" / f"frame_{frame:04d}.png").write_bytes(png)
+            got += 1
+        print(f"  {got} frames back", flush=True)
+    for n, want in wanted.items():
+        have = len(list((Path(frames_dir) / f"shot{n:02d}").glob("frame_*.png")))
+        if have < want:
+            raise SystemExit(f"shot {n}: only {have}/{want} frames came back")
+    print(f"CLOUD DONE in {time.time() - t0:.0f}s", flush=True)

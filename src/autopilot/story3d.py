@@ -3,6 +3,7 @@
     python -m autopilot.story3d --premise "..."                  # write, voice, plan, render, assemble
     python -m autopilot.story3d --script out/story3d/ep1-x/script.json   # re-render a written episode
     python -m autopilot.story3d ... --scale 40 --step 2           # faster: smaller frames, animation on twos
+    python -m autopilot.story3d ... --cloud                       # render the shots on Modal, all at once
 
 The episode writer, voice, timing and captions are story mode's own (autopilot.story); only the pictures change:
 1. The voice is recorded first, so every beat's length is known.
@@ -21,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from autopilot.captions import karaoke_ass
@@ -178,14 +180,32 @@ def plan_shots(ep: dict, lengths: list[float], ids: dict[str, str], cat: dict, l
 
 # ---------- rendering and assembly ----------
 
-def render_shots(shots: list[dict], work: Path, scale: int, step: int, engine: str, tries: int = 3) -> list[Path]:
+def render_shots_cloud(shots: list[dict], work: Path, scale: int, step: int, engine: str, samples: int) -> None:
+    """Render every shot on Modal (cloud/blender_app.py::episode), all at once. Frames land in work/frames/shotNN."""
+    frames_dir = work / "frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    listing = work / "cloud_shots.json"
+    listing.write_text(json.dumps({"shots": shots}, indent=1), encoding="utf-8")
+    uv = shutil.which("uv") or "uv"
+    cmd = [uv, "run", "--with", "modal", "--with", "imageio-ffmpeg", "modal", "run", str(ROOT / "cloud" / "blender_app.py") + "::episode",
+           "--shots", str(listing), "--frames-dir", str(frames_dir), "--scale", str(scale), "--step", str(step),
+           "--engine", engine, "--samples", str(samples)]
+    r = subprocess.run(cmd, cwd=ROOT, env={**os.environ, "PYTHONUTF8": "1"})
+    if r.returncode:
+        raise RuntimeError(f"the cloud render failed (exit {r.returncode}); run the same command again to resume")
+
+
+def render_shots(shots: list[dict], work: Path, scale: int, step: int, engine: str, tries: int = 3, cloud: bool = False,
+                 samples: int = 16, jobs: int = 1) -> list[Path]:
     """Render every shot (one Blender run per shot) and encode each as a clip of exactly its length.
 
     Blender can crash on this laptop's graphics driver; a crash loses only the frame in progress: the shot is run
     again, keeping the frames already on disk.
     """
     frames_dir = work / "frames"
-    for n, shot in enumerate(shots, 1):
+    if cloud:
+        render_shots_cloud(shots, work, scale, step, engine, samples)
+    def one(n: int, shot: dict) -> None:
         folder = frames_dir / f"shot{n:02d}"
         spec_file = folder / "spec.json"
         folder.mkdir(parents=True, exist_ok=True)
@@ -193,7 +213,7 @@ def render_shots(shots: list[dict], work: Path, scale: int, step: int, engine: s
         expected = len(range(1, int(round(shot["seconds"] * FPS)) + 1, max(1, step)))
         cmd = [blender_exe(), "-b", "--factory-startup", "--python", str(BLENDER_DIR / "render_shot.py"), "--",
                "--spec", str(spec_file), "--out", str(folder), "--scale", str(scale), "--step", str(step),
-               "--engine", engine, "--skip-existing"]
+               "--engine", engine, "--samples", str(samples), "--skip-existing"]
         t0 = time.time()
         for attempt in range(1, tries + 1):
             r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -206,6 +226,11 @@ def render_shots(shots: list[dict], work: Path, scale: int, step: int, engine: s
         else:
             raise RuntimeError(f"shot {n} did not finish after {tries} tries")
         print(f"SHOT {n}/{len(shots)} done in {time.time() - t0:.0f}s", flush=True)
+
+    if not cloud:  # several Blender runs at once use more of the processor; shots are independent
+        with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+            for f in [pool.submit(one, n, shot) for n, shot in enumerate(shots, 1)]:
+                f.result()
     clips = []
     for n, shot in enumerate(shots, 1):
         folder = frames_dir / f"shot{n:02d}"
@@ -223,7 +248,8 @@ def render_shots(shots: list[dict], work: Path, scale: int, step: int, engine: s
     return clips
 
 
-def make_episode(ep: dict, series: dict, profile, voice, out_dir: Path, cache: Path, llm, scale: int, step: int, engine: str) -> dict:
+def make_episode(ep: dict, series: dict, profile, voice, out_dir: Path, cache: Path, llm, scale: int, step: int, engine: str,
+                 cloud: bool = False, samples: int = 16, jobs: int = 1) -> dict:
     t0 = time.time()
     work = out_dir / "work"
     work.mkdir(parents=True, exist_ok=True)
@@ -248,14 +274,14 @@ def make_episode(ep: dict, series: dict, profile, voice, out_dir: Path, cache: P
     (out_dir / "shots.json").write_text(json.dumps({"shots": shots}, indent=1), encoding="utf-8")
     print(f"planned {report['planned']} shots, {report['stand_ins']} stand-ins", flush=True)
     t_render = time.time()
-    clips = render_shots(shots, work, scale, step, engine)
+    clips = render_shots(shots, work, scale, step, engine, cloud=cloud, samples=samples, jobs=jobs)
     render_seconds = time.time() - t_render
     ass = add_title_cards(karaoke_ass(spoken, 0.0, total, vertical=True), ep["hook"], min(HOOK_SECONDS, starts[1] if len(starts) > 1 else total), total)
     final = work / "episode.mp4"
     render_window(loud, 0.0, total, [Shot(a, b, c) for a, b, c in zip(starts, ends, clips)], [], ass, final, vertical=True)
     shutil.copyfile(final, out_dir / "episode.mp4")
     return {"title": ep["title"], "seconds": round(total, 1), "shots": len(shots), "plan": report, "voice": narr.info(),
-            "render_seconds": round(render_seconds), "scale": scale, "step": step, "engine": engine,
+            "render_seconds": round(render_seconds), "scale": scale, "step": step, "engine": engine, "cloud": cloud,
             "wall_seconds": round(time.time() - t0)}
 
 
@@ -269,8 +295,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--script", type=Path, help="render this script.json instead of calling the writer")
     ap.add_argument("--scale", type=int, default=50, help="render size in percent of 1080x1920 (upscaled after)")
     ap.add_argument("--step", type=int, default=2, help="render every Nth frame: 2 = animation on twos, half the time")
-    ap.add_argument("--engine", choices=("eevee", "cycles"), default="eevee")
+    ap.add_argument("--engine", choices=("eevee", "cycles"), default=None, help="default: eevee here, cycles with --cloud")
+    ap.add_argument("--cloud", action="store_true", help="render the shots on Modal (needs `modal setup` once); re-run to resume")
+    ap.add_argument("--samples", type=int, default=16, help="quality of each frame")
+    ap.add_argument("--jobs", type=int, default=1, help="shots rendered at the same time on this PC (not with --cloud)")
     args = ap.parse_args(argv)
+    args.engine = args.engine or ("cycles" if args.cloud else "eevee")
     load_env()
     profile = load_profile(args.profile)
     series = load_series(PROFILES / args.profile)
@@ -290,7 +320,8 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = args.out / f"ep{ep.get('number', 1)}-{slug(ep['title'])}"
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "script.json").write_text(json.dumps(ep, indent=1, ensure_ascii=False), encoding="utf-8")
-    meta = make_episode(ep, series, profile, make_voice(profile), out_dir, args.cache, planner, args.scale, args.step, args.engine)
+    meta = make_episode(ep, series, profile, make_voice(profile), out_dir, args.cache, planner, args.scale, args.step, args.engine,
+                        args.cloud, args.samples, args.jobs)
     (out_dir / "metadata.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(meta))
     print(f"Package: {out_dir}")

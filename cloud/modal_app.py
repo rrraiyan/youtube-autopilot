@@ -53,7 +53,15 @@ def render_many(jobs) -> None:
     print(f"Rendering {len(jobs)} videos in {len(jobs)} containers...", flush=True)
     for done in render_one.map(jobs, order_outputs=False):
         print(f"  rendered {Path(done).name}", flush=True)
-    out_vol.reload()
+    # shortcut: renders are serialised by _RENDER_LOCK because Volume.reload fails while files are open; overlapping renders needs per-branch volumes.
+    for attempt in range(3):
+        try:
+            out_vol.reload()
+            break
+        except Exception:
+            if attempt == 2:
+                raise
+            time.sleep(2)
 
 
 @app.function(cpu=8, memory=16384, timeout=3600, volumes={"/vol/cache": cache_vol, "/vol/out": out_vol},

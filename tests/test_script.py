@@ -149,3 +149,9 @@ def test_edit_that_fixes_one_bad_quote_but_breaks_a_good_one_is_dropped():
     broken = good_script("Edited")
     broken.sections[1].claims[0].quote = "miners built it with invisible dragons"
     assert edit_script(bad, "p", "p", FakeLLM([json.dumps(broken.to_dict())]), QUOTED) is bad
+
+
+def test_shots_rule_tells_the_writer_to_name_the_place():
+    llm = FakeLLM([json.dumps(script_dict())])
+    write_script("black holes", SOURCES, "playbook", llm)
+    assert "Pantheon Rome dome" in llm.prompts[0]

@@ -47,27 +47,39 @@ On Prangon's laptop (Intel Iris Xe, no separate graphics card) the fast renderer
   - The cause is likely the graphics driver: Blender reports "No Vulkan device found" and falls back to OpenGL. Unverified.
 - The room lights barely shade the floor, so soft shadow patches follow the feet instead.
 
-**In progress, on Prangon's laptop only (not committed yet):**
+- **Blender can crash** (exit 3221225477, an access violation) on the Intel graphics driver. `story3d` runs one Blender per shot with `--skip-existing`, so a crash loses only the frame in progress and is retried.
+- **Slow on this laptop:** about 20 seconds a frame at 40% size, mostly dark-frame retries. A 60-second episode would take about 4 hours. Neither the laptop nor the PC has a separate graphics card. Fast delivery needs the cloud (Modal, Cycles on CPUs, frames split across machines); that is untested.
+
+**Built (27 November 2026, all committed on `feat/animate-3d`):**
 - `blender/anim3d/`:
   - `spec.py`: the shot list and its checks;
   - `core.py`: shared helpers;
-  - `CONTRACT.md`: how the parts fit together;
-  - first drafts of `characters.py` (Elias and Tom), `sets.py` (lamp room, kitchen, stairs), `actions.py` (walk, turn, look, point, sit, moods) and `camera.py`.
-- `blender/render_shot.py`: one shot list in, frames out.
-- `blender/shots/*.json`: example shot lists.
-- `cloud/blender_app.py`: a Modal renderer.
+  - `CONTRACT.md`: how the parts fit;
+  - `sets.py`: lamp room, kitchen and stairs, with storm, rain, lightning, flicker, door and wind;
+  - `characters.py`: Elias and Tom, soft look, eyes, eyelids, brows, mouth and moods;
+  - `actions.py`: walk with planted feet, turn, look, point, sit, pick up, moods and reactions;
+  - `camera.py`: moves, framings, angles;
+  - `catalogue.json`: the sets, marks and characters, for code outside Blender.
+- `blender/render_shot.py`: a shot list or an episode in, PNG frames out. Options: `--step 2` (animation on twos), `--skip-existing` (resume), dark-frame retries.
+- `src/autopilot/story3d.py`, the episode command:
+  1. It uses story mode's writer, voice and captions.
+  2. One cheap AI call plans the 3D shots per beat. Each shot is checked; one that fails gets a safe stand-in.
+  3. It renders each shot in Blender and assembles `episode.mp4` with captions, the hook line and "A or B? Comment below".
+  - Run: `uv run python -m autopilot.story3d --premise "..." --scale 40 --step 2`. To re-render a written episode with its saved plan: `--script <folder>/script.json`.
+- `tests/test_story3d.py`: the planner and its stand-ins (3 tests pass).
+- `cloud/blender_app.py`: a Modal renderer draft, **never run** (no Modal sign-in yet).
 
-These were drafted in parallel and stopped part-way to save usage, so they are untested. They will be reviewed and committed once a shot list renders end to end.
+**Results so far:**
+- The single shot `blender/shots/lamp_room_window.json` rendered well: walk, surprised face, rain and lens glow. One mid-walk frame cut off the head.
+- First automatic episode, "The Invisible Climber":
+  - The writer and voice worked, and the planner made all 12 shots with **0 stand-ins**.
+  - Only shots 1 and 2 rendered before the owner stopped the run to move the work to the PC. The output is in `out/story3d/` on the laptop (not in git).
 
-**Not done yet (the plan agreed with the owner):**
-1. Turn the test into a module that takes a **shot list** (in) and gives **clips** (out):
-   - sets: lamp room, kitchen, stairs;
-   - characters: Elias and Tom, each defined once;
-   - actions: walk to, turn, look at, sit, point, react, mood;
-   - camera moves.
-2. **Cloud test on Modal.** Modal machines have no graphics card, so EEVEE may not run there. Try EEVEE in software mode, then Cycles on processors, with a shot's frames split across many machines (like `render_one.map` in `cloud/modal_app.py`). Measure time and cost per frame **before** relying on it.
-3. Story mode: the episode writer also writes the shot list; the voice timing sets each shot's length; Blender renders every shot in parallel; the existing pipeline adds voice, captions, music and reels.
-4. The first automatic episode, then the owner reviews it.
+**Next steps:**
+1. Set up on the owner's PC (`C:\Claude\Projects\youtube-autopilot`), which stays on and is reachable remotely. Copy `.env` by hand.
+2. Measure Cycles on the CPU against EEVEE on the PC, then try the Modal cloud renderer for speed.
+3. Continuity between shots (positions and props carried over), sound effects, and an automatic quality check (character in frame, no dark or frozen frames).
+4. Finish and review the first full episode.
 
 **Untouched on purpose:** `story.py`, `cloud/modal_app.py` and the other files Raiyan is changing. The connection point will be the shot list.
 

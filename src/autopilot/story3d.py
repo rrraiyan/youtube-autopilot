@@ -178,22 +178,37 @@ def plan_shots(ep: dict, lengths: list[float], ids: dict[str, str], cat: dict, l
 
 # ---------- rendering and assembly ----------
 
-def render_shots(shots: list[dict], work: Path, scale: int, step: int, engine: str) -> list[Path]:
-    """Render every shot with one Blender run and encode each as a clip of exactly its length."""
-    episode = work / "shots.json"
-    episode.write_text(json.dumps({"shots": shots}, indent=1), encoding="utf-8")
+def render_shots(shots: list[dict], work: Path, scale: int, step: int, engine: str, tries: int = 3) -> list[Path]:
+    """Render every shot (one Blender run per shot) and encode each as a clip of exactly its length.
+
+    Blender can crash on this laptop's graphics driver; a crash loses only the frame in progress: the shot is run
+    again, keeping the frames already on disk.
+    """
     frames_dir = work / "frames"
-    cmd = [blender_exe(), "-b", "--factory-startup", "--python", str(BLENDER_DIR / "render_shot.py"), "--",
-           "--spec", str(episode), "--out", str(frames_dir), "--scale", str(scale), "--step", str(step), "--engine", engine]
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") as p:
-        for line in p.stdout:
-            if line.startswith(("SHOT ", "Shot ", "  - ", "DONE")) or "came out dark" in line or "Error" in line:
-                print(line.rstrip(), flush=True)
-    if p.returncode:
-        raise RuntimeError(f"Blender failed with exit code {p.returncode}")
+    for n, shot in enumerate(shots, 1):
+        folder = frames_dir / f"shot{n:02d}"
+        spec_file = folder / "spec.json"
+        folder.mkdir(parents=True, exist_ok=True)
+        spec_file.write_text(json.dumps(shot, indent=1), encoding="utf-8")
+        expected = len(range(1, int(round(shot["seconds"] * FPS)) + 1, max(1, step)))
+        cmd = [blender_exe(), "-b", "--factory-startup", "--python", str(BLENDER_DIR / "render_shot.py"), "--",
+               "--spec", str(spec_file), "--out", str(folder), "--scale", str(scale), "--step", str(step),
+               "--engine", engine, "--skip-existing"]
+        t0 = time.time()
+        for attempt in range(1, tries + 1):
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            done = len(list(folder.glob("frame_*.png")))
+            if done >= expected:
+                break
+            print(f"shot {n}: Blender stopped (exit {r.returncode}) at {done}/{expected} frames; try {attempt + 1}", flush=True)
+            if "problems" in r.stdout:
+                raise RuntimeError(r.stdout[-600:])
+        else:
+            raise RuntimeError(f"shot {n} did not finish after {tries} tries")
+        print(f"SHOT {n}/{len(shots)} done in {time.time() - t0:.0f}s", flush=True)
     clips = []
     for n, shot in enumerate(shots, 1):
-        folder = frames_dir / f"shot{n:02d}" if len(shots) > 1 else frames_dir
+        folder = frames_dir / f"shot{n:02d}"
         clip = work / f"shot{n:02d}.mp4"
         pattern = sorted(folder.glob("frame_*.png"))
         listing = folder / "frames.txt"  # concat list: each rendered frame held for `step` frames
@@ -225,7 +240,11 @@ def make_episode(ep: dict, series: dict, profile, voice, out_dir: Path, cache: P
     raw, loud = work / "narration_raw.wav", work / "narration.wav"
     join_wavs(paths, gaps, raw)
     normalise(raw, loud)
-    shots, report = plan_shots(ep, lengths, ids, cat, llm)
+    saved = out_dir / "shots.json"
+    if saved.is_file() and [round(s["seconds"], 3) for s in json.loads(saved.read_text(encoding="utf-8"))["shots"]] == [round(x, 3) for x in lengths]:
+        shots, report = json.loads(saved.read_text(encoding="utf-8"))["shots"], {"planned": "reused", "stand_ins": 0, "problems": []}
+    else:
+        shots, report = plan_shots(ep, lengths, ids, cat, llm)
     (out_dir / "shots.json").write_text(json.dumps({"shots": shots}, indent=1), encoding="utf-8")
     print(f"planned {report['planned']} shots, {report['stand_ins']} stand-ins", flush=True)
     t_render = time.time()

@@ -32,6 +32,7 @@ def parse_args():
     ap.add_argument("--still", type=int, default=0, help="render only this frame")
     ap.add_argument("--engine", choices=("eevee", "cycles"), default="eevee")
     ap.add_argument("--time-limit", type=float, default=0.0, help="Cycles: most seconds per frame (0 = no limit)")
+    ap.add_argument("--skip-existing", action="store_true", help="keep frames already rendered (resume after a crash)")
     ap.add_argument("--step", type=int, default=1, help="render every Nth frame (2 = animation on twos, half the time)")
     ap.add_argument("--dark", type=float, default=0.03, help="EEVEE: re-render a frame darker than this (0 = off)")
     return ap.parse_args(argv)
@@ -120,6 +121,8 @@ def render_one(shot, out: Path, args, frames=None):
     out.mkdir(parents=True, exist_ok=True)
     if frames is None:
         frames = range(max(1, args.first), min(args.last or total, total) + 1, max(1, args.step))
+    if args.skip_existing:
+        frames = [f for f in frames if not (out / f"frame_{f:04d}.png").is_file()]
     render_frames(frames, out, args.engine == "eevee" and args.dark > 0, args.dark)
     (out / "shot.json").write_text(json.dumps(shot, indent=1), encoding="utf-8")
 

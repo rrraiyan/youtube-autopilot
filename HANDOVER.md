@@ -39,7 +39,7 @@ Rules for every cloud chat:
   - The writer and reels prompts now ask named descriptions to include the city or country ("Pantheon Rome dome"), so the existing rule that every name must be in a picture's tags keeps out a same-named place elsewhere.
 - The project grew from one YouTube explainer channel into a "content machine": explainers with standalone reels, animated story episodes, and (later) brand content, all driven by profiles. Plan and every owner decision: `docs/2026-11-26-content-machine-plan.md`.
 - Videos are now made in the cloud on Modal (CPU only), not on a laptop. See "Run it in the cloud".
-- Tests: full run with torch in progress (26 November, late night); see the next commit.
+- Tests: **400 passed, 2 skipped** on a full run with torch installed, in a cloud chat on 26 November (late night), at commit `aa0e54a` (`uv run --no-sync pytest -q -n auto`, 16 minutes). The two skips are the Kokoro voice tests, which need the optional `voice` extra. The final-review fixes after that (prompt wording, more text subjects, a comment) passed their focused tests (`test_relevance_gate`, `test_script`, `test_matching`: 61 passed; the reels prompt test passed).
 - Latest video: "Why Roman concrete outlasts modern concrete" (history), made on Modal with 5 reels. See the ledger. Nobody has watched it in full yet.
 - Story mode is built and tested with stand-in pictures, but no real episode exists yet: Cloudflare's free daily image allowance was used up.
 - Nothing is deployed or posted. The dashboard, GitHub cloud jobs and YouTube sign-in have never run for real.
@@ -166,6 +166,7 @@ From the 26 November work (newest first):
 - Story mode: no real episode yet; the Modal image may lack `transformers`/`opencv` for layered motion in the cloud; layered motion showed a "ghost head" artefact on stand-in stills.
 - Reels review fixes (missing-sentence issues reported, hook retry keeps one whole set, spelled-out numbers, stricter hook check, reel voice in metadata) are in and their tests pass, but no real video has been made with them yet.
 - Gemini TTS: time per 900-word call not re-measured (the code assumes about 40 s; timeout 180 s). Daily free limit unknown.
+- A named description with a place ("Pantheon Rome dome") now needs that place word in the picture's title or description. Local spellings ("Pantheon (Roma)") and Commons categories don't count, so a right photo can be missed and the shot falls back to stock, AI or a reused picture. Watch `picture_fallbacks` on the next run; the upgrade is adding Commons categories or place aliases to the record words (marked `# shortcut:` above `_fits` in `pipeline.py`).
 - The text-in-picture check is not calibrated. It may also drop a good picture that happens to show a lot of writing (a street full of shop signs, an engraving with a caption) when the description doesn't say so. Calibrate with `tools/calibrate_relevance.py` once pictures with text are labelled.
 
 Pictures and quality (19 November):

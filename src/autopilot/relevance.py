@@ -5,6 +5,7 @@ word matching. Nothing here raises.
 """
 import hashlib
 import io
+import re
 from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import threading
@@ -20,6 +21,10 @@ WEIGHTS = "laion2b_s34b_b79k"  # MIT licence on the model card; the open_clip co
 MODELS_DIR = Path(__file__).resolve().parents[2] / "cache" / "models"
 
 MIN_RELEVANCE = 0.20  # raw score; on 251 real shots it kept 182 of 182 right pictures and let 3 of 51 wrong ones through
+
+# shortcut: the text check compares two CLIP scores and is not calibrated; calibrate with tools/calibrate_relevance.py once pictures with text are labelled.
+TEXT_PROBE = "a picture of written words: a sign, a screen, a caption or a page of text"
+TEXT_SUBJECTS = frozenset("map sign signs scroll scrolls manuscript manuscripts inscription inscriptions letter letters book books newspaper poster document documents papyrus tablet tablets page pages text writing screen".split())
 
 Image = Path | bytes
 TOP = 8  # candidates scored per choice: the best by word match
@@ -140,6 +145,19 @@ def _preview(url: str, cache_dir: Path, client: httpx.Client) -> Path | None:
         return None
 
 
+def _without_text_pictures(text: str, passing: list[tuple[int, float]], previews: list) -> list[tuple[int, float]]:
+    """`passing` (item index, description score) pairs minus those whose preview looks more like writing than like `text`.
+    Skipped (all kept) when `text` is itself about text or the model gives no probe scores."""
+    if not passing or TEXT_SUBJECTS.intersection(re.findall(r"[a-z]+", text.lower())):
+        return passing
+    probe = score(TEXT_PROBE, [previews[n] for n, _ in passing])
+    if probe is None:
+        return passing
+    kept = [(n, x) for (n, x), t in zip(passing, probe) if not t > x]
+    STATS["rejected"] += len(passing) - len(kept)
+    return kept
+
+
 def gate(text: str, items: list, preview_of, cache_dir: Path, client: httpx.Client) -> list | None:
     """The items whose preview shows `text`, best score first (ties keep the given order).
 
@@ -169,5 +187,6 @@ def gate(text: str, items: list, preview_of, cache_dir: Path, client: httpx.Clie
     STATS["scored"] += len(judged)
     STATS["rejected"] += sum(x < MIN_RELEVANCE for x in judged)
     STATS["unjudged"] += len(items) - len(judged)
-    kept = sorted(((i, x) for i, x in zip(items, by_item) if x is not None and x >= MIN_RELEVANCE), key=lambda t: -t[1])
+    passing = _without_text_pictures(text, [(n, x) for n, x in enumerate(by_item) if x is not None and x >= MIN_RELEVANCE], previews)
+    kept = sorted(((items[n], x) for n, x in passing), key=lambda t: -t[1])
     return [i for i, _ in kept] + ([i for i, x in zip(items, by_item) if x is None] if kept else [])

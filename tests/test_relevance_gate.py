@@ -96,7 +96,7 @@ def test_choose_finder_passes_the_description(tmp_path, scorer, monkeypatch):
     monkeypatch.setattr(cli, "pixabay_candidates", lambda q, cache, key, client: [_cand(1, ["nile"])])
     find = cli.choose_finder({"PIXABAY_API_KEY": "k"}, tmp_path, _client())
     assert find("the Nile at dawn", {"nile"}, set()).path.name == "pixabay_1.mp4"
-    assert asked == ["the Nile at dawn"]
+    assert asked == ["the Nile at dawn", relevance.TEXT_PROBE]  # the description first, then the text check
 
 
 def test_maps_and_ai_pictures_are_not_scored(tmp_path, scorer, monkeypatch):
@@ -184,3 +184,54 @@ def test_metadata_carries_the_full_relevance_status(tmp_path, monkeypatch):
     write_package(tmp_path, script, [Source("http://a", "A", "t")], [], [], relevance={**relevance.STATS, **relevance.status()})
     meta = json.loads((tmp_path / "metadata.json").read_text(encoding="utf-8"))["relevance"]
     assert meta == {"scored": 0, "rejected": 0, "unjudged": 0, "available": False, "reason": "RuntimeError: boom"}
+
+
+@pytest.fixture
+def text_scorer(monkeypatch):
+    """Model "available"; scores come from {(text, preview path): value}. A text missing from the table gives None."""
+    table, asked = {}, []
+    monkeypatch.setattr(relevance, "_load", lambda: object())
+
+    def score(text, images):
+        asked.append(text)
+        values = [table.get((text, p.read_bytes().decode())) for p in images]
+        return None if None in values else values
+
+    monkeypatch.setattr(relevance, "score", score)
+    return table, asked
+
+
+def test_a_picture_that_looks_more_like_text_is_rejected(tmp_path, text_scorer):
+    table, asked = text_scorer
+    table.update({("a harbour", "/1.jpg"): 0.25, ("a harbour", "/2.jpg"): 0.25,
+                  (relevance.TEXT_PROBE, "/1.jpg"): 0.30, (relevance.TEXT_PROBE, "/2.jpg"): 0.18})
+    cands = [_cand(1, ["harbour"]), _cand(2, ["harbour"])]
+    gated = relevance.gate("a harbour", cands, lambda c: c.preview, tmp_path, _client())
+    assert [c.key for c in gated] == ["pixabay_2.mp4"]
+    assert asked == ["a harbour", relevance.TEXT_PROBE]
+    assert relevance.STATS == {"scored": 2, "rejected": 1, "unjudged": 0}
+
+
+def test_a_description_about_text_skips_the_text_check(tmp_path, text_scorer):
+    table, asked = text_scorer
+    table.update({("ancient scrolls in a library", "/1.jpg"): 0.25, (relevance.TEXT_PROBE, "/1.jpg"): 0.30})
+    gated = relevance.gate("ancient scrolls in a library", [_cand(1, ["scroll"])], lambda c: c.preview, tmp_path, _client())
+    assert [c.key for c in gated] == ["pixabay_1.mp4"]
+    assert asked == ["ancient scrolls in a library"]
+    assert relevance.STATS["rejected"] == 0
+
+
+def test_an_unavailable_text_check_keeps_the_picture(tmp_path, text_scorer):
+    table, asked = text_scorer
+    table.update({("a harbour", "/1.jpg"): 0.25})  # no probe value: the fake returns None
+    gated = relevance.gate("a harbour", [_cand(1, ["harbour"])], lambda c: c.preview, tmp_path, _client())
+    assert [c.key for c in gated] == ["pixabay_1.mp4"]
+    assert asked == ["a harbour", relevance.TEXT_PROBE]
+    assert relevance.STATS["rejected"] == 0
+
+
+def test_the_text_check_is_not_asked_when_nothing_passed(tmp_path, text_scorer):
+    table, asked = text_scorer
+    table.update({("a harbour", "/1.jpg"): 0.10})
+    assert relevance.gate("a harbour", [_cand(1, ["harbour"])], lambda c: c.preview, tmp_path, _client()) == []
+    assert asked == ["a harbour"]

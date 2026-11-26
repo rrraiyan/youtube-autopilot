@@ -1,6 +1,6 @@
 import httpx
 
-from autopilot.footage import find_clip
+from autopilot.footage import _words, find_clip
 
 
 def _video(id=1, duration=10, files=None):
@@ -99,8 +99,8 @@ import time
 from autopilot.footage import find_clip_pixabay
 
 
-def _hit(id=7, duration=10, videos=None):
-    return {
+def _hit(id=7, duration=10, videos=None, tags=None):
+    hit = {
         "id": id,
         "pageURL": f"https://pixabay.com/videos/id-{id}/",
         "duration": duration,
@@ -113,6 +113,9 @@ def _hit(id=7, duration=10, videos=None):
             "tiny": {"url": "https://cdn/360.mp4", "width": 640, "height": 360, "size": 1},
         },
     }
+    if tags is not None:
+        hit["tags"] = tags
+    return hit
 
 
 def _pix_client(hits, requests, status=200):
@@ -131,7 +134,7 @@ def test_pixabay_picks_widest_rendition_up_to_1920(tmp_path):
     assert requests[-1].url == "https://cdn/1080.mp4"
     assert requests[0].url.params["key"] == "secret-key"
     assert requests[0].url.params["q"] == "sea"
-    assert requests[0].url.params["per_page"] == "5"
+    assert requests[0].url.params["per_page"] == "20"
     assert requests[0].url.params["safesearch"] == "true"
     assert clip.path == tmp_path / "pixabay_7.mp4"
     assert clip.path.read_bytes() == b"video-bytes"
@@ -180,3 +183,55 @@ def test_pixabay_http_error_returns_none(tmp_path):
 
 def test_pixabay_no_hits_returns_none(tmp_path):
     assert find_clip_pixabay("sea", 8, tmp_path, "k", _pix_client([], [])) is None
+
+
+def test_words_lowercases_drops_stopwords_and_stems():
+    assert _words("Port cranes, loading the ships!") == {"port", "crane", "loading", "ship"}
+
+
+def test_pixabay_best_tag_match_wins(tmp_path):
+    hits = [_hit(id=1, tags="sea, wave"), _hit(id=2, tags="container ship, port, crane"), _hit(id=3, tags="city")]
+    clip = find_clip_pixabay("port crane", 8, tmp_path, "k", _pix_client(hits, []))
+    assert clip.path.name == "pixabay_2.mp4"
+
+
+def test_pixabay_tie_keeps_api_order(tmp_path):
+    hits = [_hit(id=1, tags="ship"), _hit(id=2, tags="ship")]
+    clip = find_clip_pixabay("ship", 8, tmp_path, "k", _pix_client(hits, []))
+    assert clip.path.name == "pixabay_1.mp4"
+
+
+def test_pixabay_avoid_skips_used_clip(tmp_path):
+    hits = [_hit(id=1, tags="port crane"), _hit(id=2, tags="port"), _hit(id=3, tags="sea")]
+    clip = find_clip_pixabay("port crane", 8, tmp_path, "k", _pix_client(hits, []), avoid={tmp_path / "pixabay_1.mp4"})
+    assert clip.path.name == "pixabay_2.mp4"
+
+
+def test_pixabay_all_in_avoid_returns_best_anyway(tmp_path):
+    hits = [_hit(id=1, tags="sea"), _hit(id=2, tags="port crane")]
+    avoid = {tmp_path / "pixabay_1.mp4", tmp_path / "pixabay_2.mp4"}
+    clip = find_clip_pixabay("port crane", 8, tmp_path, "k", _pix_client(hits, []), avoid=avoid)
+    assert clip.path.name == "pixabay_2.mp4"
+
+
+def test_pixabay_hit_without_tags_works(tmp_path):
+    clip = find_clip_pixabay("port", 8, tmp_path, "k", _pix_client([_hit(id=1)], []))
+    assert clip.path.name == "pixabay_1.mp4"
+
+
+def _slug_video(id, slug):
+    v = _video(id=id)
+    v["url"] = f"https://www.pexels.com/video/{slug}-{id}/"
+    return v
+
+
+def test_pexels_slug_words_rank_later_video_first(tmp_path):
+    videos = [_slug_video(1, "green-forest"), _slug_video(2, "aerial-view-of-a-container-ship")]
+    clip = find_clip("container ship", 8, tmp_path, "key", _client(videos, []))
+    assert clip.path.name == "pexels_2.mp4"
+
+
+def test_pexels_avoid_skips_used_clip(tmp_path):
+    videos = [_slug_video(1, "container-ship"), _slug_video(2, "sea")]
+    clip = find_clip("container ship", 8, tmp_path, "key", _client(videos, []), avoid={tmp_path / "pexels_1.mp4"})
+    assert clip.path.name == "pexels_2.mp4"

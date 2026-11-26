@@ -104,6 +104,16 @@ def test_named_shot_needs_every_name():
     assert footage.shot(0, 5, "Nile River at night", "", _words("Nile River at night"), named=True).clip.name == "nile.jpg"
 
 
+def test_named_place_in_description_rejects_same_name_elsewhere():
+    # "Pantheon" alone also matched a London theatre; naming the city in the description keeps that picture out
+    london = _clip("theatre.jpg", {"pantheon", "theatre", "london"})
+    rome = _clip("dome.jpg", {"pantheon", "rome", "dome"})
+    only_london = _Footage(Finder({}), Finder({"Pantheon Rome dome": [london]}))
+    assert only_london.shot(0, 5, "Pantheon Rome dome", "", _words("Pantheon Rome dome"), named=True).clip is None
+    right = _Footage(Finder({}), Finder({"Pantheon Rome dome": [rome]}))
+    assert right.shot(0, 5, "Pantheon Rome dome", "", _words("Pantheon Rome dome"), named=True).clip.name == "dome.jpg"
+
+
 def test_description_lists_cited_sources_and_one_stock_line(tmp_path):
     import json
 

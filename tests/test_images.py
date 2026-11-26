@@ -52,6 +52,17 @@ def test_search_filters_licence_size_and_type(tmp_path):
     assert found[0]["author"] == "Author 1"
 
 
+def test_commons_is_asked_for_forty_results(tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.params.get("gsrlimit"))
+        return httpx.Response(200, json={"query": {"pages": {}}})
+
+    search("Gatun Lake", tmp_path, httpx.Client(transport=httpx.MockTransport(handler)))
+    assert seen == ["40"]
+
+
 def test_title_beats_a_description_that_only_mentions_the_place(tmp_path):
     pages = [
         _page(1, "Bradypus.jpg", description="A sloth seen near Gatun Lake, Panama"),

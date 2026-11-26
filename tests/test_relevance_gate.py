@@ -96,7 +96,7 @@ def test_choose_finder_passes_the_description(tmp_path, scorer, monkeypatch):
     monkeypatch.setattr(cli, "pixabay_candidates", lambda q, cache, key, client: [_cand(1, ["nile"])])
     find = cli.choose_finder({"PIXABAY_API_KEY": "k"}, tmp_path, _client())
     assert find("the Nile at dawn", {"nile"}, set()).path.name == "pixabay_1.mp4"
-    assert asked == ["the Nile at dawn"]
+    assert asked == ["the Nile at dawn", relevance.TEXT_PROBE]  # the description first, then the text check
 
 
 def test_maps_and_ai_pictures_are_not_scored(tmp_path, scorer, monkeypatch):
@@ -184,3 +184,129 @@ def test_metadata_carries_the_full_relevance_status(tmp_path, monkeypatch):
     write_package(tmp_path, script, [Source("http://a", "A", "t")], [], [], relevance={**relevance.STATS, **relevance.status()})
     meta = json.loads((tmp_path / "metadata.json").read_text(encoding="utf-8"))["relevance"]
     assert meta == {"scored": 0, "rejected": 0, "unjudged": 0, "available": False, "reason": "RuntimeError: boom"}
+
+
+@pytest.fixture
+def text_scorer(monkeypatch):
+    """Model "available"; scores come from {(text, preview path): value}. A text missing from the table gives None."""
+    table, asked = {}, []
+    monkeypatch.setattr(relevance, "_load", lambda: object())
+
+    def score(text, images):
+        asked.append(text)
+        values = [table.get((text, p.read_bytes().decode())) for p in images]
+        return None if None in values else values
+
+    monkeypatch.setattr(relevance, "score", score)
+    return table, asked
+
+
+def test_a_picture_that_looks_more_like_text_is_rejected(tmp_path, text_scorer):
+    table, asked = text_scorer
+    table.update({("a harbour", "/1.jpg"): 0.25, ("a harbour", "/2.jpg"): 0.25,
+                  (relevance.TEXT_PROBE, "/1.jpg"): 0.30, (relevance.TEXT_PROBE, "/2.jpg"): 0.18})
+    cands = [_cand(1, ["harbour"]), _cand(2, ["harbour"])]
+    gated = relevance.gate("a harbour", cands, lambda c: c.preview, tmp_path, _client())
+    assert [c.key for c in gated] == ["pixabay_2.mp4"]
+    assert asked == ["a harbour", relevance.TEXT_PROBE]
+    assert relevance.STATS == {"scored": 2, "rejected": 1, "unjudged": 0}
+
+
+def test_a_description_about_text_skips_the_text_check(tmp_path, text_scorer):
+    table, asked = text_scorer
+    table.update({("ancient scrolls in a library", "/1.jpg"): 0.25, (relevance.TEXT_PROBE, "/1.jpg"): 0.30})
+    gated = relevance.gate("ancient scrolls in a library", [_cand(1, ["scroll"])], lambda c: c.preview, tmp_path, _client())
+    assert [c.key for c in gated] == ["pixabay_1.mp4"]
+    assert asked == ["ancient scrolls in a library"]
+    assert relevance.STATS["rejected"] == 0
+
+
+def test_an_unavailable_text_check_keeps_the_picture(tmp_path, text_scorer):
+    table, asked = text_scorer
+    table.update({("a harbour", "/1.jpg"): 0.25})  # no probe value: the fake returns None
+    gated = relevance.gate("a harbour", [_cand(1, ["harbour"])], lambda c: c.preview, tmp_path, _client())
+    assert [c.key for c in gated] == ["pixabay_1.mp4"]
+    assert asked == ["a harbour", relevance.TEXT_PROBE]
+    assert relevance.STATS["rejected"] == 0
+
+
+def test_the_text_check_is_not_asked_when_nothing_passed(tmp_path, text_scorer):
+    table, asked = text_scorer
+    table.update({("a harbour", "/1.jpg"): 0.10})
+    assert relevance.gate("a harbour", [_cand(1, ["harbour"])], lambda c: c.preview, tmp_path, _client()) == []
+    assert asked == ["a harbour"]
+
+
+def _counting_client(fetched):
+    def handler(request):
+        fetched.append(request.url.path)
+        return httpx.Response(200, content=request.url.path.encode())
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_a_second_batch_is_looked_at_when_the_first_all_fail(tmp_path, scorer):
+    table, _ = scorer
+    table.update({f"/{n}.jpg": 0.10 for n in range(8)})
+    table["/8.jpg"] = 0.25
+    gated = relevance.gate("x", [_cand(n, ["a"]) for n in range(9)], lambda c: c.preview, tmp_path, _client())
+    assert [c.key for c in gated] == ["pixabay_8.mp4"]
+    assert relevance.STATS == {"scored": 9, "rejected": 8, "unjudged": 0}
+
+
+def test_the_second_batch_is_not_fetched_when_the_first_has_a_pass(tmp_path, scorer):
+    table, _ = scorer
+    table.update({f"/{n}.jpg": 0.10 for n in range(9)})
+    table["/3.jpg"] = 0.30
+    fetched = []
+    gated = relevance.gate("x", [_cand(n, ["a"]) for n in range(9)], lambda c: c.preview, tmp_path, _counting_client(fetched))
+    assert [c.key for c in gated] == ["pixabay_3.mp4"]
+    assert "/8.jpg" not in fetched and len(fetched) == 8
+
+
+def test_at_most_sixteen_are_looked_at(tmp_path, scorer):
+    table, _ = scorer
+    table.update({f"/{n}.jpg": 0.10 for n in range(20)})
+    fetched = []
+    assert relevance.gate("x", [_cand(n, ["a"]) for n in range(20)], lambda c: c.preview, tmp_path, _counting_client(fetched)) == []
+    assert len(fetched) == 16
+    assert relevance.STATS["scored"] == 16
+
+
+def test_pictures_of_text_in_the_first_batch_do_not_count_as_passing(tmp_path, text_scorer):
+    table, _ = text_scorer
+    for n in range(8):
+        table[("a harbour", f"/{n}.jpg")] = 0.25
+        table[(relevance.TEXT_PROBE, f"/{n}.jpg")] = 0.30  # all look like writing
+    table[("a harbour", "/8.jpg")] = 0.25
+    table[(relevance.TEXT_PROBE, "/8.jpg")] = 0.10
+    gated = relevance.gate("a harbour", [_cand(n, ["harbour"]) for n in range(9)], lambda c: c.preview, tmp_path, _client())
+    assert [c.key for c in gated] == ["pixabay_8.mp4"]
+
+
+def test_a_failed_preview_in_the_first_batch_does_not_stop_the_second(tmp_path, scorer):
+    table, _ = scorer
+    table.update({f"/{n}.jpg": 0.10 for n in range(8)})
+    table["/8.jpg"] = 0.25
+    gated = relevance.gate("x", [_cand(n, ["a"]) for n in range(9)], lambda c: c.preview if n_of(c) != 0 else "", tmp_path, _client())
+    assert [c.key for c in gated] == ["pixabay_8.mp4", "pixabay_0.mp4"]  # the unjudged one follows the pass
+    assert relevance.STATS["unjudged"] == 1
+
+
+def n_of(c):
+    return int(c.key.split("_")[1].split(".")[0])
+
+
+def test_a_description_about_maps_skips_the_text_check(tmp_path, text_scorer):
+    table, asked = text_scorer
+    table.update({("maps of the Roman empire", "/1.jpg"): 0.25, (relevance.TEXT_PROBE, "/1.jpg"): 0.30})
+    gated = relevance.gate("maps of the Roman empire", [_cand(1, ["map"])], lambda c: c.preview, tmp_path, _client())
+    assert [c.key for c in gated] == ["pixabay_1.mp4"]
+    assert asked == ["maps of the Roman empire"]
+
+
+def test_a_description_about_hieroglyphs_skips_the_text_check(tmp_path, text_scorer):
+    table, asked = text_scorer
+    table.update({("hieroglyphs on a temple wall", "/1.jpg"): 0.25, (relevance.TEXT_PROBE, "/1.jpg"): 0.30})
+    gated = relevance.gate("hieroglyphs on a temple wall", [_cand(1, ["hieroglyph"])], lambda c: c.preview, tmp_path, _client())
+    assert [c.key for c in gated] == ["pixabay_1.mp4"]
+    assert asked == ["hieroglyphs on a temple wall"]

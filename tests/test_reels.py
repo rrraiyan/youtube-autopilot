@@ -374,3 +374,9 @@ def test_a_failed_reel_write_gives_its_reason_in_metadata(tmp_path):
     out, issues, llm, voice, meta = run_reels(tmp_path, [*ANSWERS, "nope", "still nope"])
     fallback = meta["reels"]["fallback"]
     assert "could not be written" in fallback and "no valid reels" in fallback and "Shorts were cut" in fallback
+
+
+def test_reel_shots_rule_tells_the_writer_to_name_the_place():
+    llm = FakeLLM([answer(3)])
+    write_reels(script(), "playbook text", llm)
+    assert "Pantheon Rome dome" in llm.prompts[0]

@@ -184,6 +184,7 @@ class _Footage:
     def _remaining(self, clip: Clip) -> float:
         return (clip.seconds or 10.0) - self.shown[clip.path.name]
 
+    # shortcut: a place word in a named description ("Pantheon Rome dome") must be in the picture's title or description words; local spellings ("Roma") and Commons categories don't count, so a right photo can be missed. Upgrade: add Commons categories or place aliases to the record words.
     @staticmethod
     def _fits(clip: Clip, words: set[str], names: set[str]) -> bool:
         """A picture fits when it has every name in the description and shares two of its strong words

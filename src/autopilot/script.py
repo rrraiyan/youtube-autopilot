@@ -27,7 +27,8 @@ Rules:
 - "shots" has exactly one picture description per sentence of that section's narration, in order: 2 to 5 plain words
   naming what could be shown while that sentence is spoken. When the sentence is about a specific named place,
   object, event or person, start with its proper name, capitalised (e.g. "Gatun Lake from above", "Miraflores Locks",
-  "Omar Torrijos"): a real photo is searched for it. Otherwise use plain lower-case words for a stock video
+  "Omar Torrijos"): a real photo is searched for it. Add the city or country, capitalised, whenever the name alone could also mean something elsewhere (e.g. "Pantheon Rome dome", "Alexandria Egypt harbour"), so a photo of a same-named place elsewhere is not used.
+  When the sentence names nothing specific, use plain lower-case words for a stock video
   (e.g. "ship rising in canal lock").
 - "shorts" has 2 or 3 objects. Each is a stretch of the narration that makes sense on its own and starts on the most
   surprising moment, running 30 to 60 seconds when spoken. "opening" is the first six or more words, copied exactly,

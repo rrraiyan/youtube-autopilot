@@ -33,6 +33,7 @@ ap.add_argument("--out", default="out/soft-test")
 ap.add_argument("--scale", type=int, default=40)
 ap.add_argument("--frames", type=int, default=0)
 ap.add_argument("--first", type=int, default=1)
+ap.add_argument("--redo", default="", help="comma-separated frame numbers to render again")
 ap.add_argument("--samples", type=int, default=16)
 ap.add_argument("--still", type=int, default=-1)
 ap.add_argument("--probe", action="store_true", help="print foot heights and exit")
@@ -686,8 +687,23 @@ if args.still >= 0:
 else:
     # one still per frame: Blender's animation render left the first seconds dark on this scene
     last = FRAMES if args.frames <= 0 else args.frames
-    for f in range(args.first, last + 1):
+    frames = range(args.first, last + 1)
+    if args.redo:
+        frames = [int(v) for v in args.redo.split(",") if v.strip()]
+    previous = None
+    for f in frames:
         scene.frame_set(f)
         scene.render.filepath = str(out / f"frame_{f:04d}.png")
-        bpy.ops.render.render(write_still=True)
+        # On this laptop's graphics chip a frame sometimes renders with the lights missing (nearly black).
+        # Check each frame's brightness and render it again, up to 4 tries.
+        for attempt in range(4):
+            bpy.ops.render.render(write_still=True)
+            img = bpy.data.images.load(scene.render.filepath, check_existing=False)
+            px = img.pixels[:]
+            bright = sum(px[i] for i in range(0, len(px), 4 * 97)) / max(1, len(px) // (4 * 97))
+            bpy.data.images.remove(img)
+            if bright > 0.12 and (previous is None or bright > 0.5 * previous):
+                break
+            print(f"frame {f} came out dark ({bright:.3f}), rendering again")
+        previous = bright if previous is None else 0.8 * previous + 0.2 * bright
 print("DONE", out)

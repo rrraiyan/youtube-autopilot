@@ -24,7 +24,7 @@ MIN_RELEVANCE = 0.20  # raw score; on 251 real shots it kept 182 of 182 right pi
 
 # shortcut: the text check compares two CLIP scores and is not calibrated; calibrate with tools/calibrate_relevance.py once pictures with text are labelled.
 TEXT_PROBE = "a picture of written words: a sign, a screen, a caption or a page of text"
-TEXT_SUBJECTS = frozenset("map sign signs scroll scrolls manuscript manuscripts inscription inscriptions letter letters book books newspaper poster document documents papyrus tablet tablets page pages text writing screen maps screens posters newspapers texts treaty treaties charter parchment codex chart charts diagram".split())
+TEXT_SUBJECTS = frozenset("map sign signs scroll scrolls manuscript manuscripts inscription inscriptions letter letters book books newspaper poster document documents papyrus tablet tablets page pages text writing screen maps screens posters newspapers texts treaty treaties charter parchment codex chart charts diagram hieroglyph hieroglyphs cuneiform stele plaque bible carta coin coins stamp stamps banknote banknotes graffiti calligraphy headline headlines label labels".split())
 
 Image = Path | bytes
 TOP = 8  # candidates scored per batch: the best by word match

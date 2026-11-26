@@ -52,7 +52,7 @@ Rules:
   naming what could be shown while that sentence is spoken. When the sentence is about a specific named place,
   object, event or person, start with its proper name, capitalised (e.g. "Gatun Lake from above", "Omar Torrijos"):
   a real photo is searched for it. Add the city or country, capitalised, whenever the name alone could also mean something elsewhere (e.g. "Pantheon Rome dome", "Alexandria Egypt harbour"), so a photo of a same-named place elsewhere is not used.
-  Otherwise use plain lower-case words for a stock video (e.g. "ship rising in canal lock").
+  When the sentence names nothing specific, use plain lower-case words for a stock video (e.g. "ship rising in canal lock").
 {failed}
 Answer with JSON only, in this shape:
 {shape}

@@ -302,3 +302,11 @@ def test_a_description_about_maps_skips_the_text_check(tmp_path, text_scorer):
     gated = relevance.gate("maps of the Roman empire", [_cand(1, ["map"])], lambda c: c.preview, tmp_path, _client())
     assert [c.key for c in gated] == ["pixabay_1.mp4"]
     assert asked == ["maps of the Roman empire"]
+
+
+def test_a_description_about_hieroglyphs_skips_the_text_check(tmp_path, text_scorer):
+    table, asked = text_scorer
+    table.update({("hieroglyphs on a temple wall", "/1.jpg"): 0.25, (relevance.TEXT_PROBE, "/1.jpg"): 0.30})
+    gated = relevance.gate("hieroglyphs on a temple wall", [_cand(1, ["hieroglyph"])], lambda c: c.preview, tmp_path, _client())
+    assert [c.key for c in gated] == ["pixabay_1.mp4"]
+    assert asked == ["hieroglyphs on a temple wall"]

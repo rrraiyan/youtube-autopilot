@@ -31,7 +31,7 @@ def _earlier_narrations(out_root: Path, out_dir: Path) -> list[str]:
 
 def make_video(
     topic: str, urls: list[str], out_root: Path, cache_dir: Path, playbook: str,
-    llm: LLM, voice: Voice, find: Callable[[str, float], Clip | None], client: httpx.Client,
+    llm: LLM, voice: Voice, find: Callable[[str, float, set[Path]], Clip | None], client: httpx.Client,
 ) -> tuple[Path, list[Issue]]:
     out_dir = out_root / slugify(topic)
     work = out_dir / "work"
@@ -54,10 +54,13 @@ def make_video(
 
     work.mkdir(parents=True)
     parts, audios, clips, lengths = [], [], [], []
+    used: set[Path] = set()  # clips already shown in this video
     for i, section in enumerate(script.sections):
         audio = work / f"section_{i}.wav"
         seconds = voice.speak(section.narration, audio)
-        clip = find(section.visual_query, seconds)
+        clip = find(section.visual_query, seconds, used)
+        if clip:
+            used.add(clip.path)
         part = work / f"section_{i}.mp4"
         render_section(audio, clip.path if clip else None, section.narration, script.title, part)
         parts.append(part)

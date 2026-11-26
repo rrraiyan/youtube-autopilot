@@ -18,11 +18,15 @@ PLAYBOOK = Path(__file__).resolve().parents[2] / "playbook.md"
 
 def choose_finder(env, cache_dir: Path, client: httpx.Client):
     if env.get("PIXABAY_API_KEY"):
-        return lambda query, seconds: find_clip_pixabay(query, seconds, cache_dir, env["PIXABAY_API_KEY"], client)
+        return lambda query, seconds, avoid: find_clip_pixabay(
+            query, seconds, cache_dir, env["PIXABAY_API_KEY"], client, avoid=avoid
+        )
     if env.get("PEXELS_API_KEY"):
-        return lambda query, seconds: find_clip(query, seconds, cache_dir, env["PEXELS_API_KEY"], client)
+        return lambda query, seconds, avoid: find_clip(
+            query, seconds, cache_dir, env["PEXELS_API_KEY"], client, avoid=avoid
+        )
     print("No stock video key set: sections will use plain title cards.")
-    return lambda query, seconds: None
+    return lambda query, seconds, avoid: None
 
 
 def main(argv: list[str] | None = None) -> int:

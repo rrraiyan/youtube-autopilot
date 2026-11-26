@@ -11,7 +11,7 @@ An automated YouTube channel on **shipping and sea trade** (see `playbook.md`). 
 `python -m autopilot "<topic>"` turns a topic into an upload package in `out/<topic>/`:
 sources (Wikipedia or `--url`) → AI script with a quoted source per section (Gemini) → quality checks → voiceover (Kokoro) → stock clips (Pixabay) → long video + vertical Shorts (FFmpeg) → `metadata.json` with title, description, tags.
 
-- 88 tests pass: `uv run pytest -q`.
+- 96 tests pass: `uv run pytest -q`.
 - Verified with real keys: research, script writing, fact-check.
 - Verified end to end on Windows on 2026-11-17: "How a container ship is loaded" produced a 6 min 47 s 1080p video (195 MB) and two vertical Shorts (55 s and 46 s) in 3.2 minutes with 2 AI calls and no issues. Nobody has watched it in full yet for quality; that is the Phase 2 gate in the design doc.
 - Never run: the GitHub Actions job `.github/workflows/make-video.yml`.
@@ -56,5 +56,5 @@ Also skipped on purpose: background music, charts, thumbnail images, the owner's
 
 ## Known quality gaps from the first real video
 
-- **Clips match loosely.** A section about cranes and carriages showed a sunset canal over a town, and 8 sections used only 4 different clips. The first search hit is taken as is; picking by tags and avoiding repeats is the next improvement to `footage.py`.
+- **Clip matching is untested on a real run.** Clips are now ranked by tag/slug word overlap with the section's `visual_query` and are not repeated within a video unless nothing else fits. This has only been tested with fakes.
 - **File size:** about 30 MB a minute. Fine for hand upload, large for the cloud job's free storage.

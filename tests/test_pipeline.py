@@ -1,4 +1,5 @@
 import json
+import shutil
 import subprocess
 import wave
 
@@ -60,7 +61,7 @@ def client():
     return httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, text=f"<p>{TEXT}</p>")))
 
 
-def run(tmp_path, llm, voice, find=lambda query, seconds: None, topic="Black holes"):
+def run(tmp_path, llm, voice, find=lambda query, seconds, avoid: None, topic="Black holes"):
     return make_video(topic, [URL], tmp_path / "out", tmp_path / "cache", "playbook", llm, voice, find, client())
 
 
@@ -107,12 +108,33 @@ def test_metadata_lists_sources_and_footage_credits(tmp_path):
         check=True,
     )
     clip = Clip(clip_file, "http://pexels.example/v/1", "Ann Author")
-    out_dir, issues = run(tmp_path, FakeLLM([script_json(), "[]"]), FakeVoice(), lambda query, seconds: clip)
+    out_dir, issues = run(tmp_path, FakeLLM([script_json(), "[]"]), FakeVoice(), lambda query, seconds, avoid: clip)
     assert issues == []
     description = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))["description"]
     assert description.startswith("All about black holes.")
     assert f"Sources:\n{URL}" in description
     assert "Footage:\nAnn Author - http://pexels.example/v/1" in description
+
+
+def test_finder_gets_clips_already_used_in_the_video(tmp_path):
+    clip_file = tmp_path / "clip.mp4"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=320x240:r=30", "-t", "2", str(clip_file)],
+        check=True,
+    )
+    seen = []
+
+    def find(query, seconds, avoid):
+        seen.append(set(avoid))
+        path = tmp_path / f"clip_{len(seen)}.mp4"
+        shutil.copy(clip_file, path)
+        return Clip(path, "http://pexels.example/v/1", "Ann Author")
+
+    out_dir, issues = run(tmp_path, FakeLLM([script_json(), "[]"]), FakeVoice(), find)
+    assert issues == []
+    assert seen[0] == set()
+    assert seen[1] == {tmp_path / "clip_1.mp4"}
+    assert seen[-1] == {tmp_path / f"clip_{i}.mp4" for i in range(1, len(seen))}
 
 
 def test_rerun_overwrites_cleanly(tmp_path):
@@ -135,7 +157,7 @@ def test_runs_without_any_clip_key(tmp_path, capsys):
     from autopilot.__main__ import choose_finder
 
     finder = choose_finder({"GEMINI_API_KEY": "x"}, tmp_path, None)
-    assert finder("sea", 8) is None
+    assert finder("sea", 8, set()) is None
     assert "plain title cards" in capsys.readouterr().out
 
 
@@ -143,14 +165,14 @@ def test_pixabay_key_preferred_over_pexels(monkeypatch, tmp_path):
     import autopilot.__main__ as cli
 
     calls = []
-    monkeypatch.setattr(cli, "find_clip_pixabay", lambda *a: calls.append(("pixabay", a)) or "p")
-    monkeypatch.setattr(cli, "find_clip", lambda *a: calls.append(("pexels", a)) or "x")
+    monkeypatch.setattr(cli, "find_clip_pixabay", lambda *a, **k: calls.append(("pixabay", a, k)) or "p")
+    monkeypatch.setattr(cli, "find_clip", lambda *a, **k: calls.append(("pexels", a, k)) or "x")
     env = {"PIXABAY_API_KEY": "pk", "PEXELS_API_KEY": "xk"}
-    assert cli.choose_finder(env, tmp_path, "client")("sea", 8) == "p"
-    assert calls == [("pixabay", ("sea", 8, tmp_path, "pk", "client"))]
+    assert cli.choose_finder(env, tmp_path, "client")("sea", 8, {"u"}) == "p"
+    assert calls == [("pixabay", ("sea", 8, tmp_path, "pk", "client"), {"avoid": {"u"}})]
     calls.clear()
-    assert cli.choose_finder({"PEXELS_API_KEY": "xk"}, tmp_path, "client")("sea", 8) == "x"
-    assert calls == [("pexels", ("sea", 8, tmp_path, "xk", "client"))]
+    assert cli.choose_finder({"PEXELS_API_KEY": "xk"}, tmp_path, "client")("sea", 8, {"u"}) == "x"
+    assert calls == [("pexels", ("sea", 8, tmp_path, "xk", "client"), {"avoid": {"u"}})]
 
 
 def test_exception_exits_1_with_plain_message(monkeypatch, tmp_path, capsys):

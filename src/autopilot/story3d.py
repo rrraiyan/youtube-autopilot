@@ -29,6 +29,7 @@ from autopilot.captions import karaoke_ass
 from autopilot.checks import ffmpeg_exe
 from autopilot.llm import GeminiLLM
 from autopilot.profile import PROFILES, load_profile
+from autopilot import shotcheck
 from autopilot.render import Shot, render_window
 from autopilot.story import (CTA_SECONDS, HOOK_SECONDS, WRITER_MODEL, add_title_cards, join_wavs, load_env, load_series,
                              make_voice, narrate, normalise, slug, split_sentences, timeline, write_episode)
@@ -118,6 +119,14 @@ Rules:
   shake_head and react may overlap them. Walks need about 1 second per metre: keep walk spans at least 2 seconds.
 - Use "events" for lightning, a lamp flicker, a door slam or a wind gust when the narration calls for them.
 - Shots with no character in the beat still need one character (put them at a mark, looking at the thing).
+- Make it feel directed, not like standing figures:
+  * EVERY shot needs at least one body action (walk_to, turn_to, point, pick_up, react), not only idle or look_at. In a
+    shot longer than 5 seconds use two actions one after the other (for example turn_to, then walk_to).
+  * Walk at least once every 3 or 4 shots; use framing "full" or "wide" for walks so the feet and the floor show.
+  * Open the episode with a "wide" shot of the place. Use close and extreme_close for at most a third of the shots.
+  * Use a slow camera move (push_in, pull_out, pan_follow, dolly_left, dolly_right) in nearly every shot; "static" only
+    for very short shots.
+  * When the story has two characters, put both in the shot whenever the narration involves both.
 
 BEATS:
 {beats}
@@ -151,7 +160,15 @@ def plan_shots(ep: dict, lengths: list[float], ids: dict[str, str], cat: dict, l
     planned = []
     if llm is not None:
         try:
-            planned = _parse(llm.complete(plan_prompt(ep, lengths, ids, cat)))
+            prompt = plan_prompt(ep, lengths, ids, cat)
+            planned = _parse(llm.complete(prompt))
+            issues = shotcheck.plan_problems([p for p in planned if isinstance(p, dict)])
+            if issues:  # one second try, telling the planner exactly what looked lifeless
+                print(f"plan check: {len(issues)} problem(s); asking the planner to fix them", flush=True)
+                note = "YOUR FIRST PLAN HAD THESE PROBLEMS. Fix every one and answer with the full JSON again:" + chr(10) + "- " + (chr(10) + "- ").join(issues)
+                again = _parse(llm.complete(prompt + chr(10) * 2 + note + chr(10) * 2 + "FIRST PLAN:" + chr(10) + json.dumps({"shots": planned})))
+                if len(again) == len(planned) and len(shotcheck.plan_problems([p for p in again if isinstance(p, dict)])) < len(issues):
+                    planned = again
         except Exception as e:  # any planner failure: every shot falls back
             print(f"shot planner failed ({type(e).__name__}); using stand-in shots", flush=True)
     marks = {n: list(m) for n, m in cat["sets"].items()}

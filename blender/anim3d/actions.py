@@ -926,8 +926,11 @@ class _Motion:
         head, h = self.head_prev, bp["heading"]
         srcs = []
         for a in self.looks:
-            ws = core.window(t, a["start"] + 0.06, a["end"], 0.4)
-            wf = core.window(t, a["start"], a["end"], 0.14)
+            # a look that begins with the shot is already under way (the character was looking before the cut),
+            # so it does not swing round from neutral in the first few frames
+            s0 = a["start"] - (0.6 if a["start"] <= 0.25 else 0.0)
+            ws = core.window(t, s0 + 0.06, a["end"], 0.4)
+            wf = core.window(t, s0, a["end"], 0.14)
             if ws <= 0 and wf <= 0:
                 continue
             p = self.point_of(a.get("target"), f)
@@ -956,7 +959,7 @@ class _Motion:
         ang["neck"][2] += 0.35 * nh
         ang["chest"][2] += 0.6 * torso
         ang["spine"][2] += 0.4 * torso
-        pa = 0.85 * _clamp(ps, -0.6, 0.75)
+        pa = 0.85 * _clamp(ps, -0.35, 0.3)  # a head tipped further makes the cap swallow the face; the eyes do the rest
         ang["head"][0] += 0.7 * pa
         ang["neck"][0] += 0.3 * pa
         ey = _clamp(yf - (nh + torso), -0.5, 0.5)

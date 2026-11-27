@@ -10,7 +10,7 @@ How to keep it current:
 
 ## Current status (26 November 2026, evening checkpoint)
 
-- Working branch: `feat/engine`. `main` still has the original shipping-niche version; merging needs the owner's go-ahead.
+- Working branches: `feat/engine` (Raiyan) and `feat/animate-3d` (Prangon, 3D story episodes; see below). `main` still has the original shipping-niche version; merging needs the owner's go-ahead.
 - The project grew from one YouTube explainer channel into a "content machine": explainers with standalone reels, animated story episodes, and (later) brand content, all driven by profiles. Plan and every owner decision: `docs/2026-11-26-content-machine-plan.md`.
 - Videos are now made in the cloud on Modal (CPU only), not on a laptop. See "Run it in the cloud".
 - Tests: 383 passed on the last full run (`uv run pytest -q -n auto`, about 10 minutes). The five reels review fixes landed after that run; their tests pass (`test_reels` 27, `test_pipeline` + `test_voice_slot` 45). A new full run is still due.
@@ -18,70 +18,37 @@ How to keep it current:
 - Story mode is built and tested with stand-in pictures, but no real episode exists yet: Cloudflare's free daily image allowance was used up.
 - Nothing is deployed or posted. The dashboard, GitHub cloud jobs and YouTube sign-in have never run for real.
 
-## 3D character animation (branch `feat/animate-3d`, Prangon, 26 November 2026)
+## 3D character animation (branch `feat/animate-3d`, Prangon, updated 27 November 2026)
 
-Branched from `feat/engine` at `214256e`. Adds only the `blender/` folder; no existing file changed except this handover.
+Branched from `feat/engine` at `214256e`. Replaces "carved wooden figurines, layered 2.5D animation" for story mode (proposed decision, Raiyan to agree): soft clay-like 3D characters animated in Blender 5.3 (free), driven by the story writer.
 
-**Why:** the owner watched the story pilot and wants characters that really walk and act, with a softer, more lifelike look than wooden figurines. This replaces "carved wooden figurines, layered 2.5D animation" for story mode (proposed decision, Raiyan to agree).
+**Owner's goal (27 November):** fully automatic. The engine makes its own characters, story, sets and objects into a finished video for viewers or ad makers. Every automatic step gets an automatic check and repair.
 
-**What exists:**
-- `blender/soft_character_test.py`: one 10-second test shot built entirely from code in Blender 5.3 (free).
-  - **Elias:** a skeleton with soft body shapes grown around it (Skin modifier plus Subdivision), so bending never stretches or tears. Wool coat, cap, beard, and a face with eyes that look around and blink, eyelids, and eyebrows for mood. No lip-sync, by the owner's choice.
-  - **The lamp room:** walls, windows, the great lamp and the desk.
-  - **Motion:** a heel-to-toe walk with feet kept on the floor, hip sway, a chest that turns against the hips, arms that swing a beat late, a head that leads the turn, a look up at the lamp, and a startled reaction to lightning. There are also soft contact shadows under the feet and a slow camera push-in.
-  - Options: `--probe` prints foot heights per frame; `--still N` renders one frame.
-- `blender/lamp_room_test.py`: the first, wooden version, kept for comparison.
+**What exists (all in `blender/`, `src/autopilot/`, tests in `tests/`):**
+- `blender/anim3d/`: sets (lamp room, kitchen, stairs), characters, actions (walk, turn, look, point, sit, pick up, moods, reactions), camera grammar, `spec.py` (the shot format and its checks), `catalogue.json`.
+- **Character recipes** (`anim3d/recipes.py`, `anim3d/cast/*.json`): a plain description (age, build, height, skin, hair, beard, eyes, coat, trousers, boots) becomes a 3D character. `src/autopilot/cast.py`: when a series character has no 3D version, one AI call designs a recipe from the series description, it is checked and saved. Tested live: "Nadia" and "Ollie" designed from two sentences and rendered.
+- **Story props** (`anim3d/props.py`): lantern, logbook, letter, key, bolt, bottle, rope coil, toolbox, placed at marks (`"props": [{"kind": "logbook", "at": "table"}]`). The planner is told to show objects the narration mentions. Characters cannot carry props yet.
+- **Ink outlines:** optional, `render_shot.py --outline 1.5`; off by default (owner's choice). About 70% slower per frame.
+- **Shot planner rules + check** (`src/autopilot/shotcheck.py`): every shot needs a body action and a camera move, open wide, few close-ups, walks, both characters together. A plan that fails gets one retry with the problems listed.
+- **Fixer agents** (`src/autopilot/fixer.py`, `story3d --fix`): after rendering, review (plan check, frame check for dark/frozen/jumping frames, and a Gemini look at 3 frames per shot), repair (re-plan only the weak shots, re-render only those), re-check, up to 2 rounds. Problems that need animation code go to `review.json` for a person.
+- **Rendering:** `story3d --jobs N` renders shots in parallel on the PC; `--cloud` renders on Modal; resume after a crash with the same command.
 
-**Run it:**
-```
-blender -b --factory-startup --python blender/soft_character_test.py -- --out out/soft-test --scale 50 --samples 16
-ffmpeg -framerate 24 -i out/soft-test/frame_%04d.png -vf scale=1080:1920 -c:v libx264 -pix_fmt yuv420p out/soft-test/shot.mp4
-```
-On Prangon's laptop (Intel Iris Xe, no separate graphics card) the fast renderer, EEVEE, took about 1 to 2 seconds a frame at half size.
+**Run it:** `uv run python -m autopilot.story3d --premise "..." --engine cycles --samples 16 --scale 40 --step 2 --jobs 2 --fix`. Re-render a written episode with `--script <folder>/script.json`.
 
-**Known issues:**
-- **Random dark frames (27 November 2026, fixed in `dd64228`).** On this laptop's Intel graphics, EEVEE sometimes renders a frame with the lights missing. It happened to about a third of the frames, at random, even when each frame was rendered as its own still.
-  - The script now checks each frame's brightness and renders it again, up to 4 tries.
-  - `--redo 3,4,10` re-renders chosen frames.
-  - The finished 10-second video has no dark frames left.
-  - The cause is likely the graphics driver: Blender reports "No Vulkan device found" and falls back to OpenGL. Unverified.
-- The room lights barely shade the floor, so soft shadow patches follow the feet instead.
+**Speed and cost (measured 27 November, owner's PC, Intel i5-11400, no graphics card):**
+- Cycles, 40% size, 16 samples: about 8 s a frame with nothing else running. An episode (about 360 rendered frames, animation on twos) takes roughly 50 to 90 minutes.
+- Modal: a 7-second shot rendered in 156 s across 14 machines, then the free spend limit was reached ("workspace has exceeded its spend limit"). No real money for now (owner).
+- GitHub Actions (scratch private repo `prans-code/render-lab`, workflow file `cloud/github/render-frames.yml`, starts at most 2 machines unless raised): 6 frames took about 5 minutes on one free 2-core machine, about 44 s a frame, so about 6 episodes a month on the free $12 credit. GitHub's terms on non-software use are a grey area.
 
-- **Blender can crash** (exit 3221225477, an access violation) on the Intel graphics driver. `story3d` runs one Blender per shot with `--skip-existing`, so a crash loses only the frame in progress and is retried.
-- **Slow on this laptop:** about 20 seconds a frame at 40% size, mostly dark-frame retries. A 60-second episode would take about 4 hours. Neither the laptop nor the PC has a separate graphics card. Fast delivery needs the cloud (Modal, Cycles on CPUs, frames split across machines); that is untested.
+**Results:**
+- Episode 1, "The Silent Climber" (63 s, `out/story3d/ep1-the-silent-climber/`): owner watched it. "Much better", but bodies seemed to morph, only characters showed (no objects), almost no walking, basic look. Causes found: the planner chose mostly standing actions (1 walk in 12 shots), no props existed, the head swung round at the start of shots. All three addressed above.
+- Version 2 (same story, new plan and head fix, `out/story3d-v2/`): rendering at the time of writing, then reviewed by the fixer agents.
 
-**Built (27 November 2026, all committed on `feat/animate-3d`):**
-- `blender/anim3d/`:
-  - `spec.py`: the shot list and its checks;
-  - `core.py`: shared helpers;
-  - `CONTRACT.md`: how the parts fit;
-  - `sets.py`: lamp room, kitchen and stairs, with storm, rain, lightning, flicker, door and wind;
-  - `characters.py`: Elias and Tom, soft look, eyes, eyelids, brows, mouth and moods;
-  - `actions.py`: walk with planted feet, turn, look, point, sit, pick up, moods and reactions;
-  - `camera.py`: moves, framings, angles;
-  - `catalogue.json`: the sets, marks and characters, for code outside Blender.
-- `blender/render_shot.py`: a shot list or an episode in, PNG frames out. Options: `--step 2` (animation on twos), `--skip-existing` (resume), dark-frame retries.
-- `src/autopilot/story3d.py`, the episode command:
-  1. It uses story mode's writer, voice and captions.
-  2. One cheap AI call plans the 3D shots per beat. Each shot is checked; one that fails gets a safe stand-in.
-  3. It renders each shot in Blender and assembles `episode.mp4` with captions, the hook line and "A or B? Comment below".
-  - Run: `uv run python -m autopilot.story3d --premise "..." --scale 40 --step 2`. To re-render a written episode with its saved plan: `--script <folder>/script.json`.
-- `tests/test_story3d.py`: the planner and its stand-ins (3 tests pass).
-- `cloud/blender_app.py`: a Modal renderer draft, **never run** (no Modal sign-in yet).
+**Known issues:** stocky recipe characters show grey slivers at the waist; characters cannot carry props; Freestyle outlines still trace some wall seams; walking on the stairs set is not judged yet; sound effects and shot-to-shot continuity are not built.
 
-**Results so far:**
-- The single shot `blender/shots/lamp_room_window.json` rendered well: walk, surprised face, rain and lens glow. One mid-walk frame cut off the head.
-- First automatic episode, "The Invisible Climber":
-  - The writer and voice worked, and the planner made all 12 shots with **0 stand-ins**.
-  - Only shots 1 and 2 rendered before the owner stopped the run to move the work to the PC. The output is in `out/story3d/` on the laptop (not in git).
+**Next steps:** owner watches version 2; carry props; warm light and blue shadows; sound effects; continuity between shots; merge into `feat/engine` after Raiyan's review.
 
-**Next steps:**
-1. Set up on the owner's PC (`C:\Claude\Projects\youtube-autopilot`), which stays on and is reachable remotely. Copy `.env` by hand.
-2. Measure Cycles on the CPU against EEVEE on the PC, then try the Modal cloud renderer for speed.
-3. Continuity between shots (positions and props carried over), sound effects, and an automatic quality check (character in frame, no dark or frozen frames).
-4. Finish and review the first full episode.
-
-**Untouched on purpose:** `story.py`, `cloud/modal_app.py` and the other files Raiyan is changing. The connection point will be the shot list.
+**Untouched on purpose:** `story.py`, `cloud/modal_app.py` and the other files Raiyan is changing. The connection point is the shot list.
 
 ## What this project is
 

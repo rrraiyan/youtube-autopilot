@@ -44,16 +44,17 @@ def plan_problems(shots: list[dict]) -> list[str]:
     return out
 
 
-def frame_report(frames_root: Path) -> list[str]:
-    """One line per shot folder (shotNN): brightness, motion, biggest neighbour jump. Needs Pillow and numpy."""
+def frame_stats(frames_root: Path) -> list[dict]:
+    """Per shot folder (shotNN): {shot, line, flags: [(kind, message)]}; kind is dark, frozen, jump or missing."""
     import numpy as np
     from PIL import Image
 
-    lines = []
+    out = []
     for folder in sorted(Path(frames_root).glob("shot*")):
+        n = int(folder.name[4:])
         files = sorted(folder.glob("frame_*.png"))
         if len(files) < 2:
-            lines.append(f"{folder.name}: fewer than 2 frames")
+            out.append({"shot": n, "line": f"{folder.name}: fewer than 2 frames", "flags": [("missing", "fewer than 2 frames")]})
             continue
         grey = [np.asarray(Image.open(f).convert("L").resize((96, 170)), dtype=np.float32) for f in files]
         bright = [g.mean() for g in grey]
@@ -61,14 +62,20 @@ def frame_report(frames_root: Path) -> list[str]:
         med, top = float(np.median(diffs)), max(diffs)
         flags = []
         if min(bright) < 12:
-            flags.append("DARK frame")
+            flags.append(("dark", "a frame is almost black"))
         if np.mean(diffs) < 0.4:
-            flags.append("FROZEN (almost no change)")
+            flags.append(("frozen", "almost no change between frames"))
         if top > max(6 * med, 6):
-            flags.append(f"JUMP at frame {files[diffs.index(top)].stem[-4:]} (x{top / max(med, 0.01):.0f} the usual change)")
-        lines.append(f"{folder.name}: {len(files)} frames, brightness {min(bright):.0f}-{max(bright):.0f}, "
-                     f"motion {np.mean(diffs):.1f}, " + ("; ".join(flags) if flags else "ok"))
-    return lines
+            flags.append(("jump", f"sudden jump at frame {files[diffs.index(top)].stem[-4:]} (x{top / max(med, 0.01):.0f} the usual change)"))
+        line = (f"{folder.name}: {len(files)} frames, brightness {min(bright):.0f}-{max(bright):.0f}, motion {np.mean(diffs):.1f}, "
+                + ("; ".join(m for _, m in flags) if flags else "ok"))
+        out.append({"shot": n, "line": line, "flags": flags})
+    return out
+
+
+def frame_report(frames_root: Path) -> list[str]:
+    """One line per shot folder: brightness, motion, biggest neighbour jump. Needs Pillow and numpy."""
+    return [x["line"] for x in frame_stats(frames_root)]
 
 
 def main(argv=None) -> int:

@@ -29,8 +29,9 @@ from autopilot.captions import karaoke_ass
 from autopilot.checks import ffmpeg_exe
 from autopilot.llm import GeminiLLM
 from autopilot.profile import PROFILES, load_profile
-from autopilot import shotcheck
+from autopilot import fixer, shotcheck
 from autopilot.render import Shot, render_window
+from autopilot.story_images import VISION_MODEL
 from autopilot.story import (CTA_SECONDS, HOOK_SECONDS, WRITER_MODEL, add_title_cards, join_wavs, load_env, load_series,
                              make_voice, narrate, normalise, slug, split_sentences, timeline, write_episode)
 
@@ -155,6 +156,43 @@ def _parse(answer: str) -> list:
     return data["shots"] if isinstance(data, dict) else data
 
 
+def fit_shot(shot: dict, seconds: float, marks: dict, ids: dict[str, str]) -> list[str]:
+    """Fit a planned shot to its beat's real length (in place) and return its validation problems ([] = renderable)."""
+    shot.update({"seconds": round(seconds, 3), "fps": FPS, "size": [1080, 1920]})
+    for a in shot.get("actions", []):  # stretch or clip the planner's times into this beat's real length
+        if isinstance(a, dict) and isinstance(a.get("end"), (int, float)):
+            a["end"] = min(a["end"], seconds)
+            a["start"] = min(a.get("start", 0), max(0.0, a["end"] - 0.3))
+    shot["events"] = [e for e in shot.get("events", []) if isinstance(e, dict) and isinstance(e.get("at"), (int, float))
+                      and 0 <= e["at"] < seconds]
+    return shotspec.validate(shot, marks, {v: 1 for v in ids.values()})
+
+
+def replan_shots(ep: dict, lengths: list[float], ids: dict[str, str], cat: dict, llm, shots: list[dict],
+                 wanted: dict[int, list[str]]) -> dict[int, dict]:
+    """Ask the planner to redo only the shots in `wanted` ({shot number: problems}); returns the ones that came back valid."""
+    if llm is None or not wanted:
+        return {}
+    marks = {n: list(m) for n, m in cat["sets"].items()}
+    parts = [f"Shot {n} (beat {n}). Problems to fix: " + "; ".join(p) + "\nCurrent shot: " + json.dumps(shots[n - 1]) for n, p in sorted(wanted.items())]
+    prompt = (plan_prompt(ep, lengths, ids, cat) + "\n\nThe episode was already planned and rendered. Redo ONLY the shots below, fixing "
+              "their problems and keeping the story, set, characters and length. Answer JSON only: "
+              '{"shots": [{"beat": <shot number>, ...the same shot fields as above...}]}\n\n' + "\n\n".join(parts))
+    try:
+        answer = _parse(llm.complete(prompt))
+    except Exception as e:
+        print(f"re-plan failed ({type(e).__name__}); shots stay as they are", flush=True)
+        return {}
+    out = {}
+    for item in answer:
+        if not isinstance(item, dict) or item.get("beat") not in wanted:
+            continue
+        n = int(item.pop("beat"))
+        if not fit_shot(item, lengths[n - 1], marks, ids):
+            out[n] = item
+    return out
+
+
 def plan_shots(ep: dict, lengths: list[float], ids: dict[str, str], cat: dict, llm=None) -> tuple[list[dict], dict]:
     """One shot list per beat. Returns (shots, report): how many came from the planner and how many are stand-ins."""
     planned = []
@@ -176,14 +214,7 @@ def plan_shots(ep: dict, lengths: list[float], ids: dict[str, str], cat: dict, l
     for i, beat in enumerate(ep["beats"]):
         shot = planned[i] if i < len(planned) and isinstance(planned[i], dict) else None
         if shot is not None:
-            shot.update({"seconds": round(lengths[i], 3), "fps": FPS, "size": [1080, 1920]})
-            for a in shot.get("actions", []):  # stretch or clip the planner's times into this beat's real length
-                if isinstance(a, dict) and isinstance(a.get("end"), (int, float)):
-                    a["end"] = min(a["end"], lengths[i])
-                    a["start"] = min(a.get("start", 0), max(0.0, a["end"] - 0.3))
-            shot["events"] = [e for e in shot.get("events", []) if isinstance(e, dict) and isinstance(e.get("at"), (int, float))
-                              and 0 <= e["at"] < lengths[i]]
-            problems = shotspec.validate(shot, marks, {v: 1 for v in ids.values()})
+            problems = fit_shot(shot, lengths[i], marks, ids)
         if shot is None or problems:
             report["problems"].append({"beat": i + 1, "problems": problems if shot is not None else ["not planned"]})
             shot = fallback_shot(beat, lengths[i], ids, cat, prev_set)
@@ -266,7 +297,7 @@ def render_shots(shots: list[dict], work: Path, scale: int, step: int, engine: s
 
 
 def make_episode(ep: dict, series: dict, profile, voice, out_dir: Path, cache: Path, llm, scale: int, step: int, engine: str,
-                 cloud: bool = False, samples: int = 16, jobs: int = 1) -> dict:
+                 cloud: bool = False, samples: int = 16, jobs: int = 1, fix_rounds: int = 0) -> dict:
     t0 = time.time()
     work = out_dir / "work"
     work.mkdir(parents=True, exist_ok=True)
@@ -292,6 +323,19 @@ def make_episode(ep: dict, series: dict, profile, voice, out_dir: Path, cache: P
     print(f"planned {report['planned']} shots, {report['stand_ins']} stand-ins", flush=True)
     t_render = time.time()
     clips = render_shots(shots, work, scale, step, engine, cloud=cloud, samples=samples, jobs=jobs)
+    if fix_rounds > 0:  # fixer agents: review, repair, re-check; only the shots that were repaired are rendered again
+        key = os.environ.get("GEMINI_API_KEY")
+        ask = fixer.gemini_vision(key, os.environ.get("GEMINI_VISION_MODEL", VISION_MODEL)) if key else None
+
+        def redo(_changed, current):
+            clips[:] = render_shots(current, work, scale, step, engine, cloud=cloud, samples=samples, jobs=jobs)
+
+        shots, fix_log, issues = fixer.fix_loop(
+            shots, work / "frames", {v: v for v in ids.values()}, lambda cur, wanted: replan_shots(ep, lengths, ids, cat, llm, cur, wanted),
+            redo, ask, fix_rounds)
+        (out_dir / "shots.json").write_text(json.dumps({"shots": shots}, indent=1), encoding="utf-8")
+        (out_dir / "review.json").write_text(json.dumps({"rounds": fix_log, "open_issues": issues}, indent=1), encoding="utf-8")
+        print(f"fixer: {len(fix_log)} round(s), {len(issues)} open issue(s) (see review.json)", flush=True)
     render_seconds = time.time() - t_render
     ass = add_title_cards(karaoke_ass(spoken, 0.0, total, vertical=True), ep["hook"], min(HOOK_SECONDS, starts[1] if len(starts) > 1 else total), total)
     final = work / "episode.mp4"
@@ -315,6 +359,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--engine", choices=("eevee", "cycles"), default=None, help="default: eevee here, cycles with --cloud")
     ap.add_argument("--cloud", action="store_true", help="render the shots on Modal (needs `modal setup` once); re-run to resume")
     ap.add_argument("--samples", type=int, default=16, help="quality of each frame")
+    ap.add_argument("--fix", action="store_true", help="fixer agents: review the render, repair weak shots, render only those again")
+    ap.add_argument("--fix-rounds", type=int, default=2, help="most review-and-repair rounds with --fix")
     ap.add_argument("--jobs", type=int, default=1, help="shots rendered at the same time on this PC (not with --cloud)")
     args = ap.parse_args(argv)
     args.engine = args.engine or ("cycles" if args.cloud else "eevee")
@@ -338,7 +384,7 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "script.json").write_text(json.dumps(ep, indent=1, ensure_ascii=False), encoding="utf-8")
     meta = make_episode(ep, series, profile, make_voice(profile), out_dir, args.cache, planner, args.scale, args.step, args.engine,
-                        args.cloud, args.samples, args.jobs)
+                        args.cloud, args.samples, args.jobs, args.fix_rounds if args.fix else 0)
     (out_dir / "metadata.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(meta))
     print(f"Package: {out_dir}")

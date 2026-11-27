@@ -66,3 +66,33 @@ def test_code_problems_are_reported_not_fixed(tmp_path):
                                       lambda *a: called.append(2), ask, rounds=2)
     assert called == [] and log == []
     assert issues and issues[0]["fix"] == fixer.CODE and "head melts" in issues[0]["text"]
+
+
+def test_blind_review_is_reported(tmp_path):
+    write_frames(tmp_path / "shot01", moving=True)
+    found = fixer.vision_findings(tmp_path, [alive()], {"elias": "Elias"}, lambda jpeg, prompt: None)
+    assert found and "only 0 of 1" in found[0].text
+
+
+def test_vision_falls_back_to_the_next_model():
+    class R:
+        def __init__(self, code, text=""):
+            self.status_code, self._text = code, text
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"candidates": [{"content": {"parts": [{"text": self._text}]}}]}
+
+    class Client:
+        def __init__(self):
+            self.urls = []
+
+        def post(self, url, json, headers):
+            self.urls.append(url)
+            return R(503) if "busy" in url else R(200, '{"cut_off": false}')
+
+    c = Client()
+    ask = fixer.gemini_vision("k", ("busy-model", "good-model"), client=c, sleep=lambda s: None)
+    assert ask(b"x", "p") == {"cut_off": False} and len(c.urls) == 2

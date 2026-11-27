@@ -88,30 +88,50 @@ def frame_strip(folder: Path, width: int = 288) -> bytes | None:
     return buf.getvalue()
 
 
-def gemini_vision(key: str, model: str, client=None):
-    """A function (jpeg bytes, prompt) -> dict | None that asks Gemini about one image; never raises."""
+# free models that read pictures, tried in order: the first is often "high demand" (503), so never rely on one
+VISION_MODELS = ("gemini-flash-latest", "gemini-3-flash-preview", "gemini-flash-lite-latest")
+
+
+def gemini_vision(key: str, models=VISION_MODELS, client=None, sleep=None):
+    """A function (jpeg bytes, prompt) -> dict | None that asks Gemini about one image; never raises.
+
+    Busy or failing models are skipped for the next one; a model that answered well is asked first next time.
+    """
+    import time
+
     import httpx
 
     from autopilot.story_images import VISION_URL
 
     http = client or httpx.Client(timeout=90)
+    order = [models] if isinstance(models, str) else list(models)
+    wait = sleep or time.sleep
 
     def ask(jpeg: bytes, prompt: str) -> dict | None:
         body = {"contents": [{"parts": [{"text": prompt}, {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(jpeg).decode()}}]}],
                 "generationConfig": {"responseMimeType": "application/json"}}
-        try:
-            r = http.post(VISION_URL.format(model=model), json=body, headers={"x-goog-api-key": key})
-            r.raise_for_status()
-            v = json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-            return v[0] if isinstance(v, list) and v else v
-        except Exception:
-            return None
+        for attempt in range(2):
+            for model in list(order):
+                try:
+                    r = http.post(VISION_URL.format(model=model), json=body, headers={"x-goog-api-key": key})
+                    if r.status_code == 429 or r.status_code >= 500:
+                        continue
+                    r.raise_for_status()
+                    v = json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                    order.remove(model)
+                    order.insert(0, model)
+                    return v[0] if isinstance(v, list) and v else v
+                except Exception:
+                    continue
+            if attempt == 0:
+                wait(10)
+        return None
 
     return ask
 
 
 def vision_findings(frames_root: Path, shots: list[dict], names: dict[str, str], ask) -> list[Finding]:
-    out = []
+    out, looked = [], 0
     for n, shot in enumerate(shots, 1):
         jpeg = frame_strip(Path(frames_root) / f"shot{n:02d}")
         if jpeg is None:
@@ -119,7 +139,8 @@ def vision_findings(frames_root: Path, shots: list[dict], names: dict[str, str],
         cast = ", ".join(names.get(c.get("id"), str(c.get("id"))) for c in shot.get("characters", [])) or "one character"
         v = ask(jpeg, VISION_PROMPT.format(names=cast))
         if not isinstance(v, dict):
-            continue  # no verdict is not a failure
+            continue  # no verdict is not a failure, but it is counted below
+        looked += 1
         if v.get("characters_visible") is False:
             out.append(Finding(n, "vision", f"shot {n}: an expected character is not visible ({v.get('notes', '')}); use a wider framing "
                                             "and make sure everyone is at a mark in view", REPLAN))
@@ -129,6 +150,10 @@ def vision_findings(frames_root: Path, shots: list[dict], names: dict[str, str],
             out.append(Finding(n, "vision", f"shot {n}: only a body fills the screen; use a wider framing so the room and objects show", REPLAN))
         if v.get("shape_distortion") is True:
             out.append(Finding(n, "vision", f"shot {n}: a body part changes shape ({v.get('notes', '')})", CODE))
+    have = sum(1 for n in range(1, len(shots) + 1) if (Path(frames_root) / f"shot{n:02d}").is_dir())
+    if looked < have:  # a review that could not see is reported, never silently passed
+        out.append(Finding(0, "vision", f"the picture review answered for only {looked} of {have} shots "
+                                        "(AI busy or unavailable); the rest were not looked at", CODE))
     return out
 
 

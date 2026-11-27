@@ -31,7 +31,6 @@ from autopilot.llm import GeminiLLM
 from autopilot.profile import PROFILES, load_profile
 from autopilot import cast, fixer, shotcheck
 from autopilot.render import Shot, render_window
-from autopilot.story_images import VISION_MODEL
 from autopilot.story import (CTA_SECONDS, HOOK_SECONDS, WRITER_MODEL, add_title_cards, join_wavs, load_env, load_series,
                              make_voice, narrate, normalise, slug, split_sentences, timeline, write_episode)
 
@@ -335,7 +334,7 @@ def make_episode(ep: dict, series: dict, profile, voice, out_dir: Path, cache: P
     clips = render_shots(shots, work, scale, step, engine, cloud=cloud, samples=samples, jobs=jobs)
     if fix_rounds > 0:  # fixer agents: review, repair, re-check; only the shots that were repaired are rendered again
         key = os.environ.get("GEMINI_API_KEY")
-        ask = fixer.gemini_vision(key, os.environ.get("GEMINI_VISION_MODEL", VISION_MODEL)) if key else None
+        ask = fixer.gemini_vision(key) if key else None
 
         def redo(_changed, current):
             clips[:] = render_shots(current, work, scale, step, engine, cloud=cloud, samples=samples, jobs=jobs)

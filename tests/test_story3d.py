@@ -42,3 +42,17 @@ def test_good_plan_is_used_and_times_fit_the_beat():
     assert shots[0]["seconds"] == 3.0 and shots[0]["actions"][0]["end"] == 3.0
     assert [e["at"] for e in shots[0]["events"]] == [2.0]
     assert report["problems"][0]["beat"] == 2
+
+
+def test_props_are_checked():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "blender"))
+    from anim3d import spec
+    shot = {"set": "kitchen", "seconds": 2.0, "characters": [{"id": "elias", "at": "centre"}], "actions": [],
+            "camera": {"move": "static"}, "events": [], "props": [{"kind": "logbook", "at": "table"}]}
+    marks = {"kitchen": ["centre", "table"]}
+    assert spec.validate(shot, marks, {"elias": 1}) == []
+    shot["props"] = [{"kind": "spaceship", "at": "table"}, {"kind": "key", "at": "moon"}]
+    text = " ".join(spec.validate(shot, marks, {"elias": 1}))
+    assert "kind must be one of" in text and "not a mark" in text

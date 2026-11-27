@@ -113,6 +113,7 @@ ACTIONS (what a character does over a time span): {actions}
 MOODS: {moods}    REACTIONS (for "react"): {reactions}
 CAMERA moves: {moves}; framings: {framings}; angles: {angles}
 EVENTS: {events}
+PROPS (story objects that can be shown at a mark): {props}
 
 Rules:
 - One shot per beat, in order. Each shot's "seconds" is given below; all times are seconds from the start of that shot.
@@ -121,6 +122,8 @@ Rules:
   shot in the same set. Vary the camera: no more than two shots in a row with the same framing.
 - One body action (walk_to, turn_to, sit, stand_up, point, pick_up) at a time per character; mood, look_at, nod,
   shake_head and react may overlap them. Walks need about 1 second per metre: keep walk spans at least 2 seconds.
+- When the narration mentions an object (a logbook, a key, a letter, a lantern...), show it with "props" at a mark
+  where it makes sense (on the table or desk, by the door), and let a character look at it, point at it or pick it up.
 - Use "events" for lightning, a lamp flicker, a door slam or a wind gust when the narration calls for them.
 - Shots with no character in the beat still need one character (put them at a mark, looking at the thing).
 - Make it feel directed, not like standing figures:
@@ -138,7 +141,7 @@ BEATS:
 Answer with JSON only: {{"shots": [ {{"set": "...", "seconds": <given>, "characters": [{{"id": "...", "at": "<mark>",
 "facing": "camera", "mood": "calm"}}], "actions": [{{"who": "...", "do": "...", "target": "...", "value": "...",
 "start": 0.0, "end": 1.0}}], "camera": {{"move": "...", "subject": "<character id>", "framing": "...", "angle": "..."}},
-"events": [{{"type": "...", "at": 0.0}}]}} ]}}"""
+"events": [{{"type": "...", "at": 0.0}}], "props": [{{"kind": "...", "at": "<mark>"}}]}} ]}}"""
 
 
 def plan_prompt(ep: dict, lengths: list[float], ids: dict[str, str], cat: dict) -> str:
@@ -150,7 +153,7 @@ def plan_prompt(ep: dict, lengths: list[float], ids: dict[str, str], cat: dict) 
         sets=sets, chars=", ".join(f"{v} ({k})" for k, v in ids.items()),
         actions="; ".join(f"{k}: {v}" for k, v in shotspec.ACTIONS.items()), moods=", ".join(shotspec.MOODS),
         reactions=", ".join(shotspec.REACTIONS), moves=", ".join(shotspec.MOVES), framings=", ".join(shotspec.FRAMINGS),
-        angles=", ".join(shotspec.ANGLES), events=", ".join(shotspec.EVENTS), beats=beats)
+        angles=", ".join(shotspec.ANGLES), events=", ".join(shotspec.EVENTS), props=", ".join(shotspec.PROPS), beats=beats)
 
 
 def _parse(answer: str) -> list:

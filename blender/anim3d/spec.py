@@ -44,6 +44,8 @@ MOVES = ("static", "push_in", "pull_out", "pan_follow", "orbit", "dolly_left", "
 FRAMINGS = ("wide", "full", "medium", "close", "extreme_close")
 ANGLES = ("front", "three_quarter", "side", "over_shoulder", "low", "high")
 EVENTS = ("lightning", "lamp_flicker", "door_slam", "wind_gust")
+# story objects a shot can show at a mark (blender/anim3d/props.py builds them)
+PROPS = ("lantern", "logbook", "letter", "key", "bolt", "bottle", "rope_coil", "toolbox")
 
 
 def _num(v) -> bool:
@@ -143,4 +145,9 @@ def validate(shot: dict, sets: dict | None = None, characters: dict | None = Non
     for n, e in enumerate(shot.get("events", [])):
         if not isinstance(e, dict) or e.get("type") not in EVENTS or not _num(e.get("at")):
             problems.append(f"events[{n}]: needs a type from {', '.join(EVENTS)} and a time 'at'")
+    for n, p in enumerate(shot.get("props", [])):
+        if not isinstance(p, dict) or p.get("kind") not in PROPS:
+            problems.append(f"props[{n}]: kind must be one of {', '.join(PROPS)}")
+        elif marks is not None and p.get("at") not in marks:
+            problems.append(f"props[{n}]: at '{p.get('at')}' is not a mark of this set")
     return problems

@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import bpy  # noqa: E402
 
-from anim3d import actions, camera, characters, core, sets, spec  # noqa: E402
+from anim3d import actions, camera, characters, core, props, sets, spec  # noqa: E402
 
 
 def parse_args():
@@ -48,6 +48,7 @@ def build(shot):
     scene.frame_start, scene.frame_end = 1, total
 
     set_info = sets.build_set(shot["set"])
+    props.place_all(shot.get("props", []), sets.MARKS[shot["set"]])
     cast = shot["characters"]
     people = {c["id"]: characters.build_character(c["id"]) for c in cast}
     tracks = {}

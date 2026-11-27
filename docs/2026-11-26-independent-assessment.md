@@ -1,9 +1,13 @@
 # Independent assessment: process, engine, product, workflow
 
-> **Status on 28 Nov 2026.** This audit was run on the old 17 Nov code on `main`, not on the live branch. Checked against `feat/engine-v6emyl` at `330c04b`:
-> - Already fixed there: multi-shot clips, maps, AI pictures, word-timed captions, Modal cloud runs, `--from-package` re-renders, and the workflow cache key (now `autopilot-cache-v2-${{ github.run_id }}`).
-> - Still open: a 429 from a used-up daily quota is retried as if it were a short rate limit (`src/autopilot/llm.py:38`); an empty cache file left from before is still read back as a source (`src/autopilot/research.py:113`); no check that the numbers in the narration appear in a source; no thumbnails or chapters; loudness is one pass at 24 kHz (`src/autopilot/pipeline.py:350`).
-> - The current plan is `docs/2026-11-28-v2-stage-plan.md`. Read the sections below as background and principles.
+> Status on 28 Nov 2026. This audit ran on the old 17 Nov code on `main`. The live branch, `feat/engine-v6emyl` at `330c04b`, already fixes several of its findings: multi-shot clips, maps, AI pictures, word-timed captions, Modal cloud runs, `--from-package` re-renders and the workflow cache key (now `autopilot-cache-v2-${{ github.run_id }}`). These are still open:
+> - A 429 from a used-up daily quota is retried like a short rate limit (`src/autopilot/llm.py:38`).
+> - An empty cache file left from before is still read back as a source (`src/autopilot/research.py:113`).
+> - Nothing checks that the numbers in the narration appear in a source.
+> - There are no thumbnails or chapters.
+> - Loudness is one pass at 24 kHz (`src/autopilot/pipeline.py:350`).
+>
+> The current plan is `docs/2026-11-28-v2-stage-plan.md`. Read the rest of this file as background.
 
 Date: 2026-11-26. Method: the orchestrator read the whole repository and ran the tests (87 pass, 1 skip). It then wrote a first-pass critique and split it into 16 research questions for cheaper agents (Sonnet and Haiku), run in parallel. An Opus advisor challenged the critique in three rounds.
 

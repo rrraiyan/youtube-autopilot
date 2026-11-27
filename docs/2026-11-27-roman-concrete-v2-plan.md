@@ -1,11 +1,11 @@
 # Plan: Roman concrete v2, the first publishable explainer
 
-> **Status on 28 Nov 2026: replaced by `docs/2026-11-28-v2-stage-plan.md`**, which keeps workstreams A-G below and splits them between four people. What changed since this was written:
-> - PR #3 is merged (`330c04b`), so the base is `feat/engine-v6emyl`, not `ccr-235c6b3e-ljf8aw`.
-> - The owner skipped run v1b (§4). All fixes go in first, then one v1 regression re-render as a check, then v2.
-> - §6 is decided: the v2 script is written in a Claude Code session and committed, then rendered with `--from-package`. The pipeline's writer stays Gemini.
-> - §7 is resolved: the PC chats were read from a PC session on 28 Nov; their notes are in `docs/chats/`.
-> - New finding: depth motion never ran in the cloud. The Modal image lacks `opencv-python-headless` (`motion.py` imports `cv2`), and `render._moving_still` swallows the import error, so every still fell back to the fast edge-to-edge pan the owner disliked.
+> Status on 28 Nov 2026. `docs/2026-11-28-v2-stage-plan.md` replaces this plan. It keeps workstreams A to G and splits them between four people. Since this was written:
+> - PR #3 was merged (`330c04b`), so work starts from `feat/engine-v6emyl`, not `ccr-235c6b3e-ljf8aw`.
+> - The owner skipped run v1b (§4). All the fixes go in first, then one re-render of v1 as a check, then v2.
+> - §6 is settled. The v2 script is written in a Claude Code session and committed, then rendered with `--from-package`. The pipeline's writer stays Gemini.
+> - §7 no longer applies: the PC chats were read from a PC session on 28 Nov.
+> - Depth motion never ran in the cloud. The Modal image doesn't install `opencv-python-headless`, which `motion.py` imports, and `render._moving_still` hides the import error. Every still fell back to the fast edge-to-edge pan the owner disliked.
 
 Date 2026-11-27. Status: **plan for owner review. Nothing is built yet.** The build starts after the owner merges PR #3 and gives a reference look (section 8).
 

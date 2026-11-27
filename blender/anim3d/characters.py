@@ -26,9 +26,10 @@ import bpy
 from mathutils import Vector
 
 try:
-    from . import core, spec
+    from . import core, recipes, spec
 except ImportError:  # imported as a plain module with anim3d/ on sys.path
     import core
+    import recipes
     import spec
 
 X, Y, Z = core.X, core.Y, core.Z
@@ -78,6 +79,9 @@ CHARACTERS: dict[str, dict] = {
         "boots": {"color": (0.06, 0.09, 0.07), "rough": 0.25},
     },
 }
+
+# characters made from recipes (blender/anim3d/cast/*.json); the hand-made ones above win on a name clash
+CHARACTERS.update({k: v for k, v in recipes.load_cast().items() if k not in CHARACTERS})
 
 # face settings per mood; keys match key_face's arguments (eyes are left to the caller)
 MOOD_FACE: dict[str, dict] = {
@@ -360,7 +364,7 @@ def build_character(cid: str) -> Character:
     c = _Ctx(cid, rig)
 
     # ---------------------------------------------------------------- materials
-    skin = c.mat("skin", cfg["skin"], 0.5, sss=0.15, bump=0.01, bump_scale=300)
+    skin = c.mat("skin", cfg["skin"], 0.5, sss=cfg.get("sss", 0.15), bump=0.01, bump_scale=300)
     cc = cfg["coat"]
     coat = c.mat("coat", cc["color"], cc["rough"], bump=cc["bump"], bump_scale=cc["bump_scale"])
     trousers = c.mat("trousers", cfg["trousers"], 0.8, bump=0.15, bump_scale=150)

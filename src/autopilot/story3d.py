@@ -29,7 +29,7 @@ from autopilot.captions import karaoke_ass
 from autopilot.checks import ffmpeg_exe
 from autopilot.llm import GeminiLLM
 from autopilot.profile import PROFILES, load_profile
-from autopilot import fixer, shotcheck
+from autopilot import cast, fixer, shotcheck
 from autopilot.render import Shot, render_window
 from autopilot.story_images import VISION_MODEL
 from autopilot.story import (CTA_SECONDS, HOOK_SECONDS, WRITER_MODEL, add_title_cards, join_wavs, load_env, load_series,
@@ -67,7 +67,10 @@ def catalogue() -> dict:
     if not CATALOGUE.is_file():
         subprocess.run([blender_exe(), "-b", "--factory-startup", "--python", str(BLENDER_DIR / "catalogue.py"), "--", str(CATALOGUE)],
                        check=True, capture_output=True)
-    return json.loads(CATALOGUE.read_text(encoding="utf-8"))
+    cat = json.loads(CATALOGUE.read_text(encoding="utf-8"))
+    from anim3d import recipes  # characters made from recipes are known without re-running Blender
+    cat["characters"] = sorted(set(cat["characters"]) | set(recipes.load_cast()))
+    return cat
 
 
 def cast_ids(series: dict, known: list[str]) -> dict[str, str]:
@@ -302,6 +305,10 @@ def make_episode(ep: dict, series: dict, profile, voice, out_dir: Path, cache: P
     work = out_dir / "work"
     work.mkdir(parents=True, exist_ok=True)
     cat = catalogue()
+    designed = cast.design(series, cat["characters"], llm)  # new series characters get a 3D recipe automatically
+    if designed["saved"] or designed["problems"]:
+        print(f"cast designer: made {designed['saved']}, problems {designed['problems']}", flush=True)
+        cat = catalogue()
     ids = cast_ids(series, cat["characters"])
     if not ids:
         raise RuntimeError("none of the series' characters exists in the 3D system")

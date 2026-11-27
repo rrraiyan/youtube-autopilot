@@ -34,6 +34,7 @@ def parse_args():
     ap.add_argument("--time-limit", type=float, default=0.0, help="Cycles: most seconds per frame (0 = no limit)")
     ap.add_argument("--skip-existing", action="store_true", help="keep frames already rendered (resume after a crash)")
     ap.add_argument("--step", type=int, default=1, help="render every Nth frame (2 = animation on twos, half the time)")
+    ap.add_argument("--outline", type=float, default=0.0, help="ink outlines, line width in pixels at full size (0 = off; try 3)")
     ap.add_argument("--dark", type=float, default=0.03, help="EEVEE: re-render a frame darker than this (0 = off)")
     return ap.parse_args(argv)
 
@@ -64,6 +65,22 @@ def render_settings(shot, args):
     scene = bpy.context.scene
     w, h = shot.get("size", [1080, 1920])
     scene.render.resolution_x, scene.render.resolution_y = w, h
+    if args.outline > 0:  # ink lines on silhouettes and creases (Blender's Freestyle), scaled with the frame size
+        scene.render.use_freestyle = True
+        scene.render.line_thickness_mode = "RELATIVE"
+        scene.render.line_thickness = args.outline
+        fs = scene.view_layers[0].freestyle_settings
+        lineset = fs.linesets[0] if len(fs.linesets) else fs.linesets.new("ink")
+        if lineset.linestyle is None:
+            lineset.linestyle = bpy.data.linestyles.new("ink")
+        ls = lineset.linestyle
+        # only outer outlines: creases and borders would trace every wall seam and the soft shadow discs
+        lineset.select_by_edge_types = True
+        lineset.select_silhouette, lineset.select_border, lineset.select_crease = True, False, False
+        lineset.select_external_contour = True
+        fs.crease_angle = 2.0
+        ls.color = (0.06, 0.04, 0.035)
+        ls.alpha = 0.85
     scene.render.resolution_percentage = args.scale
     scene.view_settings.view_transform = "AgX"
     scene.render.image_settings.file_format = "PNG"

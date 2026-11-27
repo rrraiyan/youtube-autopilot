@@ -17,7 +17,7 @@ Steps in "Next steps" are tagged so nobody waits on the wrong person:
 
 ## Start here (next cloud chat)
 
-Updated 26 November 2026 (late night). When the owner says "continue", do this:
+Updated 26 November 2026 (late night); see "Current status" for 28 November. When the owner says "continue", do this:
 1. **Start from the right branch.** The live work is on `feat/engine-v6emyl` (it holds everything from `feat/engine`). `main` is the stale 17 November version. A new cloud chat may be checked out on a fresh branch made from `main`: if `git log -1` shows `db7aa4a`, run `git fetch origin feat/engine-v6emyl` and start your branch from it before changing anything. (On 26 November one chat skipped this and rebuilt clip matching on `main`, which Step 1 had already done better; that work was dropped.)
 2. Check that the chat runs on the **Autopilot** environment: `env | grep -o '^MODAL_TOKEN_[A-Z]*'` must list `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. If they are missing, the chat is on Default: tell the owner to start a new chat and pick Autopilot in the environment menu. Running chats can't be moved onto Autopilot, because it allows a wildcard host.
 3. Check Modal: `uvx modal app list`. Use `uvx modal ...` (or `uv run --no-project --with modal modal ...`). `uv run --with modal` first syncs the whole project, and that pulls torch. **On 26 November (night) this failed in a cloud chat with "Could not connect to the Modal server"**: Modal's client talks gRPC, which the cloud chat's network proxy does not carry. Until that is fixed, Modal runs start from Raiyan's PC (🔴), and a cloud chat can only write code and run tests.
@@ -29,10 +29,14 @@ Rules for every cloud chat:
 - Never print, commit or paste keys. Pipeline keys live in the Modal secret `autopilot-keys`. The owner pasted the Modal token in chat once, so suggest rotating it once things work.
 - Reports: plain, short, result first. Ask before pushing to `main`, merging, or anything else that persists.
 
-## Current status (26 November 2026, night)
+## Current status (28 November 2026)
 
-- Working branch: `feat/engine-v6emyl` (was `feat/engine`). `main` still has the original shipping-niche version, 30 commits behind; merging needs the owner's go-ahead.
-- Open pull request [#1](https://github.com/rrraiyan/youtube-autopilot/pull/1) (branch `ccr-235c6b3e-ljf8aw` into `feat/engine-v6emyl`) holds this handover update, the picture fixes (next step 9, plan `docs/superpowers/plans/2026-11-26-picture-fixes.md`), the torchvision install fix and the reels speed-up (former step 11, plan `docs/superpowers/plans/2026-11-26-overlap-reels.md`). Use "Squash and merge".
+- The plan for this stage is `docs/2026-11-28-v2-stage-plan.md`. It lists what has to be fixed before Roman concrete v2 and splits the work into four lanes. It replaces `docs/2026-11-27-roman-concrete-v2-plan.md`. The owner skipped the v1b re-render (old next step 4), so all the fixes go in first.
+- The owner watched Roman concrete v1 on 27 November: "the motion was not that good. some shots were shown for way too long, and was irrelevant for some time … the left to right motion on a still picture … was very fast and weird and it looked cheap". It's in the ledger.
+- Depth motion has never run in the cloud (found 28 November). The Modal image (`DEPS` in `cloud/modal_app.py`) doesn't install `opencv-python-headless`, which `motion.py` imports, and `render._moving_still` hides the error. Every still used the fast edge-to-edge pan instead. Lane B of the plan fixes it.
+- PR [#1](https://github.com/rrraiyan/youtube-autopilot/pull/1) (`ca1f411`) and PR [#3](https://github.com/rrraiyan/youtube-autopilot/pull/3) (`330c04b`) are merged into `feat/engine-v6emyl`. Together they hold the picture fixes, the torchvision fix, the reels speed-up and its thread-safety fixes.
+- The 26 November audit (`docs/2026-11-26-independent-assessment.md`) and its research notes (`docs/research/2026-11-26/`) are in the repo. The audit ran on old code; its status box says what still applies.
+- Working branch: `feat/engine-v6emyl`. `main` is still the 17 November version.
 - Reels speed-up (26 November, late night), not yet tried on a real run: the reels' chain now runs beside the long video. The reels are written while the long video is voiced, then voiced, pictured and rendered while the long video is pictured and rendered. Voicing and render batches still go one at a time (the voice slot keeps per-run state; Modal can't refresh its storage while files are open), so the gain is the reel writing and the picture searches. The long video is always voiced first, so if the Gemini voice quota runs out it is the reels that fall back. If the long video fails, the reels branch stops before voicing or saving anything. Each run prints `Long video: N s; reels branch: M s; waited for reels: W s`; W is the time the reels still add after the long video is done.
 - Picture fixes (26 November, late night), not yet tried on a real video:
   - Pictures that look more like writing than like the description (signs, screens, captions) are rejected: the picture model scores each candidate against "a picture of written words…" as well, and drops it when that scores higher. Skipped when the description is itself about text (map, scroll, book, sign, treaty and similar). Not calibrated; on two drawn test pictures the real model gave a text screen 0.224 and a sunset 0.073 on that check.
@@ -194,6 +198,8 @@ Cost and limits:
 
 ## Next steps (in order)
 
+28 November: the work for this stage is listed by lane in `docs/2026-11-28-v2-stage-plan.md`. The list below is older. Steps 1, 3 and 4 are done or dropped: the owner watched Roman concrete v1 (no row scores yet), PR #1 and #3 are merged, and the owner skipped the v1b re-render.
+
 Tags are explained in "Who does what" at the top. Updated 26 November 2026 (night).
 
 ### 🔴 RAIYAN ONLY (nobody else can do these)
@@ -247,5 +253,7 @@ Videos are not in git. Whoever made one shares the file another way if the other
 | 2026-11-19 | Raiyan + Claude | `34ac12c` | science | What would happen if you fell into a black hole | `test-videos/what-would-happen-if-you-fell-into-a-black-hole-ai` | 8:40 | 25/25 | not watched | First run: 5 AI calls, 0 issues. Made again: 0 issues, description 1,595 characters. The most consistent pictures of the three (NASA and AI space images); one off picture (green leaves). | Watch and score. Best niche so far, judged from frames only. |
 | 2026-11-26 | Raiyan + Claude | checkpoint commit on `feat/engine` (before the reels review fixes) | history | Why Roman concrete outlasts modern concrete | `out/cloud/why-roman-concrete-outlasts-modern-concrete` | 8:22 + 5 reels (~1 min each) | not run | not watched | First Modal run with reels: 1,175 s, 7 AI calls, Gemini 3.8 voice (Charon), 0 cards. Mostly on-topic real photos (Roman ruins, Appian Way, Pantheon dome in reel 1), karaoke captions. 34 reused pictures; wrong ones: London Pantheon Theatre engraving, TV "Q&A goodnight" screen, modern bridge for ancient harbours. | Better picture variety; text-in-picture filter; faster run. |
 | 2026-11-26 | Raiyan + Claude | before the checkpoint | story | Lighthouse keeper pilot (hand-made) | `test-videos/story-pilot/episode1.mp4` | 0:59 | not run | owner watched | Owner: story, background and narration good; animation too basic and inconsistent (keeper shrank and stood on a table, stray mannequins). | Story mode with references, checks and layered motion (built, not run for real). |
+
+| 2026-11-27 | Raiyan (watched) | same package | history | Why Roman concrete outlasts modern concrete | `out/cloud/why-roman-concrete-outlasts-modern-concrete` | 8:22 + 5 reels | not run | watched, not scored on the rows | Owner: the motion wasn't good, some shots stayed on far too long and were off topic, and the fast side-to-side slide on stills (the dome in reel 1) looked cheap. Wants more video, pictures and motion, and narration that tells a story. Claude's frame sheets (28 Nov, `docs/ledger/roman-concrete-v1/`) show the same: blurred side bands from the plain pan, and pictures held or repeated. `issues.json` was empty. The pan comes from depth motion never running on Modal (opencv missing). | `docs/2026-11-28-v2-stage-plan.md` |
 
 The notes for the 2026-11-26 Roman concrete row come from a 16-frame sheet and a reel frame sheet Claude checked. The notes for the 2026-11-19 rows come from frame sheets Claude checked (one frame every 8 seconds, no sound). The 2026-11-17 rows come from the two earlier handover notes.

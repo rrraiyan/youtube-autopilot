@@ -237,8 +237,8 @@ def render_shots(shots: list[dict], work: Path, scale: int, step: int, engine: s
         clip = work / f"shot{n:02d}.mp4"
         pattern = sorted(folder.glob("frame_*.png"))
         listing = folder / "frames.txt"  # concat list: each rendered frame held for `step` frames
-        listing.write_text("".join(f"file '{f.as_posix()}'\nduration {step / FPS:.6f}\n" for f in pattern)
-                           + (f"file '{pattern[-1].as_posix()}'\n" if pattern else ""), encoding="utf-8")
+        listing.write_text("".join(f"file '{f.resolve().as_posix()}'\nduration {step / FPS:.6f}\n" for f in pattern)
+                           + (f"file '{pattern[-1].resolve().as_posix()}'\n" if pattern else ""), encoding="utf-8")
         r = subprocess.run([ffmpeg_exe(), "-y", "-nostdin", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
                             "-vf", f"scale=1080:1920:flags=lanczos,fps={FPS}", "-t", f"{shot['seconds']:.3f}",
                             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", str(clip)], capture_output=True, text=True)

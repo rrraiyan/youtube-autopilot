@@ -1,0 +1,92 @@
+# Render 3D frames on GitHub's free machines, a few at a time, with a spending guard.
+# Start it with: python cloud/gh_render.py --repo OWNER/REPO --spec specs/episode.json   (see cloud/README.md)
+name: render-frames
+on:
+  workflow_dispatch:
+    inputs:
+      spec: {description: "shot list JSON in this repo (a shot, or {shots: [...]})", required: true}
+      shots: {description: "which shots, e.g. 1 or 1,2,5 (blank = all)", default: ""}
+      first: {description: "first frame (1 = start)", default: "1"}
+      last: {description: "last frame (0 = end of each shot)", default: "0"}
+      chunk: {description: "frames per machine (a multiple of step; bigger = less set-up waste)", default: "36"}
+      scale: {description: "size in percent of 1080x1920", default: "40"}
+      step: {description: "render every Nth frame", default: "2"}
+      samples: {description: "quality (16 is fine for the soft look)", default: "16"}
+      max_jobs: {description: "STOP if this would start more machines than this", default: "2"}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: m
+        shell: python
+        run: |
+          import json, os
+          i = json.loads(os.environ["INPUTS"])
+          data = json.load(open(i["spec"], encoding="utf-8"))
+          shots = data["shots"] if isinstance(data, dict) and "shots" in data else [data]
+          want = {int(x) for x in i["shots"].split(",") if x.strip()} or set(range(1, len(shots) + 1))
+          step, chunk = int(i["step"]), int(i["chunk"])
+          chunk = max(step, chunk // step * step)
+          first, last = int(i["first"]), int(i["last"])
+          rows = []
+          for n, s in enumerate(shots, 1):
+              if n not in want:
+                  continue
+              total = int(round(s["seconds"] * int(s.get("fps", 24))))
+              end = min(last or total, total)
+              for a in range(first, end + 1, chunk):
+                  rows.append({"shot": n, "first": a, "last": min(a + chunk - 1, end)})
+          if len(rows) > int(i["max_jobs"]):
+              raise SystemExit(f"STOP: this would start {len(rows)} machines, more than max_jobs={i['max_jobs']}. Raise max_jobs on purpose to go on.")
+          print(f"{len(rows)} machines", rows)
+          open(os.environ["GITHUB_OUTPUT"], "a").write("matrix=" + json.dumps({"include": rows}) + "\n")
+        env:
+          INPUTS: ${{ toJson(github.event.inputs) }}
+
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: true
+      max-parallel: 20
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    env:
+      BLENDER_VERSION: "5.3.0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Blender (cached after the first run)
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/blender
+          key: blender-${{ env.BLENDER_VERSION }}-linux
+      - name: Download Blender
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          wget -q "https://download.blender.org/release/Blender5.3/blender-${BLENDER_VERSION}-linux-x64.tar.xz" -O /tmp/b.tar.xz
+          sudo mkdir -p /opt/blender && sudo tar -xJf /tmp/b.tar.xz -C /opt/blender --strip-components=1
+      - name: Libraries Blender needs
+        run: sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libgl1 libegl1 > /dev/null
+      - name: Render
+        run: |
+          python3 - <<'PY'
+          import json
+          d = json.load(open("${{ github.event.inputs.spec }}", encoding="utf-8"))
+          s = d["shots"] if isinstance(d, dict) and "shots" in d else [d]
+          json.dump(s[${{ matrix.shot }} - 1], open("/tmp/shot.json", "w"))
+          PY
+          /opt/blender/blender -b --factory-startup --python blender/render_shot.py -- --spec /tmp/shot.json --out frames \
+            --first ${{ matrix.first }} --last ${{ matrix.last }} --engine cycles --scale ${{ github.event.inputs.scale }} \
+            --step ${{ github.event.inputs.step }} --samples ${{ github.event.inputs.samples }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frames-shot${{ matrix.shot }}-${{ matrix.first }}
+          path: frames/frame_*.png
+          retention-days: 1   # artifacts count against free storage; keep them one day
+          compression-level: 0  # PNGs are already compressed

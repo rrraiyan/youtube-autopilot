@@ -9,6 +9,7 @@ import html
 import json
 import re
 import time
+import threading
 from pathlib import Path
 
 import httpx
@@ -75,7 +76,9 @@ def search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
             r.raise_for_status()
             pages = sorted(r.json().get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 0))
             cache_dir.mkdir(parents=True, exist_ok=True)
-            cached.write_text(json.dumps(pages), encoding="utf-8")
+            _part = cached.with_name(cached.name + f".{threading.get_ident()}.part")
+            _part.write_text(json.dumps(pages), encoding="utf-8")
+            _part.replace(cached)
         found = []
         for page in pages:
             info = page["imageinfo"][0]
@@ -139,7 +142,7 @@ def pick_image(
                 d = get(client, record["url"])
                 d.raise_for_status()
                 cache_dir.mkdir(parents=True, exist_ok=True)
-                part = path.with_name(path.name + ".part")
+                part = path.with_name(path.name + f".{threading.get_ident()}.part")
                 part.write_bytes(d.content)
                 part.replace(path)
             return Clip(

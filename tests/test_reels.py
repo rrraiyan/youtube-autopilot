@@ -380,3 +380,130 @@ def test_reel_shots_rule_tells_the_writer_to_name_the_place():
     llm = FakeLLM([answer(3)])
     write_reels(script(), "playbook text", llm)
     assert "Pantheon Rome dome" in llm.prompts[0]
+
+
+# ---- the reels' chain runs beside the long video ----
+
+import threading  # noqa: E402
+
+
+class SignalLLM(FakeLLM):
+    """The reels call announces itself, then waits (5 s at most) for the long video's voice to have started."""
+
+    def __init__(self, responses, voice_started):
+        super().__init__(responses)
+        self.began, self.voice_started, self.saw_voice = threading.Event(), voice_started, None
+
+    def complete(self, prompt):
+        answer = super().complete(prompt)
+        if answer.startswith('{"reels"'):
+            self.began.set()
+            self.saw_voice = self.voice_started.wait(5)
+        return answer
+
+
+class WaitingVoice(FakeVoice):
+    """The long video's first sentence announces itself, then waits (5 s at most) for the reels writer to have begun."""
+
+    def __init__(self):
+        super().__init__()
+        self.started, self.began, self.saw_writer = threading.Event(), None, None
+
+    def speak(self, text, out_path):
+        if self.saw_writer is None:
+            self.started.set()
+            self.saw_writer = self.began.wait(5)
+        return super().speak(text, out_path)
+
+
+class ExclusiveVoice(FakeVoice):
+    def __init__(self):
+        super().__init__()
+        self.busy, self.overlapped = 0, False
+
+    def speak(self, text, out_path):
+        self.busy += 1
+        self.overlapped = self.overlapped or self.busy > 1
+        try:
+            threading.Event().wait(0.01)
+            return super().speak(text, out_path)
+        finally:
+            self.busy -= 1
+
+
+def test_reels_are_written_while_the_long_video_is_voiced(tmp_path):
+    voice = WaitingVoice()
+    llm = SignalLLM([*ANSWERS, pipeline_reels(3)], voice.started)
+    voice.began = llm.began
+    out, issues = make_video("Black holes", [PAGE], tmp_path / "out", tmp_path / "cache", "playbook", llm, voice, lambda *a: None, client(), reels=True)
+    assert voice.saw_writer is True and llm.saw_voice is True and len(list(out.glob("reel_*.mp4"))) == 3
+
+
+def test_voicing_never_overlaps(tmp_path):
+    voice = ExclusiveVoice()
+    out, issues, llm, voice, meta = run_reels(tmp_path, [*ANSWERS, pipeline_reels(3)], voice=voice)
+    assert voice.overlapped is False and len(list(out.glob("reel_*.mp4"))) == 3
+
+
+def test_reel_writer_failure_keeps_shorts_and_the_same_text(tmp_path):
+    out, issues, llm, voice, meta = run_reels(tmp_path, [*ANSWERS, "nope", "still nope"])
+    assert meta["reels"]["fallback"].startswith("reels could not be written (") and meta["reels"]["fallback"].endswith("); Shorts were cut from the long video")
+    assert json.loads((out / "script.json").read_text(encoding="utf-8"))["reels"] == []
+    assert len(list(out.glob("short_*.mp4"))) == 2
+
+
+def test_the_reels_branch_never_lets_an_exception_escape(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "_render_reels", lambda *a, **k: (_ for _ in ()).throw(KeyError("boom")))
+    out, issues, llm, voice, meta = run_reels(tmp_path, [*ANSWERS, pipeline_reels(3)])
+    assert meta["reels"]["fallback"] == "reels could not be made; Shorts were cut from the long video"
+    assert len(list(out.glob("short_*.mp4"))) == 2
+
+
+def _saved_script(tmp_path):
+    out, *_ = run_reels(tmp_path, [*ANSWERS, pipeline_reels(3)])
+    script, sources = pipeline.load_package(out)
+    return script, sources
+
+
+def test_a_failed_long_video_stops_the_reels_branch_promptly(tmp_path, monkeypatch):
+    """The long video fails while the branch still waits for the reels: it re-raises at once, voices and moves nothing."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    script, sources = _saved_script(tmp_path)
+    script.reels = []
+    pool = ThreadPoolExecutor(max_workers=1)
+    slow = pool.submit(lambda: (time.sleep(3), pipeline_reel_list(script))[1])
+    voiced = []
+    monkeypatch.setattr(pipeline, "_render_reels", lambda *a, **k: voiced.append(1))
+    monkeypatch.setattr(pipeline, "join_wavs", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("long failed")))
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="long failed"):
+        pipeline.render_package(tmp_path / "again", script, sources, FakeVoice(), lambda *a: None, reels_future=slow)
+    pool.shutdown()
+    assert voiced == [] and not list((tmp_path / "again").glob("reel_*.mp4"))
+    assert time.monotonic() - started < 6  # the writer itself still takes 3 s; the branch did not go on after it
+
+
+def pipeline_reel_list(script):
+    return write_reels(script, "playbook", FakeLLM([pipeline_reels(3)]))
+
+
+def test_the_long_video_is_voiced_before_the_reels_on_a_saved_script(tmp_path):
+    script, sources = _saved_script(tmp_path)
+    script.reels = pipeline_reel_list(script)
+    order = []
+
+    class Ordered(FakeVoice):
+        def speak(self, text, out_path):
+            order.append("long" if threading.current_thread() is threading.main_thread() else "reel")
+            return super().speak(text, out_path)
+
+    pipeline.render_package(tmp_path / "again", script, sources, Ordered(), lambda *a: None, voice_cache=None)
+    assert "reel" in order and order.index("reel") > max(i for i, k in enumerate(order) if k == "long")
+
+
+def test_the_reel_writer_call_is_counted_and_timings_are_printed(tmp_path, capsys):
+    out, issues, llm, voice, meta = run_reels(tmp_path, [*ANSWERS, pipeline_reels(3)])
+    assert meta["llm_calls"] == llm.calls == 6
+    assert "reels branch:" in capsys.readouterr().out

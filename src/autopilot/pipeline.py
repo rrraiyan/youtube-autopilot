@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -239,8 +239,10 @@ class _Footage:
         clip = None
         if query[:4].lower() == "map:":
             query = query[4:].strip()
-            clip = self._new(query, words, finder=self.find_map)
+            clip = map_clip = self._new(query, words, finder=self.find_map)
             named = True  # an unknown country is searched as a named photo
+        else:
+            map_clip = None
         names = _words(" ".join(w for w in re.findall(r"[A-Za-z']+", query) if w[0].isupper())) if named else set()
         old, score = (None, 0) if clip else self._reuse(words, length, names)
         clip = clip or (old if score >= 2 and not named else None)
@@ -262,7 +264,8 @@ class _Footage:
             self.fallbacks[kind] += 1
         if clip is None:  # d. the video has no picture at all yet
             return Shot(start, end, None)
-        shot = Shot(start, end, clip.path, self.shown[clip.path.name] if offset is None else offset)
+        what = "map" if clip is map_clip else "photo" if clip.path.suffix.lower() in STILLS else "video"
+        shot = Shot(start, end, clip.path, self.shown[clip.path.name] if offset is None else offset, kind=what)
         # a photo is shown once; a video clip's next part can be shown later
         self.shown[clip.path.name] = clip.seconds if clip.path.suffix.lower() in STILLS else shot.offset + length
         self.last = clip
@@ -296,7 +299,7 @@ def _window(items, start: float, end: float):
         if b - a < 1 / tl.FPS:
             continue
         if isinstance(item, Shot):
-            out.append(Shot(a - start, b - start, item.clip, item.offset + (a - item.start)))
+            out.append(replace(item, start=a - start, end=b - start, offset=item.offset + (a - item.start)))
         else:
             out.append(Overlay(a - start, b - start, item.text, item.style))
     return out
@@ -305,7 +308,7 @@ def _window(items, start: float, end: float):
 def _tile(shots: list[Shot]) -> list[Shot]:
     """Snap shot edges to whole frames so the pieces add up exactly."""
     edges = [tl.snap(s.start) for s in shots] + [tl.snap(shots[-1].end)]
-    return [Shot(edges[i], edges[i + 1], s.clip, s.offset) for i, s in enumerate(shots) if edges[i + 1] > edges[i]]
+    return [replace(s, start=edges[i], end=edges[i + 1]) for i, s in enumerate(shots) if edges[i + 1] > edges[i]]
 
 
 MUSIC_TYPES = (".mp3", ".wav", ".m4a", ".ogg")
@@ -595,7 +598,7 @@ def render_package(
             speech = span.end - span.start
             inside = _window(shots, span.start, span.end)
             closing = inside[-1]  # the end text sits over the last picture running on
-            short_shots = _tile(inside + [Shot(speech, speech + tl.END_CARD, closing.clip, closing.offset + closing.end - closing.start)])
+            short_shots = _tile(inside + [replace(closing, start=speech, end=speech + tl.END_CARD, offset=closing.offset + closing.end - closing.start)])
             short_overlays = [
                 Overlay(0.0, TITLE_SECONDS, span.hook or hook, "title"),
                 *[o for o in _window(overlays, span.start, span.end) if o.style == "callout" and o.start >= TITLE_SECONDS],

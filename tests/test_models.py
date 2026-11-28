@@ -53,3 +53,21 @@ def test_old_short_opening_is_the_first_sentence_only():
     d["shorts"] = [0]
     assert Script.from_dict(d).shorts[0].opening.split()[:2] == ["Rome", "fell."]
     assert len(Script.from_dict(d).shorts[0].opening.split()) <= 6
+
+
+def test_beats_and_concept_round_trip_and_old_scripts_load():
+    from autopilot.models import Concept
+    s = make_script()
+    s.sections[0].beats = [{"type": "counter", "value": 2000, "quote": "about 2,000 years"}]
+    s.concept = Concept("hook", "why?", ["a", "b", "c"])
+    assert Script.from_dict(s.to_dict()) == s
+    d = make_script().to_dict()
+    del d["concept"], d["sections"][0]["beats"]  # a script saved before these fields existed
+    assert Script.from_dict(d) == make_script()
+
+
+def test_beat_with_unknown_type_is_rejected():
+    d = make_script().to_dict()
+    d["sections"][0]["beats"] = [{"type": "pie_chart"}]
+    with pytest.raises(ValueError):
+        Script.from_dict(d)

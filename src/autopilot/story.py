@@ -266,7 +266,7 @@ def normalise(src: Path, dst: Path) -> None:
 
 def add_title_cards(ass: str, hook: str, hook_end: float, total: float) -> str:
     """The karaoke ASS plus the big hook line over the first shot and "A or B? Comment below" over the last CTA_SECONDS."""
-    name = font()[0]
+    name = font(hook)[0]
     style = lambda n, size, align, mv: (f"Style: {n},{name},{size},&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H00000000&,-1,0,0,0,100,100,0,0,1,10,3,{align},70,70,{mv},1")
     lines = ass.splitlines()
     at = next(i for i, l in enumerate(lines) if l.startswith("Style: Karaoke")) + 1

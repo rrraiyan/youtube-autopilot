@@ -1,6 +1,6 @@
 # Independent assessment: process, engine, product, workflow
 
-> Status on 28 Nov 2026. This audit ran on the old 17 Nov code on `main`. The live branch, `feat/engine-v6emyl` at `330c04b`, already fixes several of its findings: multi-shot clips, maps, AI pictures, word-timed captions, Modal cloud runs, `--from-package` re-renders and the workflow cache key (now `autopilot-cache-v2-${{ github.run_id }}`). These are still open:
+> Status on 28 Nov 2026. This audit ran on the old 17 Nov code on `main`. The live branch, `feat/engine-refine` at `330c04b`, already fixes several of its findings: multi-shot clips, maps, AI pictures, word-timed captions, Modal cloud runs, `--from-package` re-renders and the workflow cache key (now `autopilot-cache-v2-${{ github.run_id }}`). These are still open:
 > - A 429 from a used-up daily quota is retried like a short rate limit (`src/autopilot/llm.py:38`).
 > - An empty cache file left from before is still read back as a source (`src/autopilot/research.py:113`).
 > - Nothing checks that the numbers in the narration appear in a source.

@@ -1,6 +1,6 @@
 # v2 stage plan: from Roman concrete v1 to a video worth publishing
 
-Date: 28 Nov 2026. Start from `origin/feat/engine-v6emyl` at `330c04b`, which has PR #1 and PR #3 merged. Branch from the remote copy, because some local copies of `feat/engine-v6emyl` are older. This plan replaces `docs/2026-11-27-roman-concrete-v2-plan.md` and keeps its workstreams.
+Date: 28 Nov 2026. Start from `origin/feat/engine-refine` at `330c04b`, which has PR #1 and PR #3 merged. Branch from the remote copy, because some local copies of `feat/engine-refine` are older. This plan replaces `docs/2026-11-27-roman-concrete-v2-plan.md` and keeps its workstreams.
 
 ## Goal
 
@@ -33,7 +33,7 @@ The package reported no issues (`issues.json` is empty), so the checks have to l
 
 ## Who does what
 
-The work splits into four lanes of about the same size. Each lane works on its own branch off `origin/feat/engine-v6emyl` and opens a pull request into it. The lanes are named by area, and the owner puts a person on each.
+The work splits into four lanes of about the same size. Each lane works on its own branch off `origin/feat/engine-refine` and opens a pull request into it. The lanes are named by area, and the owner puts a person on each.
 
 ### Step 0: one shared pull request (all four lanes, half a day)
 
@@ -47,7 +47,7 @@ Every lane touches `Shot`, so the shared pieces land first, in one small pull re
 
 Files: `.github/workflows/`, `cloud/modal_app.py` (outside `DEPS`), `src/autopilot/__main__.py`, `src/autopilot/checks.py`, a new `src/autopilot/qa.py`, and the package writer in `src/autopilot/package.py`.
 
-- Write a GitHub Actions workflow that starts a Modal run from a topic and profile, or from a saved script. A workflow started by hand has to be on the default branch, and today `main` has no `cloud/` folder, so until the owner decides about `main` it runs with `ref: feat/engine-v6emyl`. Saved scripts have to come from the repo: commit v1's `script.json`, `sources/` and `metadata.json` (no video) under `docs/ledger/roman-concrete-v1/package/`. The runner's disk is thrown away after the run, so keep the results as a workflow artifact or on the Modal volume.
+- Write a GitHub Actions workflow that starts a Modal run from a topic and profile, or from a saved script. A workflow started by hand has to be on the default branch, and today `main` has no `cloud/` folder, so until the owner decides about `main` it runs with `ref: feat/engine-refine`. Saved scripts have to come from the repo: commit v1's `script.json`, `sources/` and `metadata.json` (no video) under `docs/ledger/roman-concrete-v1/package/`. The runner's disk is thrown away after the run, so keep the results as a workflow artifact or on the Modal volume.
 - Copy the owner's music tracks to the Modal volume and point cloud runs at them.
 - Save `shots.json` (start, end, picture, move, kind) in every package.
 - In `qa.py`, check the longest hold, repeats, back-to-back repeats, pan speed, black or frozen frames, text outside the safe area, and loudness. Results go in `issues.json`.
@@ -101,7 +101,7 @@ Files: a new `src/autopilot/scenes.py`, `profiles/history/playbook.md`, `src/aut
 ## What the owner decides or provides
 
 Lane A and the re-renders wait on the first four:
-- When `feat/engine-v6emyl` becomes `main`. Until then the workflow runs with `ref: feat/engine-v6emyl`.
+- When `feat/engine-refine` becomes `main`. Until then the workflow runs with `ref: feat/engine-refine`.
 - A new Modal token, since the old one was pasted in a chat. It goes in the GitHub secrets, and the old one gets deleted.
 - Two or three music tracks for the history profile. There's no `music/` folder in the repo or on the PC yet.
 - The v1 package for Lanes A and C, from the PC or the Modal volume, and the pipeline keys for their own `.env` files.

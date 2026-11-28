@@ -1,7 +1,7 @@
 # Plan: Roman concrete v2, the first publishable explainer
 
 > Status on 28 Nov 2026. `docs/2026-11-28-v2-stage-plan.md` replaces this plan. It keeps workstreams A to G and splits them between four people. Since this was written:
-> - PR #3 was merged (`330c04b`), so work starts from `feat/engine-v6emyl`, not `ccr-235c6b3e-ljf8aw`.
+> - PR #3 was merged (`330c04b`), so work starts from `feat/engine-refine`, not `ccr-235c6b3e-ljf8aw`.
 > - The owner skipped run v1b (§4). All the fixes go in first, then one re-render of v1 as a check, then v2.
 > - §6 is settled. The v2 script is written in a Claude Code session and committed, then rendered with `--from-package`. The pipeline's writer stays Gemini.
 > - §7 no longer applies: the PC chats were read from a PC session on 28 Nov.
@@ -21,7 +21,7 @@ Date 2026-11-27. Status: **plan for owner review. Nothing is built yet.** The bu
 
 **Direction:** the product is the core pipeline, and explainers with standalone reels are its first output. Story, brand and news are later profiles on the same engine.
 
-**Base:** branch `ccr-235c6b3e-ljf8aw` (PR #3 into `feat/engine-v6emyl`). `feat/animate-3d` is 3D story work on its own line and is not needed for this stage.
+**Base:** branch `ccr-235c6b3e-ljf8aw` (PR #3 into `feat/engine-refine`). `feat/animate-3d` is 3D story work on its own line and is not needed for this stage.
 
 ## 2. What was wrong with v1 (owner, 27 Nov, plus the ledger and the code)
 

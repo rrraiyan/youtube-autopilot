@@ -165,6 +165,20 @@ def test_gemini_voice_posts_the_style_tag_and_voice_name_and_writes_a_wav(tmp_pa
     assert seen["key"] == "k-secret" and "k-secret" not in seen["url"] and "gemini-3.8-flash-tts:generateContent" in seen["url"]
 
 
+def test_gemini_voice_keeps_only_the_sound_when_the_answer_is_a_whole_wav_file(tmp_path):
+    sound = bytes(range(256)) * 188  # 48128 bytes, about 1 second
+    fmt = (1).to_bytes(2, "little") + (1).to_bytes(2, "little") + (24000).to_bytes(4, "little") + (48000).to_bytes(4, "little") \
+        + (2).to_bytes(2, "little") + (16).to_bytes(2, "little")
+    meta = b"C2PA perceptible SynthID watermark metadata"  # odd length: padded
+    chunks = b"fmt " + len(fmt).to_bytes(4, "little") + fmt + b"data" + len(sound).to_bytes(4, "little") + sound \
+        + b"meta" + len(meta).to_bytes(4, "little") + meta + b"\0"
+    answer = b"RIFF" + (4 + len(chunks)).to_bytes(4, "little") + b"WAVE" + chunks
+    v = GeminiVoice("k", "m", client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=reply(answer)))))
+    v.speak("Hello.", tmp_path / "o.wav")
+    with wave.open(str(tmp_path / "o.wav")) as w:
+        assert w.readframes(w.getnframes()) == sound  # no header click, no metadata crackle
+
+
 @pytest.mark.parametrize("response", [httpx.Response(429, text="quota"), httpx.Response(503), httpx.Response(200, json={"candidates": []}),
                                       httpx.Response(200, json=reply(b"\0\0"))])
 def test_gemini_voice_errors_become_voice_errors(tmp_path, response):

@@ -96,8 +96,23 @@ def best_cuts(gaps: list[tuple[int, int]], texts: list[str], quiet) -> list[int]
     return picks[::-1]
 
 
-def split_on_pauses(path: Path, texts: list[str], min_gap: float = 0.3) -> list[bytes]:
-    """Cut one recording of several lines into one clip per line, at the pauses best_cuts() picks.
+def snap_cuts(gaps: list[tuple[int, int]], starts: list[float], reach: float = 1.0) -> list[int]:
+    """Cut at the pause nearest to where a listener heard each line start (seconds), in order, within `reach` seconds."""
+    cuts, used = [], -1
+    for st in starts:
+        frame = st / 0.02
+        near = [(abs(mid + length / 2 - frame), mid) for length, mid in gaps
+                if mid > used and abs(mid + length / 2 - frame) <= reach / 0.02]
+        if not near:
+            raise VoiceError(f"no pause near {st:.1f} s, where a line was heard to start")
+        used = min(near)[1]
+        cuts.append(used)
+    return cuts
+
+
+def split_on_pauses(path: Path, texts: list[str], min_gap: float = 0.3, starts: list[float] | None = None) -> list[bytes]:
+    """Cut one recording of several lines into one clip per line. With `starts` (where a listener heard lines 2, 3, ...
+    begin) each cut goes to the nearest pause; without, best_cuts() guesses from the line lengths.
     Raises VoiceError when the cuts do not look like the lines (a missing line, or speech cut mid-line)."""
     import numpy as np
 
@@ -121,7 +136,9 @@ def split_on_pauses(path: Path, texts: list[str], min_gap: float = 0.3) -> list[
     need = len(texts) - 1
     if len(gaps) < need:
         raise VoiceError(f"found {len(gaps)} pauses for {len(texts)} lines")
-    bounds = [0, *best_cuts(gaps, texts, quiet), n]
+    if starts is not None and len(starts) != need:
+        raise VoiceError(f"the listener placed {len(starts) + 1} lines, the script has {len(texts)}")
+    bounds = [0, *(snap_cuts(gaps, starts) if starts is not None else best_cuts(gaps, texts, quiet)), n]
     clips = []
     for (a, b), text in zip(zip(bounds, bounds[1:]), texts):
         seg = np.nonzero(~quiet[a:b])[0]
@@ -136,9 +153,50 @@ def split_on_pauses(path: Path, texts: list[str], min_gap: float = 0.3) -> list[
     return clips
 
 
-def voice_batched(ep: dict, cast: dict, out: Path, speak, sleep=time.sleep, pace: float = 20) -> list[Path]:
+LISTEN = """This recording reads the following lines in order, with pauses between them. For each line give the time in
+seconds where it starts being spoken. Answer as JSON only: [{{"line": 0, "start": 0.0}}, ...]
+
+{lines}"""
+
+
+def heard_starts(path: Path, texts: list[str], ask) -> list[float]:
+    """Where lines 2, 3, ... start, as heard by a listening model. `ask(prompt, wav_bytes)` returns its JSON answer."""
+    listing = "\n".join(f"{i}: {t}" for i, t in enumerate(texts))
+    answer = json.loads(ask(LISTEN.format(lines=listing), path.read_bytes()))
+    starts = {int(a["line"]): float(a["start"]) for a in answer}
+    if sorted(starts) != list(range(len(texts))):
+        raise VoiceError(f"the listener answered for lines {sorted(starts)}")
+    out = [starts[i] for i in range(1, len(texts))]
+    if out != sorted(out):
+        raise VoiceError("the listener heard the lines out of order")
+    return out
+
+
+class GeminiListener:
+    """A Gemini text model that listens to audio. One request per call; the free tier allows about 20 a day."""
+
+    def __init__(self, key: str, model: str = "gemini-3-flash-preview", timeout: float = 300):
+        self._key, self.model, self._timeout = key, model, timeout
+
+    def __call__(self, prompt: str, wav: bytes) -> str:
+        import base64
+
+        import httpx
+        body = {"contents": [{"parts": [{"inlineData": {"mimeType": "audio/wav", "data": base64.b64encode(wav).decode()}},
+                                        {"text": prompt}]}],
+                "generationConfig": {"responseMimeType": "application/json"}}
+        r = httpx.post(f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
+                       headers={"x-goog-api-key": self._key}, json=body, timeout=self._timeout)
+        if r.status_code != 200:
+            raise VoiceError(f"{self.model} listener: HTTP {r.status_code}")
+        return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+
+
+def voice_batched(ep: dict, cast: dict, out: Path, speak, sleep=time.sleep, pace: float = 20, listen=None) -> list[Path]:
     """One request per character: all their lines read in order with long pauses, then cut into one WAV per line.
-    The free tier allows few requests a day, so an episode costs about as many requests as it has characters."""
+    The free tier allows few requests a day, so an episode costs about as many requests as it has characters.
+    With `listen` (a listening model) each cut goes where the line was heard to start: one more request per character,
+    far more reliable than guessing from the pauses, which the voice does not make longer between lines."""
     out.mkdir(parents=True, exist_ok=True)
     lines = [ln for sc in ep["scenes"] for ln in sc["lines"]]
     keys = [character(cast, ln["who"]) for ln in lines]
@@ -148,9 +206,12 @@ def voice_batched(ep: dict, cast: dict, out: Path, speak, sleep=time.sleep, pace
         if all(paths[n].exists() for n in mine):
             continue
         whole = out / f"_{key}_all.wav"
-        speak(key, PAUSE.join(lines[n]["text"] for n in mine), whole)
-        sleep(pace)
-        clips = split_on_pauses(whole, [lines[n]["text"] for n in mine])
+        texts = [lines[n]["text"] for n in mine]
+        if not whole.exists():  # a recording kept from an earlier run costs nothing
+            speak(key, PAUSE.join(texts), whole)
+            sleep(pace)
+        starts = heard_starts(whole, texts, listen) if listen and len(texts) > 1 else None
+        clips = split_on_pauses(whole, texts, starts=starts)
         with wave.open(str(whole)) as w:
             params = w.getparams()
         for n, clip in zip(mine, clips):
@@ -179,7 +240,7 @@ def main(argv=None) -> int:
     voices = {k: GeminiVoice(key, model, c["voice"], c["style"]) for k, c in cast["characters"].items()}
     speak = lambda k, text, path: voices[k].speak(text, path)  # noqa: E731
     if a.batch:
-        voice_batched(ep, cast, a.out, speak)
+        voice_batched(ep, cast, a.out, speak, listen=GeminiListener(key))
     else:
         voice_episode(ep, cast, a.out, speak, pace=20)
     return 0

@@ -106,3 +106,34 @@ def test_batched_voicing_makes_one_request_per_character(tmp_path):
 
     paths = voices.voice_batched(ep, CAST, tmp_path, speak, sleep=lambda s: None)
     assert asked == [("tahsin", 2), ("ammu", 1)] and all(p.exists() for p in paths)
+
+
+def test_listener_starts_snap_cuts_to_the_nearest_pause(tmp_path):
+    # pauses at 1.0-2.2 s and 4.15-5.65 s are between lines; 3.0-3.35 s is a breath inside line 2
+    tone_then_silence(tmp_path / "all.wav", [(1.0, 1.2), (0.8, 0.35), (0.8, 1.5), (0.6, 0.2)])
+    clips = voices.split_on_pauses(tmp_path / "all.wav", ["এক", "দুই তিন", "চার"], starts=[2.3, 5.5])
+    secs = [len(c) / 2 / 24000 for c in clips]
+    assert secs[0] == pytest.approx(1.0, abs=0.15) and secs[1] == pytest.approx(1.95, abs=0.2)
+
+
+def test_listener_answers_are_checked(tmp_path):
+    (tmp_path / "a.wav").write_bytes(b"x")
+    texts = ["এক", "দুই", "তিন"]
+
+    def answer(*starts):
+        return lambda prompt, wav: json.dumps([{"line": i, "start": s} for i, s in enumerate(starts)])
+
+    with pytest.raises(VoiceError):
+        voices.heard_starts(tmp_path / "a.wav", texts, answer(0, 2.0, 1.0))  # out of order
+    with pytest.raises(VoiceError):
+        voices.heard_starts(tmp_path / "a.wav", texts, answer(0, 2.0))  # a line missing
+    assert voices.heard_starts(tmp_path / "a.wav", texts, answer(0, 2.0, 4.5)) == [2.0, 4.5]
+
+
+def test_a_saved_batch_recording_is_reused(tmp_path):
+    ep = {"scenes": [{"lines": [{"who": "Tahsin", "text": "এক দুই"}, {"who": "Tahsin", "text": "চার পাঁচ"}]}]}
+    tone_then_silence(tmp_path / "_tahsin_all.wav", [(0.8, 1.2), (0.8, 0.2)])
+    asked = []
+    voices.voice_batched(ep, CAST, tmp_path, lambda *a: asked.append(a), sleep=lambda s: None,
+                         listen=lambda prompt, wav: json.dumps([{"line": 0, "start": 0}, {"line": 1, "start": 2.0}]))
+    assert asked == []  # no new voice request

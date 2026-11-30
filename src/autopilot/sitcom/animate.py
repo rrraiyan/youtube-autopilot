@@ -148,7 +148,7 @@ class Animator:
         ln = self.line_at(t)
         goal = self.target(ln)
         prev = next((p for p in reversed(self.lines[: ln.n]) if p.scene == ln.scene and self.view(p) == "room"), None)
-        k = (t - ln.start) / max(0.1, ln.end - ln.start + GAP)
+        k = min(1.0, max(0.0, (t - ln.start) / max(0.1, ln.end - ln.start + GAP)))  # 0 before the line starts
         if ln.camera == "cut_zoom" or prev is None or self.view(self.lines[ln.n - 1]) != "room":
             return goal[0], goal[1], goal[2] * (1 - 0.06 * k)  # hard cut, then a slow push in
         a = self.camera(prev.end + GAP - 1e-3) if prev.n == ln.n - 1 else self.target(prev)
@@ -221,7 +221,7 @@ class Animator:
         if view == "room":
             return self.room_frame(ln, t, f)
         w, h = self.size
-        k = (t - ln.start) / max(0.1, ln.end - ln.start + GAP)
+        k = min(1.0, max(0.0, (t - ln.start) / max(0.1, ln.end - ln.start + GAP)))  # 0 before the line starts
         if view == "slide":
             im, zoom, fy = self.slide(ln.scene), 1 + 0.04 * k, 0.5
         else:

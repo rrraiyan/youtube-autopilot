@@ -108,6 +108,19 @@ def test_batched_voicing_makes_one_request_per_character(tmp_path):
     assert asked == [("tahsin", 2), ("ammu", 1)] and all(p.exists() for p in paths)
 
 
+def test_each_batched_line_carries_its_own_emotion_cue(tmp_path):
+    ep = {"scenes": [{"lines": [{"who": "Tahsin", "text": "এক", "expression": "shocked"},
+                                {"who": "Tahsin", "text": "দুই", "expression": "neutral"}]}]}
+    sent = []
+
+    def speak(key, text, path):
+        sent.append(text)
+        tone_then_silence(path, [(0.8, 1.2), (0.8, 0.2)])
+
+    voices.voice_batched(ep, CAST, tmp_path, speak, sleep=lambda s: None)
+    assert sent == [f"[shocked] এক{voices.PAUSE}দুই"]
+
+
 def test_listener_starts_snap_cuts_to_the_nearest_pause(tmp_path):
     # pauses at 1.0-2.2 s and 4.15-5.65 s are between lines; 3.0-3.35 s is a breath inside line 2
     tone_then_silence(tmp_path / "all.wav", [(1.0, 1.2), (0.8, 0.35), (0.8, 1.5), (0.6, 0.2)])

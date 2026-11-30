@@ -1,11 +1,54 @@
 {
   "_note": "One entry per character: how they are drawn (rig), how tall they stand in room pixels, and their Gemini voice. Script names (Ammu, Mahmud sir) map to these keys through 'aliases'.",
   "characters": {
-    "tahsin": {"rig": "tahsin", "height": 1440, "voice": "Puck", "style": "[young Dhaka man, quick, a little anxious]", "aliases": ["Tahsin"]},
-    "ammu": {"rig": "ammu", "height": 1330, "voice": "Kore", "style": "[confident Bangladeshi mother, warm but in charge]", "aliases": ["Ammu", "Shahana"]},
-    "samira": {"rig": "samira", "height": 1320, "voice": "Leda", "style": "[teenage-sounding younger sister, cheeky, deadpan]", "aliases": ["Samira"]},
-    "abbu": {"rig": "abbu", "height": 1400, "voice": "Charon", "style": "[calm older Bangladeshi father, soft-spoken]", "aliases": ["Abbu", "Kamrul"]},
-    "mahmud": {"rig": "mahmud", "height": 1450, "voice": "Alnilam", "style": "[pompous Bangladeshi corporate boss speaking English with a Bangla accent]", "aliases": ["Mahmud", "Mahmud sir"]}
+    "tahsin": {
+      "rig": "tahsin",
+      "height": 1440,
+      "voice": "Puck",
+      "style": "[young Dhaka man, native Bangla speaker with a natural Dhaka accent, quick and a little anxious, English words said the casual Bangladeshi way, expressive conversational intonation]",
+      "aliases": [
+        "Tahsin"
+      ]
+    },
+    "ammu": {
+      "rig": "ammu",
+      "height": 1330,
+      "voice": "Kore",
+      "style": "[confident Dhaka mother, native Bangla speaker with a natural Dhaka accent, warm but in charge, English words said the Bangladeshi way, lively expressive intonation]",
+      "aliases": [
+        "Ammu",
+        "Shahana"
+      ]
+    },
+    "samira": {
+      "rig": "samira",
+      "height": 1320,
+      "voice": "Leda",
+      "style": "[teenage younger sister from Dhaka, native Bangla speaker with a natural Dhaka accent, cheeky and deadpan, English words said the casual Bangladeshi way]",
+      "aliases": [
+        "Samira"
+      ]
+    },
+    "abbu": {
+      "rig": "abbu",
+      "height": 1400,
+      "voice": "Charon",
+      "style": "[calm older Dhaka father, native Bangla speaker with a natural Dhaka accent, soft-spoken and dry, English words said the Bangladeshi way]",
+      "aliases": [
+        "Abbu",
+        "Kamrul"
+      ]
+    },
+    "mahmud": {
+      "rig": "mahmud",
+      "height": 1450,
+      "voice": "Alnilam",
+      "style": "[pompous Dhaka corporate boss, native Bangla speaker who mixes in English with a strong Bangladeshi accent, self-important, expressive]",
+      "aliases": [
+        "Mahmud",
+        "Mahmud sir"
+      ]
+    }
   },
   "tts_model": "gemini-3.8-flash-tts"
 }

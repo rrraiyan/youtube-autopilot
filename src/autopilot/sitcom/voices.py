@@ -56,6 +56,15 @@ def voice_episode(ep: dict, cast: dict, out: Path, speak, waits=(30, 60, 120, 30
 
 PAUSE = "\n\n[long pause]\n\n"
 
+# the script's expression for a line, as a delivery cue in square brackets (the voice models do not read these aloud)
+CUES = {"happy": "cheerful", "smug": "smug, pleased with yourself", "angry": "angry", "shocked": "shocked",
+        "worried": "worried", "sad": "sad", "bored": "bored, flat", "embarrassed": "embarrassed, awkward"}
+
+
+def cued(line: dict) -> str:
+    cue = CUES.get(line.get("expression", ""))
+    return f"[{cue}] {line['text']}" if cue else line["text"]
+
 
 def best_cuts(gaps: list[tuple[int, int]], texts: list[str], quiet) -> list[int]:
     """Choose one pause per line break. The voice does not always pause longer between lines than inside them, so each
@@ -173,9 +182,9 @@ def heard_starts(path: Path, texts: list[str], ask) -> list[float]:
 
 
 class GeminiListener:
-    """A Gemini text model that listens to audio. One request per call; the free tier allows about 20 a day."""
+    """A Gemini text model that listens to audio. One request per call; the free tier allows about 20 a day per model."""
 
-    def __init__(self, key: str, model: str = "gemini-3-flash-preview", timeout: float = 300):
+    def __init__(self, key: str, model: str = "gemini-3.5-flash", timeout: float = 300):
         self._key, self.model, self._timeout = key, model, timeout
 
     def __call__(self, prompt: str, wav: bytes) -> str:
@@ -208,7 +217,7 @@ def voice_batched(ep: dict, cast: dict, out: Path, speak, sleep=time.sleep, pace
         whole = out / f"_{key}_all.wav"
         texts = [lines[n]["text"] for n in mine]
         if not whole.exists():  # a recording kept from an earlier run costs nothing
-            speak(key, PAUSE.join(texts), whole)
+            speak(key, PAUSE.join(cued(lines[n]) for n in mine), whole)  # each line with its own emotion
             sleep(pace)
         starts = heard_starts(whole, texts, listen) if listen and len(texts) > 1 else None
         clips = split_on_pauses(whole, texts, starts=starts)
@@ -231,6 +240,7 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--model", help="voice model; default: the cast file's tts_model")
     ap.add_argument("--batch", action="store_true", help="one request per character (fits the free daily allowance)")
+    ap.add_argument("--listen-model", default="gemini-3.5-flash", help="model that hears where lines start (--batch)")
     a = ap.parse_args(argv)
     load_env()
     cast = json.loads(a.cast.read_text(encoding="utf-8"))
@@ -240,7 +250,7 @@ def main(argv=None) -> int:
     voices = {k: GeminiVoice(key, model, c["voice"], c["style"]) for k, c in cast["characters"].items()}
     speak = lambda k, text, path: voices[k].speak(text, path)  # noqa: E731
     if a.batch:
-        voice_batched(ep, cast, a.out, speak, listen=GeminiListener(key))
+        voice_batched(ep, cast, a.out, speak, listen=GeminiListener(key, a.listen_model))
     else:
         voice_episode(ep, cast, a.out, speak, pace=20)
     return 0

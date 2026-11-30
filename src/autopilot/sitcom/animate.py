@@ -165,6 +165,7 @@ class Animator:
         room = self.rooms[st["place"]]
         w, h = self.size
         cx, cy, vh = self.camera(t)
+        vh = min(vh, room.height, room.width * h / w)  # the wide shot must not be wider than the painted room
         vw = vh * w / h
         mid = room.width / 2
         bx = min(max(mid + (cx - mid) * DEPTH, vw / 2), room.width - vw / 2)

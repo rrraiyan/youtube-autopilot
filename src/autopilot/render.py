@@ -105,6 +105,8 @@ class Shot:
     clip: Path | None  # None: plain coloured background
     offset: float = 0.0  # where in the clip to start
     description: str = ""  # what the picture shows; names a character -> layered 2.5D motion, "map" -> plain zoom
+    crop: tuple[float, float, float, float] | None = None  # (x, y, width, height) as fractions of the picture; None: all of it
+    kind: str = ""  # "photo", "video", "data" or "map"; "" when not known
 
 
 @dataclass
@@ -158,7 +160,7 @@ def _moving_still(shot: Shot, i: int, size: tuple[int, int], length: float, out:
     """(moving clip, its move) for a still with depth parallax, or None to use the plain zoom. Never raises."""
     try:
         from autopilot import motion
-        if not motion.enabled() or "map" in shot.description.lower().split():
+        if not motion.enabled() or shot.kind == "map" or "map" in shot.description.lower().split():
             return None
         return motion.still_segment(shot.clip, length, size, out, previous, i, shot.description)
     except Exception:

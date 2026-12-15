@@ -38,7 +38,7 @@ The work splits into four lanes of about the same size. Each lane works on its o
 ### Step 0: one shared pull request (all four lanes, half a day)
 
 Every lane touches `Shot`, so the shared pieces land first, in one small pull request that all four people review:
-- `Shot` in `src/autopilot/render.py` gets `description` (filled in from the shot's picture description), `crop` (a box inside the picture) and `kind` (`photo`, `video`, `data` or `map`). `_window` and `_tile` in `pipeline.py` copy shots with `dataclasses.replace`, so the new fields survive.
+- `Shot` in `src/autopilot/render.py` gets `crop` (a box inside the picture) and `kind` (`photo`, `video`, `data` or `map`). The pipeline sets `kind`, and maps stay out of depth motion through `kind == "map"`. Explainer shots leave `description` empty, because filling it would switch on layered character motion for any photo described with words like "man" or "standing"; whether to allow that is Lane B's call. `_window` and `_tile` in `pipeline.py` copy shots with `dataclasses.replace`, so the new fields survive.
 - `Section.beats` and `Reel.beats` in `src/autopilot/models.py` hold data beats. Each beat has a type (`compare_bars`, `counter`, `timeline`, `process` or `map_route`), its values, and the source quote for each value. `from_dict` reads them, and they default to empty so old scripts still load.
 - `Script.concept` holds the hook, the central question and the three reveals.
 - A stub `scenes.render(beat, background, size, out)` returns a plain clip, so Lane C can wire it in before Lane D finishes it.

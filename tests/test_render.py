@@ -142,3 +142,12 @@ def test_vertical_caps_at_59_seconds(tmp_path):
     out.parent.mkdir()
     render_section(audio, None, "Hi there.", "T", out, vertical=True)
     assert _info(out)[0] == pytest.approx(59.0, abs=0.3)
+
+
+def test_window_and_tile_keep_crop_and_kind():
+    from pathlib import Path
+    from autopilot.pipeline import _tile, _window
+    from autopilot.render import Shot
+    shot = Shot(1.0, 5.0, Path("a.jpg"), crop=(0.1, 0.2, 0.5, 0.5), kind="photo")
+    (out,) = _tile(_window([shot], 2.0, 4.0))
+    assert (out.start, out.end, out.offset, out.crop, out.kind) == (0.0, 2.0, 1.0, (0.1, 0.2, 0.5, 0.5), "photo")

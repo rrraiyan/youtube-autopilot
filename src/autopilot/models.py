@@ -23,6 +23,19 @@ class Section:
     claims: list[Claim]
     heading: str = ""  # 2 to 5 words shown on screen when the section starts; optional
     shots: list[str] = field(default_factory=list)  # one picture description per sentence; optional
+    beats: list[dict] = field(default_factory=list)  # data scenes; see BEAT_TYPES
+
+
+# A data beat is {"type": one of these, ...}: its values and the source quote for each value. Lane D fixes the other keys.
+BEAT_TYPES = ("compare_bars", "counter", "timeline", "process", "map_route")
+
+
+@dataclass
+class Concept:
+    """What the script must deliver, chosen before it is written."""
+    hook: str = ""
+    question: str = ""  # the one open question that runs through the video
+    reveals: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -42,6 +55,7 @@ class Reel:
     cliffhanger: str  # the last spoken line: points to the next part or the full video
     part: int = 0  # 1-based, set by position
     of: int = 0
+    beats: list[dict] = field(default_factory=list)  # data scenes; see BEAT_TYPES
 
     def spoken(self) -> str:
         """Everything the voice says, in order, each part closed with a full stop if it has no end mark."""
@@ -58,7 +72,7 @@ class Reel:
             return cls(
                 _check(d["title"], str, "title"), _check(d["hook"], str, "hook"), _strings(d.get("hook_variants", []), "hook_variants"),
                 _strings(d["lines"], "lines"), _strings(d["shots"], "shots"), _check(d["cliffhanger"], str, "cliffhanger"),
-                _check(d.get("part", 0), int, "part"), _check(d.get("of", 0), int, "of"),
+                _check(d.get("part", 0), int, "part"), _check(d.get("of", 0), int, "of"), _beats(d.get("beats", [])),
             )
         except KeyError as e:
             raise ValueError(f"invalid reel: missing {e}") from e
@@ -79,6 +93,7 @@ class Script:
     sections: list[Section]
     shorts: list[Short]
     reels: list[Reel] = field(default_factory=list)  # standalone vertical videos; empty: Shorts are cut from the long video
+    concept: Concept = field(default_factory=Concept)
 
     def narration(self) -> str:
         return "\n\n".join(s.narration for s in self.sections)
@@ -109,13 +124,17 @@ class Script:
                     ],
                     _check(s.get("heading", ""), str, "heading"),
                     _strings(s.get("shots", []), "shots"),
+                    _beats(s.get("beats", [])),
                 )
                 for s in _check(d["sections"], list, "sections")
             ]
+            c = _check(d.get("concept", {}), dict, "concept")
+            concept = Concept(_check(c.get("hook", ""), str, "hook"), _check(c.get("question", ""), str, "question"),
+                              _strings(c.get("reveals", []), "reveals"))
             return cls(
                 d["topic"], d["title"], d["description"], list(tags),
                 d["thumbnail_text"], sections, [_short(x, sections) for x in shorts],
-                [Reel.from_dict(r) for r in _check(d.get("reels", []), list, "reels")],
+                [Reel.from_dict(r) for r in _check(d.get("reels", []), list, "reels")], concept,
             )
         except (KeyError, TypeError) as e:
             raise ValueError(f"invalid script: {e!r}") from e
@@ -137,6 +156,12 @@ def _strings(value, name: str) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise ValueError(f"{name} must be a list of strings")
     return list(value)
+
+
+def _beats(value) -> list[dict]:
+    if not isinstance(value, list) or not all(isinstance(b, dict) and b.get("type") in BEAT_TYPES for b in value):
+        raise ValueError(f"beats must be a list of objects with a type in {BEAT_TYPES}")
+    return [dict(b) for b in value]
 
 
 def _check(value, kind: type, name: str):

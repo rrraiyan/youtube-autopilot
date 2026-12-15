@@ -10,6 +10,7 @@ import httpx
 
 from autopilot import relevance
 from autopilot.models import Clip
+from autopilot.research import get
 
 SEARCH_URL = "https://api.pexels.com/videos/search"
 PIXABAY_URL = "https://pixabay.com/api/videos/"
@@ -211,8 +212,7 @@ def pick_clip(
         path = cache_dir / c.key
         try:
             if not path.exists():
-                d = client.get(c.url)
-                d.raise_for_status()
+                d = get(client, c.url)  # Wikimedia needs its contact agent; a 429 waits and tries again
                 cache_dir.mkdir(parents=True, exist_ok=True)
                 part = path.with_name(path.name + f".{threading.get_ident()}.part")
                 part.write_bytes(d.content)

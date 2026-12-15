@@ -8,17 +8,26 @@ Endpoints checked live on 26 Nov 2026:
 - The Met     the old /v1/search was retired on 2026-10-01; /v1.1/search (IDs) + /v1/objects/<id> works.
 - Art Institute of Chicago: api.artic.edu answers every script with a Cloudflare "Just a moment" page (403), so it is dropped.
 
+Video (Internet Archive and Wikimedia Commons, no key), commercial-use licences only: public domain, CC0, CC BY, CC BY-SA.
+Both were checked live on 16 Dec 2026: Internet Archive advancedsearch + /metadata/<id> (its licenseurl field says the licence),
+Commons generator=search with prop=videoinfo&viprop=derivatives (smaller transcodes of each file).
+
 Every function returns [] on any network or format problem; none may print or raise the key-bearing URL.
 """
 import hashlib
 import threading
 import json
+import re
 import time
 from pathlib import Path
+from urllib.parse import quote, urlparse
 
 import httpx
 
-from autopilot.images import CACHE_SECONDS, MIN_WIDTH, _text, _words
+from autopilot.footage import Candidate, pick_clip
+from autopilot.models import Clip
+from autopilot.images import API as COMMONS_API, CACHE_SECONDS, MIN_WIDTH, _text, _words, allowed_licence
+from autopilot.research import get as research_get
 
 AGENT = "autopilot-video-pipeline/0.1"
 MET_LOOKUPS = 8  # objects fetched per search
@@ -210,3 +219,152 @@ def met_search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
         return found
     except ERRORS:
         return []
+
+
+# --- video: Internet Archive and Wikimedia Commons, commercial licences only ---
+
+MAX_VIDEO_BYTES = 60_000_000  # a larger file is never downloaded: Internet Archive items can be hours long
+IA_LOOKUPS = 6  # items whose file list is read per search
+VIDEO_ITEMS = 12  # Commons files asked for per search
+_IA_LICENCE = re.compile(
+    r"creativecommons\.org/(?:publicdomain/(mark|zero)|licenses/(by|by-sa|publicdomain))(?:/([\d.]+))?/?$", re.IGNORECASE,
+)
+
+
+def archive_licence(url: str) -> str | None:
+    """The credit name of an Internet Archive licence link when it allows commercial use, else None (NC, ND and unknown links are refused)."""
+    m = _IA_LICENCE.search((url or "").strip())
+    if not m:
+        return None
+    if m.group(1):
+        return "Public domain" if m.group(1).lower() == "mark" else "CC0"
+    kind = m.group(2).lower()
+    return "Public domain" if kind == "publicdomain" else f"CC {kind.upper()} {m.group(3) or ''}".strip()
+
+
+def _first(value) -> str:
+    return _text(str(value[0] if isinstance(value, list) and value else value or ""))
+
+
+def _ia_fetch(client: httpx.Client, query: str) -> list[dict]:
+    words = " ".join(re.sub(r"[^\w\s]", " ", query).lower().split())
+    docs = _get(client, "https://archive.org/advancedsearch.php", params={
+        "q": f"({words}) AND mediatype:movies AND (licenseurl:*publicdomain* OR licenseurl:*licenses\\/by\\/* OR licenseurl:*licenses\\/by-sa\\/*)",
+        "fl[]": ["identifier", "title", "licenseurl", "creator"], "rows": IA_LOOKUPS, "output": "json",
+    }).json()["response"]["docs"]
+    items = []
+    for doc in docs[:IA_LOOKUPS]:
+        if not archive_licence(_first(doc.get("licenseurl"))):
+            continue
+        meta = _get(client, f"https://archive.org/metadata/{quote(doc['identifier'])}").json()
+        about = meta.get("metadata", {})
+        items.append({
+            "id": doc["identifier"], "title": _first(doc.get("title")), "creator": _first(doc.get("creator")),
+            "licenseurl": _first(doc.get("licenseurl")), "subject": _first(about.get("subject")),
+            "description": _first(about.get("description"))[:300],
+            "files": [{k: f.get(k) for k in ("name", "format", "size", "length")} for f in meta.get("files", [])
+                      if str(f.get("name", "")).lower().endswith(".mp4")],
+        })
+    return items
+
+
+def internet_archive_video_search(query: str, cache_dir: Path, client: httpx.Client) -> list[Candidate]:
+    """Internet Archive films with a commercial licence and an mp4 under MAX_VIDEO_BYTES, as video candidates."""
+    query = query.strip()[:120]
+    if not query:
+        return []
+    try:
+        found = []
+        for item in _cached("archive_video", query, cache_dir, lambda: _ia_fetch(client, query)):
+            licence = archive_licence(item.get("licenseurl", ""))
+            small = [f for f in item["files"] if 0 < int(f.get("size") or 0) <= MAX_VIDEO_BYTES]
+            if not licence or not small:
+                continue
+            best = max(small, key=lambda f: int(f["size"]))  # the sharpest copy that is still small enough
+            found.append(Candidate(
+                f"archive_{hashlib.sha1(item['id'].encode('utf-8')).hexdigest()[:16]}.mp4",
+                _words(f"{item['title']} {item['subject']} {item['description']}"), float(best.get("length") or 0),
+                f"https://archive.org/download/{quote(item['id'])}/{quote(best['name'])}",
+                f"https://archive.org/details/{quote(item['id'])}",
+                f"{item['creator'] or 'unknown'} ({licence}, Internet Archive)",
+                f"https://archive.org/services/img/{quote(item['id'])}",
+            ))
+        return found
+    except ERRORS:
+        return []
+
+
+def _commons_file(info: dict, seconds: float) -> tuple | None:
+    """The sharpest copy of a Commons video that is at most 1280 px wide and MAX_VIDEO_BYTES (derivatives are estimated from their bitrate)."""
+    options = [(d["width"], d["src"], d["bandwidth"] / 8 * seconds) for d in info.get("derivatives") or []
+               if d.get("src") and 0 < d.get("width", 0) <= 1280 and d.get("bandwidth", 0) > 0]  # -1: size unknown
+    options.append((info.get("width", 0), info["url"], float(info.get("size", 0))))
+    fits = [o for o in options if o[0] > 0 and o[2] <= MAX_VIDEO_BYTES]
+    return max([o for o in fits if o[0] <= 1280] or fits, key=lambda o: o[0]) if fits else None
+
+
+def commons_video_search(query: str, cache_dir: Path, client: httpx.Client) -> list[Candidate]:
+    """Wikimedia Commons videos with a commercial licence, as video candidates (a smaller transcode when the original is large)."""
+    query = query.strip()[:120]
+    if not query:
+        return []
+
+    def fetch():
+        r = research_get(client, COMMONS_API, params={
+            "action": "query", "format": "json", "generator": "search", "gsrsearch": f"{query} filetype:video",
+            "gsrnamespace": 6, "gsrlimit": VIDEO_ITEMS, "prop": "videoinfo", "viprop": "url|size|mime|extmetadata|derivatives",
+        })
+        return sorted(r.json().get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 0))
+
+    try:
+        found = []
+        for page in _cached("commons_video", query, cache_dir, fetch):
+            info = page["videoinfo"][0]
+            meta = info.get("extmetadata", {})
+            licence = meta.get("License", {}).get("value", "")
+            seconds = float(info.get("duration") or 0)
+            if not str(info.get("mime", "")).startswith("video/") or seconds <= 0 or not allowed_licence(licence):
+                continue
+            best = _commons_file(info, seconds)
+            if best is None:
+                continue
+            title = page["title"].removeprefix("File:")
+            about = " ".join([title, _text(meta.get("ObjectName", {}).get("value", "")),
+                              _text(meta.get("ImageDescription", {}).get("value", ""))[:300]])
+            suffix = Path(urlparse(best[1]).path).suffix or ".webm"
+            found.append(Candidate(
+                f"commons_video_{hashlib.sha1(page['title'].encode('utf-8')).hexdigest()[:16]}{suffix}",
+                _words(about), seconds, best[1],
+                f"https://commons.wikimedia.org/?curid={page['pageid']}" if "pageid" in page else info.get("descriptionurl", ""),
+                f"{_text(meta.get('Artist', {}).get('value', '')) or 'unknown'} "
+                f"({meta.get('LicenseShortName', {}).get('value', licence)}, Wikimedia Commons)",
+                "",
+            ))
+        return found
+    except ERRORS:
+        return []
+
+
+ARCHIVE_SEARCHES = 12  # distinct searches one run may make for archive video: it fills only a few shots, so the rest of the run costs nothing
+ARCHIVE_VIDEOS = 6  # archive clips one run may use
+
+
+def archive_video_finder(cache_dir: Path, client: httpx.Client, searches: int = ARCHIVE_SEARCHES, clips: int = ARCHIVE_VIDEOS):
+    """find(query, words, used) -> an Internet Archive or Commons video clip (commercial licence, credited), or None.
+
+    At most `searches` different queries and `clips` clips per finder.
+    """
+    asked: set[str] = set()
+    taken: set[str] = set()
+
+    def find(query, words=frozenset(), used=frozenset()) -> Clip | None:
+        if len(taken) >= clips or (query not in asked and len(asked) >= searches):
+            return None
+        asked.add(query)
+        found = [*internet_archive_video_search(query, cache_dir, client), *commons_video_search(query, cache_dir, client)]
+        clip = pick_clip(found, set(words), set(used), cache_dir, client, min_overlap=1, describe=query)
+        if clip is not None:
+            taken.add(clip.path.name)
+        return clip
+
+    return find

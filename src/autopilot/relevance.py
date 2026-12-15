@@ -113,6 +113,38 @@ def relative(text: str, image: Image, controls: list[Image]) -> float | None:
     return None if both is None else margin(both[0], both[1:])
 
 
+FOCUS_GAIN = 0.01  # a part of a picture must score this much above the whole picture to be worth cropping to
+
+
+def focus(text: str, image: Path, vertical: bool = False) -> tuple[float, float, float, float] | None:
+    """The part of a picture that shows `text` best, as a crop box (x, y, width, height) in fractions of the picture, or None.
+
+    Three overlapping windows slide along the picture's long side (80% of it; 50% for a vertical video's tall frame) and are scored
+    against the whole picture. None when the model is unavailable, the picture cannot be read, or no window beats the whole picture
+    by FOCUS_GAIN: the caller then keeps the centre. Never raises.
+    """
+    try:
+        whole = _open(image)
+        w, h = whole.size
+        along_x = w >= h
+        if vertical and not along_x:
+            return None  # a tall picture already fills a tall frame
+        share = 0.5 if vertical else 0.8
+        boxes = [((p, 0.0, share, 1.0) if along_x else (0.0, p, 1.0, share)) for p in (0.0, round((1 - share) / 2, 4), round(1 - share, 4))]
+        parts = []
+        for x, y, bw, bh in boxes:
+            buf = io.BytesIO()
+            whole.crop((round(x * w), round(y * h), round((x + bw) * w), round((y + bh) * h))).save(buf, "JPEG")
+            parts.append(buf.getvalue())
+        scores = score(text, [image, *parts])
+        if scores is None:
+            return None
+        best = max(range(len(boxes)), key=lambda n: scores[n + 1])
+        return boxes[best] if scores[best + 1] - scores[0] >= FOCUS_GAIN else None
+    except Exception:
+        return None
+
+
 def margin(own: float, control_scores: list[float]) -> float:
     return own - sum(control_scores) / len(control_scores)
 

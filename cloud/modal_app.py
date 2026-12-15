@@ -19,7 +19,7 @@ DEPS = ["av<14", "faster-whisper>=1.2.1", "httpx", "imageio-ffmpeg", "open-clip-
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
-    .apt_install("ffmpeg", "espeak-ng", "fonts-dejavu-core", "fonts-liberation")
+    .apt_install("ffmpeg", "espeak-ng", "fonts-dejavu-core", "fonts-liberation", "fonts-noto-core")
     .pip_install("torch", "torchvision", index_url="https://download.pytorch.org/whl/cpu", extra_index_url="https://pypi.org/simple")
     .pip_install(*DEPS)
     .env({"PYTHONPATH": f"{APP}/src", "PYTHONUNBUFFERED": "1", "HF_HOME": "/vol/cache/hf", "TORCH_HOME": "/vol/cache/torch"})

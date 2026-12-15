@@ -65,7 +65,7 @@ def render_section(
         filters = [f"scale={width}:{height}:force_original_aspect_ratio=increase", f"crop={width}:{height}", "fps=30", *filters]
     else:
         source = ["-f", "lavfi", "-i", f"color=c={BACKGROUND}:s={width}x{height}:r=30"]
-        font = next((f for f in FONT_CANDIDATES if f.exists()), None)
+        font = captions.font_file(title, FONT_CANDIDATES)
         if title.strip() and font:
             title_file = out_path.with_suffix(".title.txt")
             title_file.write_text(title, encoding="utf-8")
@@ -204,16 +204,19 @@ def render_window(
     inputs += ["-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", narration.resolve()]
     graph = chains + ["".join(f"[v{i}]" for i in range(len(shots))) + f"concat=n={len(shots)}:v=1:a=0[base]"]
     last = "base"
-    font = next((f for f in BOLD_FONTS if f.exists()), None)
-    if font:
-        font_arg = font.as_posix().replace(":", r"\:")
-        for n, overlay in enumerate(overlays):
+    for n, overlay in enumerate(overlays):
+        font = captions.font_file(overlay.text, BOLD_FONTS)  # a Bangla font for Bangla text: Arial has no Bengali letters
+        if font:
+            font_arg = font.as_posix().replace(":", r"\:")
             size, y, wrap = _style(overlay.style, width, height)
+            spacing = 12
+            if captions.is_bangla(overlay.text):  # vowel signs count as letters but take no width; Bangla fonts have tall lines
+                wrap, spacing = round(wrap * 1.6), -round(size * 0.45)
             text_file = out_path.with_name(f"{out_path.stem}.text{n}.txt")
             text_file.write_text(textwrap.fill(overlay.text, wrap), encoding="utf-8")
             graph.append(
                 f"[{last}]drawtext=fontfile='{font_arg}':textfile={text_file.name}:expansion=none"
-                f":fontcolor=white:fontsize={size}:line_spacing=12:box=1:boxcolor=black@0.55:boxborderw=28"
+                f":fontcolor=white:fontsize={size}:line_spacing={spacing}:box=1:boxcolor=black@0.55:boxborderw=28"
                 f":x=(w-text_w)/2:y={y}:enable='between(t,{overlay.start:.3f},{overlay.end:.3f})'[o{n}]"
             )
             last = f"o{n}"
@@ -221,7 +224,7 @@ def render_window(
         if srt_text.lstrip().startswith("[Script Info]"):
             ass = out_path.with_suffix(".ass")
             ass.write_text(srt_text, encoding="utf-8")
-            fonts = captions.font()[1]
+            fonts = captions.font(srt_text)[1]
             where = ":fontsdir='" + fonts.as_posix().replace(":", r"\:") + "'" if fonts else ""
             graph.append(f"[{last}]ass={ass.name}{where}[sub]")
         else:

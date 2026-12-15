@@ -1,0 +1,403 @@
+{
+ "title": "সাতটার Meeting",
+ "logline": "Samira sells Tahsin's schedule to Ammu, who stages the rishta visit during his first presentation call, and his boss turns it into a pitch for his own niece.",
+ "flags": [],
+ "scenes": [
+  {
+   "place": "Tahsin's bedroom",
+   "lines": [
+    {
+     "who": "Samira",
+     "text": "ভাইয়া, তোর আজকের schedule আম্মুর কাছে বিক্রি করে দিসি। একশ টাকা recharge। নাবিলা আপুর Google Calendar থেকে নিসি।",
+     "expression": "smug",
+     "pose": "hip",
+     "camera": "wide"
+    },
+    {
+     "who": "Tahsin",
+     "text": "কী?! আজকে না আমার life এর first presentation!",
+     "expression": "shocked",
+     "pose": "shrug",
+     "camera": "pan"
+    },
+    {
+     "who": "Samira",
+     "text": "জানি। আম্মুও জানে। এইজন্যই সাতটায় মেয়েপক্ষ তোকে দেখতে আসতেসে।",
+     "expression": "happy",
+     "pose": "down",
+     "camera": "pan"
+    },
+    {
+     "who": "Samira",
+     "text": "আম্মু বলসে, boss এর সাথে live meeting এর চেয়ে বড় biodata নাই।",
+     "expression": "smug",
+     "pose": "up",
+     "camera": "pan"
+    },
+    {
+     "who": "Abbu",
+     "text": "আস্তে! তোর আম্মু রসমালাই সাজাইতেসে। রসমালাই মানে আজকে কেউ না বলে বের হবে না।",
+     "expression": "worried",
+     "pose": "stop",
+     "camera": "pan"
+    },
+    {
+     "who": "Tahsin",
+     "text": "আব্বু, please, একটু help করো।",
+     "expression": "sad",
+     "pose": "stop",
+     "camera": "pan"
+    },
+    {
+     "who": "Abbu",
+     "text": "আমি তোর দলে।",
+     "expression": "happy",
+     "pose": "down",
+     "camera": "pan"
+    },
+    {
+     "who": "Abbu",
+     "text": "কিন্তু বিয়ে তো করতেই হবে, বাবা! শাহানা, আমি ওকে বুঝাইতেসি!",
+     "expression": "angry",
+     "pose": "up",
+     "camera": "cut_zoom"
+    },
+    {
+     "who": "Tahsin",
+     "text": "ঠিক আছে। দরজা lock, headphone on, camera উপরের দিকে। কেউ কিছু টের পাবে না।",
+     "expression": "smug",
+     "pose": "hip",
+     "camera": "pan"
+    }
+   ]
+  },
+  {
+   "place": "Tahsin's bedroom, on the video call",
+   "lines": [
+    {
+     "who": "Mahmud sir",
+     "text": "Tahsin, you are on mute, and I see ceiling fan. Very good. Keep the vision rotating!",
+     "expression": "happy",
+     "pose": "up",
+     "camera": "pan"
+    },
+    {
+     "who": "Tahsin",
+     "text": "Sorry sir! Starting now. Slide one, Q-three growth.",
+     "expression": "worried",
+     "pose": "stop",
+     "camera": "pan"
+    },
+    {
+     "who": "Ammu",
+     "text": "এই তাহসিন! মেয়ের বাবা জিজ্ঞেস করতেসে তোর office টা কত বড়।",
+     "expression": "happy",
+     "pose": "up",
+     "camera": "pan"
+    },
+    {
+     "who": "Tahsin",
+     "text": "আম্মু, দরজা তো lock ছিল!",
+     "expression": "shocked",
+     "pose": "shrug",
+     "camera": "pan"
+    },
+    {
+     "who": "Ammu",
+     "text": "Spare চাবি কার কাছে থাকে? ভাই, আসেন, ছেলের office দেখেন।",
+     "expression": "smug",
+     "pose": "hip",
+     "camera": "pan"
+    },
+    {
+     "who": "Tahsin",
+     "text": "এটা office না, আমার খাট! পিছনের গুলশান টা virtual background!",
+     "expression": "embarrassed",
+     "pose": "stop",
+     "camera": "pan"
+    },
+    {
+     "who": "Ammu",
+     "text": "ভাই জিজ্ঞেস করতেসে, গুলশান virtual হইলে বেতনটা কি real?",
+     "expression": "neutral",
+     "pose": "down",
+     "camera": "pan"
+    },
+    {
+     "who": "Tahsin",
+     "text": "বেতন real, আম্মু! শুধু background টাই একটু ambitious।",
+     "expression": "embarrassed",
+     "pose": "shrug",
+     "camera": "cut_zoom"
+    },
+    {
+     "who": "Mahmud sir",
+     "text": "Tahsin, who is this lady? She is new client?",
+     "expression": "neutral",
+     "pose": "down",
+     "camera": "pan"
+    },
+    {
+     "who": "Ammu",
+     "text": "Client না ভাই, আমি ওর আম্মা। মাশাল্লাহ, tie টা তো খুব সুন্দর।",
+     "expression": "happy",
+     "pose": "down",
+     "camera": "pan"
+    },
+    {
+     "who": "Mahmud sir",
+     "text": "Thank you, madam. Tie is not fashion, tie is leadership.",
+     "expression": "smug",
+     "pose": "up",
+     "camera": "pan"
+    },
+    {
+     "who": "Ammu",
+     "text": "ভাই, আপনার ঘরে বিয়ের বয়সী কেউ আছে? এত সুন্দর কথা বলেন।",
+     "expression": "smug",
+     "pose": "hip",
+     "camera": "cut_zoom"
+    },
+    {
+     "who": "Tahsin",
+     "text": "আম্মু!",
+     "expression": "shocked",
+     "pose": "shrug",
+     "camera": "pan"
+    },
+    {
+     "who": "Mahmud sir",
+     "text": "My niece শর্মী is open for opportunity, madam. MBA, gold medal.",
+     "expression": "happy",
+     "pose": "down",
+     "camera": "pan"
+    },
+    {
+     "who": "Ammu",
+     "text": "Gold medal! বাসা কই?",
+     "expression": "shocked",
+     "pose": "up",
+     "camera": "pan"
+    },
+    {
+     "who": "Mahmud sir",
+     "text": "Banani, madam. Lake view.",
+     "expression": "smug",
+     "pose": "hip",
+     "camera": "pan"
+    },
+    {
+     "who": "Ammu",
+     "text": "মেয়ের বাবা মিষ্টি ফেরত নিতে চায়? না না ভাই, থাক। Backup option সবসময় রাখতে হয়।",
+     "expression": "smug",
+     "pose": "hip",
+     "camera": "cut_zoom"
+    },
+    {
+     "who": "Ammu",
+     "text": "Biodata PDF দিয়েন না ভাই, group এ PDF কেউ খোলে না। ছবি দিয়েন, ফুপুরা zoom করবে।",
+     "expression": "happy",
+     "pose": "up",
+     "camera": "pan"
+    },
+    {
+     "who": "Tahsin",
+     "text": "Sir, my Q-three growth...",
+     "expression": "sad",
+     "pose": "stop",
+     "camera": "pan"
+    },
+    {
+     "who": "Mahmud sir",
+     "text": "Tahsin, this IS Q-three growth. Family expansion is the best KPI. Wait, I share screen.",
+     "expression": "happy",
+     "pose": "up",
+     "camera": "pan"
+    },
+    {
+     "who": "Ammu",
+     "text": "ও মা, শর্মীর CGPA এর bar chart!",
+     "expression": "shocked",
+     "pose": "up",
+     "camera": "pan"
+    },
+    {
+     "who": "Tahsin",
+     "text": "Sir, এটা তো আমার slide এর template!",
+     "expression": "shocked",
+     "pose": "shrug",
+     "camera": "pan"
+    },
+    {
+     "who": "Mahmud sir",
+     "text": "Good template. Very scalable.",
+     "expression": "smug",
+     "pose": "hip",
+     "camera": "cut_zoom"
+    },
+    {
+     "who": "Abbu",
+     "text": "ভাই, চলেন চা খাই। এখানে এখন অন্য পার্টির negotiation চলতেসে।",
+     "expression": "worried",
+     "pose": "stop",
+     "camera": "pan"
+    },
+    {
+     "who": "Tahsin",
+     "text": "আম্মু, mute দিসি, এখন একটু...",
+     "expression": "worried",
+     "pose": "stop",
+     "camera": "pan"
+    },
+    {
+     "who": "Ammu",
+     "text": "Unmute কর। ভাই, address টা লিখে নেন, আমি গিয়ে রসমালাই প্যাক করি।",
+     "expression": "angry",
+     "pose": "hip",
+     "camera": "pan"
+    },
+    {
+     "who": "Mahmud sir",
+     "text": "Tahsin, presentation postponed. Remember, Rome was not built in a day, so build it at night.",
+     "expression": "smug",
+     "pose": "up",
+     "camera": "pan"
+    },
+    {
+     "who": "Tahsin",
+     "text": "Slide one ছিল Q-three growth। এখন slide one boss এর ভাগ্নি। আর আমার girlfriend নাবিলা এখনো জানে না।",
+     "expression": "sad",
+     "pose": "down",
+     "camera": "pan"
+    },
+    {
+     "who": "Samira",
+     "text": "ভাইয়া, পুরা call টা কিন্তু record করসি।",
+     "expression": "smug",
+     "pose": "hip",
+     "camera": "pan"
+    },
+    {
+     "who": "Tahsin",
+     "text": "Delete কর! Please!",
+     "expression": "shocked",
+     "pose": "stop",
+     "camera": "pan"
+    },
+    {
+     "who": "Samira",
+     "text": "Delete করার rate পাঁচশ। কিন্তু নাবিলা আপু এক হাজার দিবে। Market price, ভাইয়া।",
+     "expression": "happy",
+     "pose": "up",
+     "camera": "cut_zoom"
+    }
+   ]
+  }
+ ],
+ "reels": [
+  {
+   "from_line": 0,
+   "to_line": 7,
+   "why": "sister sold his schedule from his girlfriend's calendar; ends on Abbu switching sides mid-sentence"
+  },
+  {
+   "from_line": 20,
+   "to_line": 31,
+   "why": "Ammu pitches for the boss's niece; CGPA bar chart in Tahsin's own template; 'Very scalable'"
+  },
+  {
+   "from_line": 33,
+   "to_line": 39,
+   "why": "mute fight, Ammu leaves to pack the sweets, boss postpones, girlfriend stake, Samira's market-price button"
+  }
+ ],
+ "staging": {
+  "_note": "Per scene: the place, where each character stands (x in room pixels; floor y), who is there at the start, who enters or leaves after which line, and which lines show a shared slide instead of the call.",
+  "scenes": [
+   {
+    "place": "bedroom",
+    "floor": 1870,
+    "x": {
+     "samira": 1030,
+     "tahsin": 1700,
+     "abbu": 2350
+    },
+    "start": [
+     "samira",
+     "tahsin"
+    ],
+    "enter": {
+     "4": [
+      "abbu"
+     ]
+    },
+    "exit": {}
+   },
+   {
+    "place": "bedroom",
+    "floor": 1870,
+    "call": {
+     "who": "mahmud",
+     "place": "office",
+     "name": "Mahmud sir"
+    },
+    "x": {
+     "ammu": 820,
+     "tahsin": 1700,
+     "abbu": 1150,
+     "samira": 2400
+    },
+    "start": [
+     "tahsin"
+    ],
+    "enter": {
+     "11": [
+      "ammu"
+     ],
+     "32": [
+      "abbu"
+     ],
+     "37": [
+      "samira"
+     ]
+    },
+    "exit": {
+     "34": [
+      "ammu"
+     ]
+    },
+    "slide": {
+     "lines": [
+      29,
+      30
+     ],
+     "title": "SHORMI: CGPA GROWTH",
+     "labels": [
+      "Sem 1",
+      "Sem 2",
+      "Sem 3",
+      "Sem 4",
+      "Sem 5",
+      "Sem 6",
+      "Sem 7",
+      "Sem 8"
+     ],
+     "values": [
+      3.41,
+      3.52,
+      3.6,
+      3.68,
+      3.75,
+      3.81,
+      3.88,
+      3.97
+     ],
+     "footer": "Template: Tahsin_Q3_growth_FINAL_final2.pptx"
+    },
+    "muted": [
+     33
+    ]
+   }
+  ]
+ }
+}

@@ -83,6 +83,20 @@ class VoiceError(Exception):
     pass
 
 
+def _strip_wav(data: bytes) -> bytes:
+    """The sound samples only. Newer Gemini voice models send a whole WAV file (a header, then a metadata chunk after the
+    sound); written out as raw sound, the header clicks and the metadata crackles at the end of every line."""
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return data
+    pos = 12
+    while pos + 8 <= len(data):
+        kind, size = data[pos:pos + 4], int.from_bytes(data[pos + 4:pos + 8], "little")
+        if kind == b"data":
+            return data[pos + 8:pos + 8 + size]
+        pos += 8 + size + (size & 1)  # chunks are padded to an even length
+    raise VoiceError("WAV answer has no sound data")
+
+
 class GeminiVoice:
     """One Gemini text-to-speech model with one prebuilt voice; each speak() is one API request, or two when the first got a 429/5xx."""
 
@@ -124,6 +138,7 @@ class GeminiVoice:
             pcm = base64.b64decode(r.json()["candidates"][0]["content"]["parts"][0]["inlineData"]["data"])
         except (KeyError, IndexError, TypeError, ValueError):
             raise VoiceError(f"{self.engine}: no audio in the answer") from None
+        pcm = _strip_wav(pcm)
         if len(pcm) < SAMPLE_RATE or len(pcm) % 2:  # under half a second, or not whole 16-bit samples
             raise VoiceError(f"{self.engine}: bad audio ({len(pcm)} bytes)")
         with wave.open(str(out_path), "wb") as w:

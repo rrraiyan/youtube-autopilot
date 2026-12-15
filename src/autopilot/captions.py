@@ -1,5 +1,6 @@
 """Word-by-word (karaoke) captions as an ASS subtitle file: a few words on screen, the one being spoken in yellow."""
 import os
+import re
 from pathlib import Path
 
 from autopilot.align import Word, spread_words
@@ -18,12 +19,33 @@ FONTS = (  # (file, font name) in order of preference: bold sans
 )
 
 
-def font() -> tuple[str, Path | None]:
-    """The font name to ask for and the folder to look in (None: let the system choose)."""
-    for file, name in FONTS:
+# Bangla needs a font that has Bengali letters; the renderer (HarfBuzz in ffmpeg) then joins them into conjuncts.
+# Linux: the Debian/Ubuntu package fonts-noto-core puts Noto Sans Bengali under /usr/share/fonts/truetype/noto.
+BANGLA_FONTS = (
+    (WINDOWS_FONTS / "Nirmala.ttc", "Nirmala UI"),
+    (Path("/usr/share/fonts/truetype/noto/NotoSansBengali-Bold.ttf"), "Noto Sans Bengali"),
+    (Path("/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf"), "Noto Sans Bengali"),
+    (WINDOWS_FONTS / "kalpurush.ttf", "Kalpurush"),
+)
+BENGALI = re.compile("[ঀ-৿]")
+
+
+def is_bangla(text: str) -> bool:
+    return bool(BENGALI.search(text or ""))
+
+
+def font(text: str = "") -> tuple[str, Path | None]:
+    """The font name to ask for and the folder to look in (None: let the system choose); a Bangla font for Bangla text."""
+    for file, name in (BANGLA_FONTS if is_bangla(text) else ()) + FONTS:
         if file.exists():
             return name, file.parent
     return "Arial", None
+
+
+def font_file(text: str, candidates) -> Path | None:
+    """The font file to draw `text` with: a Bangla font when the text has Bangla letters, else the first candidate found."""
+    files = [f for f, _ in BANGLA_FONTS] if is_bangla(text) else []
+    return next((f for f in [*files, *candidates] if f.exists()), None)
 
 
 def _time(seconds: float) -> str:
@@ -55,7 +77,7 @@ def groups(sentences: list[Spoken], vertical: bool) -> list[list[Word]]:
 def karaoke_ass(sentences: list[Spoken], start: float, end: float, vertical: bool = False) -> str:
     """The captions for the window [start, end) of the timeline; times in the file count from `start`."""
     width, height = (1080, 1920) if vertical else (1920, 1080)
-    name, _ = font()
+    name, _ = font(" ".join(s.text for s in sentences if s.end > start and s.start < end))
     size, outline = (88, 8) if vertical else (74, 7)
     margin_v = round(height * (0.27 if vertical else 0.10))  # bottom edge: lower third for 16:9, about 70% down for 9:16
     lines = [

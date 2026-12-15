@@ -301,3 +301,14 @@ def test_whole_video_falls_back_to_the_next_engine_in_metadata(tmp_path):
     assert NOPIC(issues) == []
     voice = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))["voice"]
     assert voice["engine"] == "kokoro" and voice["voice"] == "af_heart" and voice["calls"] == kokoro.calls + 1
+
+
+def test_concept_step_runs_only_when_asked_and_a_bad_concept_falls_back(tmp_path):
+    cheap = FakeLLM(["[]", "[]", "[]"])  # plan, facts, policy
+    writer = FakeLLM(["not json", "still not json", script_json(), script_json()])  # concept twice, script, edit
+    out_dir, issues = make_video(
+        "Black holes", [URL], tmp_path / "out", tmp_path / "cache", "playbook", cheap, FakeVoice(),
+        lambda *args: None, client(), writer=writer, concept=True,
+    )
+    assert NOPIC(issues) == [] and writer.calls == 4  # the failed concept did not stop the video
+    assert "CONCEPT" not in writer.prompts[2]  # so the script was written without one

@@ -2,7 +2,7 @@ import json
 
 from autopilot.checks import MIN_WORDS, check_claims, check_limits
 from autopilot.llm import LLM
-from autopilot.models import Script, Source
+from autopilot.models import BEAT_TYPES, Concept, Script, Source
 from autopilot.research import passages
 
 PROMPT = """You write scripts for a YouTube channel. Follow the channel playbook.
@@ -14,7 +14,7 @@ TOPIC: {topic}
 
 SOURCES (use only these; a line [...] marks text left out, so a quote must never cross a [...] line):
 {sources}
-{questions}
+{questions}{concept}
 Rules:
 - Take the channel's angle from the playbook; do not just summarise the sources.
 - Tell the story in the order of the playbook's "Story shape" section, and keep every rule below.
@@ -30,6 +30,17 @@ Rules:
   "Omar Torrijos"): a real photo is searched for it. Add the city or country, capitalised, whenever the name alone could also mean something elsewhere (e.g. "Pantheon Rome dome", "Alexandria Egypt harbour"), so a photo of a same-named place elsewhere is not used.
   When the sentence names nothing specific, use plain lower-case words for a stock video
   (e.g. "ship rising in canal lock").
+- "beats" (in each section, may be []) are data scenes shown between the pictures: a graphic, map or diagram drawn
+  over a photo. Aim for one about every 30 to 45 seconds of narration and at least 4 in the whole script, and follow
+  the planned beats if there are any. Each beat is an object of one of these types, and EVERY value carries a "quote"
+  copied word for word from the source text at the beat's "source_url", the same way a claim's quote is. Never write a
+  number, year or place the sources do not state. Beat shapes (lat and lon only when the sources name the place):
+  {{"type": "compare_bars", "title": "...", "unit": "m", "items": [{{"label": "...", "value": 146.6, "quote": "..."}}]}} (2 to 6 items)
+  {{"type": "counter", "title": "...", "value": 2300000, "unit": "blocks", "quote": "..."}}
+  {{"type": "timeline", "title": "...", "events": [{{"label": "...", "year": "753 BC", "quote": "..."}}]}} (2 to 6 events)
+  {{"type": "process", "title": "...", "steps": [{{"label": "...", "quote": "..."}}]}} (2 to 6 steps)
+  {{"type": "map_route", "title": "...", "points": [{{"label": "...", "lat": 31.2, "lon": 29.9, "quote": "..."}}]}} (2 to 6 points)
+  Every beat also has "source_url" (a URL above) and "source" (that source's short name, shown on screen).
 - "shorts" has 2 or 3 objects. Each is a stretch of the narration that makes sense on its own and starts on the most
   surprising moment, running 30 to 60 seconds when spoken. "opening" is the first six or more words, copied exactly,
   of the sentence the Short starts on; "hook" is 2 to 6 words for the Short's opening card.
@@ -51,9 +62,39 @@ SHAPE = {
             "visual_query": "...",
             "shots": ["..."],
             "claims": [{"text": "...", "source_url": "...", "quote": "..."}],
+            "beats": [],
         }
     ],
     "shorts": [{"opening": "...", "hook": "..."}],
+}
+
+
+CONCEPT_PROMPT = """You plan a YouTube video before it is written. Follow the channel playbook.
+
+PLAYBOOK:
+{playbook}
+
+TOPIC: {topic}
+
+SOURCES (use only these; a line [...] marks text left out):
+{sources}
+{questions}
+Plan the story. Use only what the sources state.
+- "hook": one or two sentences that open on a person in a scene, in the middle of the moment (not "In this video").
+- "question": the one open question that runs through the whole video, in plain words.
+- "reveals": exactly three things the viewer learns, in order, one about every 45 to 60 seconds; each one changes how the question looks. The last one answers the question and shows why it matters today.
+- "beats": at least 4 planned data scenes, one about every 30 to 45 seconds, each {{"type": one of {types}, "section": 1-based section number, "what": "what it shows, using only numbers, dates and places the sources state", "guess": true or false}}. Make "guess" true for one or two beats that come right before a reveal: the narration pauses and asks the viewer to guess, then the beat gives the answer.
+Mix the types; prefer a map_route for a journey, a timeline for dates, compare_bars or a counter for sizes and amounts, a process for how something worked.
+
+Answer with JSON only, in this shape:
+{shape}
+"""
+
+CONCEPT_SHAPE = {
+    "hook": "...",
+    "question": "...",
+    "reveals": ["...", "...", "..."],
+    "beats": [{"type": "timeline", "section": 2, "what": "...", "guess": False}],
 }
 
 
@@ -73,7 +114,7 @@ and a question at the end about this video's own topic (not a generic one). Put 
 sections' indexes in "review". Then return the full script with those two sections rewritten to be more gripping
 (concrete scenes, a turn or surprise, shorter sentences) and the ending question made specific to this topic.
 Rules:
-- Same JSON shape, the whole script, and every rule the script was written under: section lengths, one "shots"
+- Same JSON shape, the whole script (keep every section's "beats" with their quotes unless you replace a quote with one copied word for word from the passages), and every rule the script was written under: section lengths, one "shots"
   description per sentence (keep any description that starts with "map:" as it is), "heading", "visual_query", and "shorts" objects whose "opening" is copied exactly from a sentence.
 - Keep each claim, or replace it with another claim whose "quote" is copied word for word from the passages above. One continuous run of the source's words: never shorten it with "..." or join two places.
 {failed}
@@ -85,22 +126,118 @@ Answer with JSON only: the script shape below plus a "review" key, e.g.
 """
 
 
-def _parse(answer: str) -> Script:
+def _unfence(answer: str) -> str:
     text = answer.strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[1] if "\n" in text else text.removeprefix("```").removeprefix("json")
     if text.endswith("```"):
         text = text[:-3]
-    return Script.from_dict(json.loads(text))
+    return text
 
 
-def write_script(topic: str, sources: list[Source], playbook: str, llm: LLM, questions: list[dict] = ()) -> Script:
+def _parse(answer: str) -> Script:
+    return Script.from_dict(json.loads(_unfence(answer)))
+
+
+def _asked(questions) -> str:
     asked = "\n".join(f"- {q['question']}" for q in questions)
+    return f"\nQUESTIONS (make sure the script answers these):\n{asked}\n" if asked else ""
+
+
+def _concept_problem(d) -> str | None:
+    if not isinstance(d, dict):
+        return "it was not a JSON object"
+    if not all(isinstance(d.get(k), str) and d[k].strip() for k in ("hook", "question")):
+        return 'it needs a non-empty "hook" and "question"'
+    reveals = d.get("reveals")
+    if not isinstance(reveals, list) or len(reveals) != 3 or not all(isinstance(r, str) and r.strip() for r in reveals):
+        return '"reveals" must be exactly three non-empty strings'
+    beats = d.get("beats")
+    if not isinstance(beats, list) or len(beats) < 4 or not all(isinstance(b, dict) and b.get("type") in BEAT_TYPES for b in beats):
+        return f'"beats" must be at least 4 objects whose "type" is one of {BEAT_TYPES}'
+    return None
+
+
+def plan_concept(topic: str, sources: list[Source], playbook: str, llm: LLM, questions: list[dict] = ()) -> tuple[Concept, list[dict]]:
+    """The step before the script: its hook, the one open question, exactly three reveals, and the planned data beats."""
+    prompt = CONCEPT_PROMPT.format(
+        playbook=playbook, topic=topic, sources=passages(sources, questions), questions=_asked(questions),
+        types=", ".join(BEAT_TYPES), shape=json.dumps(CONCEPT_SHAPE, indent=2),
+    )
+    problem = None
+    for attempt in range(2):  # one retry, as the script writer has
+        text = prompt if not problem else f"{prompt}\nYour previous answer was rejected because {problem}.\nAnswer again."
+        try:
+            d = json.loads(_unfence(llm.complete(text)))
+            problem = _concept_problem(d)
+        except ValueError as e:
+            problem = f"it was invalid: {e}"
+        if not problem:
+            return Concept(d["hook"].strip(), d["question"].strip(), [r.strip() for r in d["reveals"]]), list(d["beats"])
+    raise ValueError(f"the concept step failed: {problem}")
+
+
+def _concept_text(concept: Concept, plan: list[dict]) -> str:
+    lines = [
+        "\nCONCEPT (decided before writing; the script must deliver it):",
+        f"- Open on this scene: {concept.hook}",
+        f"- The one question kept open through the whole video: {concept.question}",
+        "- Three reveals, in this order, one about every 45 to 60 seconds, the last one answering the question and saying why it matters today:",
+        *[f"  {n}. {r}" for n, r in enumerate(concept.reveals, 1)],
+        "- Pay the question off at the end, before the closing question to the viewers.",
+    ]
+    if plan:
+        lines.append("- Planned data beats (fill each with values and source quotes from the sources; where \"guess\" is true the narration "
+                     "stops just before it and asks the viewer to guess, and the beat answers):")
+        lines += [f"  - section {b.get('section', '?')}: {b.get('type')}: {b.get('what', '')}" + (" (pause and guess)" if b.get("guess") else "")
+                  for b in plan]
+    return "\n".join(lines) + "\n"
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _values(beat: dict) -> list[dict]:
+    """The entries of a beat that each carry a value and need a source quote."""
+    for key in ("items", "events", "steps", "points"):
+        if isinstance(beat.get(key), list):
+            return beat[key]
+    return [beat]  # a counter holds its one value itself
+
+
+def clean_beats(script: Script, sources: list[Source]) -> int:
+    """Drops every beat with a value whose quote is not found word for word in a source; returns how many were dropped."""
+    texts = {s.url: _norm(s.text) for s in sources}
+    dropped = 0
+    for section in script.sections:
+        kept = []
+        for beat in section.beats:
+            urls = [beat["source_url"]] if beat.get("source_url") in texts else list(texts)  # a wrong URL still passes if any source has the quote
+            values = list(_values(beat))
+            ok = bool(values) and all(
+                isinstance(v, dict) and isinstance(v.get("quote"), str) and v["quote"].strip()
+                and any(_norm(v["quote"]) in texts[u] for u in urls)
+                for v in values
+            )
+            if ok:
+                kept.append(beat)
+            else:
+                dropped += 1
+                print(f"Beat dropped, a value has no quote found in the sources: {beat.get('type')} {beat.get('title', '')}")
+        section.beats = kept
+    return dropped
+
+
+def write_script(topic: str, sources: list[Source], playbook: str, llm: LLM, questions: list[dict] = (),
+                 concept: Concept | None = None, plan: list[dict] = ()) -> Script:
+    """`concept` and `plan` come from plan_concept; without them the script is written as before, with no concept."""
     prompt = PROMPT.format(
         playbook=playbook,
         topic=topic,
         sources=passages(sources, questions),
-        questions=f"\nQUESTIONS (make sure the script answers these):\n{asked}\n" if asked else "",
+        questions=_asked(questions),
+        concept=_concept_text(concept, list(plan)) if concept else "",
         shape=json.dumps(SHAPE, indent=2),
     )
     problem = None
@@ -115,6 +252,9 @@ def write_script(topic: str, sources: list[Source], playbook: str, llm: LLM, que
         retry = f"{prompt}\nYour previous answer was rejected because {problem}.\nWrite the full answer again."
         script = _parse(llm.complete(retry))
     script.topic = topic
+    if concept:
+        script.concept = concept
+    clean_beats(script, sources)
     return script
 
 
@@ -132,6 +272,11 @@ def edit_script(script: Script, passages_text: str, playbook: str, writer: LLM, 
         print(f"Edit pass skipped: {type(e).__name__}")
         return script
     edited.topic = script.topic
+    edited.concept = script.concept  # the plan is not the editor's to change
+    clean_beats(edited, sources)
+    for old, new in zip(script.sections, edited.sections):
+        if not new.beats:  # an editor that dropped a section's beats keeps the writer's
+            new.beats = old.beats
     # an edit may keep a draft's bad quotes (the checks then fail the run as before) but never add new ones
     claims = check_claims(edited, sources)
     known = {i.detail for i in failed}

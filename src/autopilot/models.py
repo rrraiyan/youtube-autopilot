@@ -159,9 +159,10 @@ def _strings(value, name: str) -> list[str]:
 
 
 def _beats(value) -> list[dict]:
-    if not isinstance(value, list) or not all(isinstance(b, dict) and b.get("type") in BEAT_TYPES for b in value):
-        raise ValueError(f"beats must be a list of objects with a type in {BEAT_TYPES}")
-    return [dict(b) for b in value]
+    """Beats are optional graphics: a malformed one is dropped, never a reason to reject the whole script."""
+    if not isinstance(value, list):
+        return []
+    return [dict(b) for b in value if isinstance(b, dict) and b.get("type") in BEAT_TYPES]
 
 
 def _check(value, kind: type, name: str):

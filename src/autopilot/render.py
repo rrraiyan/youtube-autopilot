@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import subprocess
@@ -9,7 +10,10 @@ from autopilot import captions
 from autopilot.checks import ffmpeg_exe
 from autopilot.voice import wav_seconds
 
+log = logging.getLogger(__name__)
 MAX_CAPTION_WORDS = 12
+MIN_PAN_SECONDS = 2.5  # a shot shorter than this only zooms, with no sideways drift
+MAX_PAN_SHARE = 0.03  # sideways drift at its quickest: this share of the frame width per second
 MAX_SHORT_SECONDS = 59
 BACKGROUND = "0x1a1a2e"
 # shortcut: first font found among these is used for the fallback card title; if none exists the
@@ -131,24 +135,40 @@ def _style(style: str, width: int, height: int) -> tuple[int, str, int]:
 STILLS = (".jpg", ".jpeg", ".png")
 
 
-def _still(i: int, width: int, height: int, length: float, direction: int) -> str:
-    """A photo, slowly panned across. A photo whose shape does not fill the frame sits on a blurred copy of itself.
+def _crop_filter(crop: tuple[float, float, float, float] | None) -> str:
+    """ffmpeg filter (with a trailing comma) that keeps only the crop box of the picture; empty for None or a box too small to use."""
+    if not crop:
+        return ""
+    x, y, w, h = (min(max(v, 0.0), 1.0) for v in crop)
+    w, h = min(w, 1 - x), min(h, 1 - y)
+    if w < 0.05 or h < 0.05:
+        return ""
+    return f"crop=w=iw*{w:.4f}:h=ih*{h:.4f}:x=iw*{x:.4f}:y=ih*{y:.4f},"
 
-    Landscape frames fit the photo inside a slightly larger frame; vertical frames fill the height, so a wide
-    photo is scanned from side to side.
+
+def _still(i: int, width: int, height: int, length: float, direction: int, crop: tuple[float, float, float, float] | None = None) -> str:
+    """A photo, slowly pushed in (or out). A photo whose shape does not fill the frame sits on a blurred copy of itself.
+
+    Moves ease in and out. A shot under 2.5 s only zooms (in or out, as `direction` says). A picture wider than the frame may drift sideways, but never
+    faster than 3% of the frame width per second at its quickest, and not at all in a vertical frame or a short shot: the
+    frame shows the middle of the crop box (the whole picture when there is none).
     """
     if height > width:
         fit = f"scale=-2:{round(height * 1.04)}"
     else:
         fit = f"scale={round(width * 1.1)}:{round(height * 1.1)}:force_original_aspect_ratio=decrease"
-    # slow zoom, 100% -> 108% (direction 1) or 108% -> 100% (-1), time-based so it is smooth: zoompan jitters
+    p = f"min(t/{length:.4f},1)"
+    ease = f"({p}*{p}*(3-2*{p}))"  # smoothstep: 0 -> 1, slow at both ends
+    amount = 0.08 * min(1.0, length / 4)
+    # slow zoom, ease-in-out, time-based so it is smooth: zoompan jitters
     # shortcut: scale on whole even pixels, so the zoom moves in steps of about one pixel; upgrade if it ever looks steppy
-    zoom = f"(1+0.08*t/{length:.4f})" if direction > 0 else f"(1.08-0.08*t/{length:.4f})"
+    zoom = f"(1+{amount:.4f}*{ease})" if direction > 0 else f"(1+{amount:.4f}*(1-{ease}))"
     fit += f",scale=w='2*trunc(iw*{zoom}/2)':h=-2:eval=frame"
-    # x runs from one edge to the other when the photo is wider than the frame, else stays centred
-    x = f"if(gt(w,W),(W-w)/2*(1+{direction}*(1-2*t/{length:.4f})),(W-w)/2)"
+    # a sideways drift of at most MAX_PAN_SHARE * width * length / 1.5 in total: smoothstep peaks at 1.5x its average speed
+    reach = 0.0 if (height > width or length < MIN_PAN_SECONDS) else MAX_PAN_SHARE * width * length / 3
+    x = f"(W-w)/2+if(gt(w,W),clip({direction}*{reach:.2f}*(1-2*{ease}),-(w-W)/2,(w-W)/2),0)"
     return (
-        f"[{i}:v]split[a{i}][b{i}];"
+        f"[{i}:v]{_crop_filter(crop)}split[a{i}][b{i}];"
         f"[a{i}]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},boxblur=24:2[bg{i}];"
         f"[b{i}]{fit}[fg{i}];"
         f"[bg{i}][fg{i}]overlay=x='{x}':y='(H-h)/2':eval=frame,fps=30,setsar=1,"
@@ -162,9 +182,22 @@ def _moving_still(shot: Shot, i: int, size: tuple[int, int], length: float, out:
         from autopilot import motion
         if not motion.enabled() or shot.kind == "map" or "map" in shot.description.lower().split():
             return None
-        return motion.still_segment(shot.clip, length, size, out, previous, i, shot.description)
+        return motion.still_segment(shot.clip, length, size, out, previous, i, shot.description, shot.crop)
     except Exception:
+        log.warning("depth motion failed for %s, using the plain zoom", shot.clip, exc_info=True)
         return None
+
+
+FADE = 0.4  # seconds a soft cross-fade between two shots lasts
+FADE_EVERY = 4  # about one cut in this many is a cross-fade in the long video
+
+
+def _fades(shots: list[Shot], vertical: bool) -> set[int]:
+    """Indexes of shots that cross-fade into the next one: every FADE_EVERYth cut of the long video, never two in a row."""
+    if vertical:
+        return set()
+    return {i for i in range(FADE_EVERY - 1, len(shots) - 1, FADE_EVERY)
+            if shots[i].end - shots[i].start >= 1.0 and shots[i + 1].end - shots[i + 1].start >= 2 * FADE}
 
 
 def render_window(
@@ -180,8 +213,9 @@ def render_window(
     total = end - start + tail
     work = out_path.parent
     inputs, chains, last_move = [], [], None
+    fades = _fades(shots, vertical)
     for i, shot in enumerate(shots):
-        length = shot.end - shot.start
+        length = shot.end - shot.start + (FADE if i in fades else 0.0)  # a fading shot runs on under the next one
         timing = f"trim=duration={length:.4f},setpts=PTS-STARTPTS"
         if shot.clip is None:
             inputs += ["-f", "lavfi", "-i", f"color=c={BACKGROUND}:s={width}x{height}:r=30"]
@@ -189,7 +223,7 @@ def render_window(
             moving = _moving_still(shot, i, (width, height), length, work / f"{out_path.stem}.motion{i}.mp4", last_move)
             if moving is None:  # no depth model, an error, or a map: the plain zoom below
                 inputs += ["-loop", "1", "-framerate", "30", "-i", shot.clip.resolve()]
-                chains.append(_still(i, width, height, length, 1 if i % 2 == 0 else -1))
+                chains.append(_still(i, width, height, length, 1 if i % 2 == 0 else -1, shot.crop))
                 continue
             last_move = moving[1]
             inputs += ["-i", moving[0].resolve()]
@@ -202,7 +236,16 @@ def render_window(
         )
     audio = len(shots)
     inputs += ["-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", narration.resolve()]
-    graph = chains + ["".join(f"[v{i}]" for i in range(len(shots))) + f"concat=n={len(shots)}:v=1:a=0[base]"]
+    graph, parts, i = list(chains), [], 0
+    while i < len(shots):
+        if i in fades:
+            graph.append(f"[v{i}][v{i + 1}]xfade=transition=fade:duration={FADE}:offset={shots[i].end - shots[i].start:.4f}[x{i}]")
+            parts.append(f"[x{i}]")
+            i += 2
+        else:
+            parts.append(f"[v{i}]")
+            i += 1
+    graph.append("".join(parts) + f"concat=n={len(parts)}:v=1:a=0[base]")
     last = "base"
     for n, overlay in enumerate(overlays):
         font = captions.font_file(overlay.text, BOLD_FONTS)  # a Bangla font for Bangla text: Arial has no Bengali letters

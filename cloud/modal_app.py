@@ -13,7 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 APP = "/root/app"
 
 # Dependencies mirror pyproject.toml (+ the "voice" extra); torch comes from the CPU-only index.
-DEPS = ["av<14", "faster-whisper>=1.2.1", "httpx", "imageio-ffmpeg", "open-clip-torch>=4.2.2", "pillow>=13.0.0",
+# opencv and transformers are needed by the depth motion (motion.py); without them every still fell back to the plain zoom.
+DEPS = ["av<14", "faster-whisper>=1.2.1", "httpx", "imageio-ffmpeg", "open-clip-torch>=4.2.2",
+        "opencv-python-headless>=5.1.0.95", "pillow>=13.0.0", "transformers>=5.23.0",
         "kokoro", "soundfile",
         "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl"]
 
@@ -197,12 +199,30 @@ def main(profile: str, topic: str = "", from_package: str = "", allow_no_relevan
     print(f"Cloud run {t1 - t0:.0f}s, download {time.time() - t1:.0f}s, total {time.time() - t0:.0f}s")
 
 
-@app.function(volumes={"/vol/cache": cache_vol})
+# Renders one 1920x1080, 6 s depth-motion clip of a generated picture and prints how long it took; exits 1 if depth motion fails.
+DEPTH_SMOKE = """
+import tempfile, time
+from pathlib import Path
+import numpy as np, cv2
+from autopilot import motion
+d = Path(tempfile.mkdtemp())
+img = np.random.default_rng(0).integers(0, 255, (1080, 1920, 3), dtype=np.uint8)
+img = cv2.GaussianBlur(img, (0, 0), 12)
+cv2.imwrite(str(d / 'p.png'), img)
+t0 = time.time()
+motion.parallax_clip(d / 'p.png', 6.0, (1920, 1080), 'truck_left', d / 'o.mp4')
+print('depth motion ok: 6 s shot rendered in %.1f s' % (time.time() - t0))
+"""
+
+
+@app.function(cpu=4, memory=8192, timeout=900, volumes={"/vol/cache": cache_vol})
 def smoke() -> str:
-    """Check the image: `modal run cloud/modal_app.py::smoke`."""
+    """Check the image: `modal run cloud/modal_app.py::smoke`. Also renders one 6 s depth-motion shot and prints the time."""
     r = subprocess.run(["python", "-m", "autopilot", "--help"], cwd=APP, capture_output=True, text=True)
     print((r.stdout + r.stderr)[-600:])
     r = subprocess.run(["python", "-c", "import autopilot.relevance as r, open_clip; open_clip.create_model_and_transforms(r.MODEL, pretrained=r.WEIGHTS, cache_dir='/vol/cache/models'); print('clip ok')"],
                        cwd=APP, capture_output=True, text=True)
     print((r.stdout + r.stderr)[-900:])
-    return "ok" if r.returncode == 0 else "failed"
+    clip_ok = subprocess.run(["python", "-c", DEPTH_SMOKE], cwd=APP, capture_output=True, text=True)
+    print((clip_ok.stdout + clip_ok.stderr)[-1500:])
+    return "ok" if r.returncode == 0 and clip_ok.returncode == 0 else "failed"

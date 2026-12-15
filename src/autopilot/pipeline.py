@@ -1,3 +1,4 @@
+import logging
 import hashlib
 import importlib
 import json
@@ -22,7 +23,7 @@ from autopilot.package import slugify, write_package
 from autopilot.render import STILLS, Overlay, Shot, concat, render_window
 from autopilot.reels import hook_note, write_reels
 from autopilot.research import STOPWORDS, content_words as _words, fetch_sources, passages, research_plan
-from autopilot.script import edit_script, write_script
+from autopilot.script import edit_script, plan_concept, write_script
 from autopilot.voice import Voice, join_wavs, narrate, wav_seconds
 
 # find(visual_query, words_of_the_section, clip_files_already_used) -> a new clip, or None
@@ -62,7 +63,7 @@ def make_video(
     llm: LLM, voice: Voice, find: Finder, client: httpx.Client, find_image: Finder | None = None,
     writer: LLM | None = None, find_map: Finder | None = None, find_ai: Finder | None = None, music: Path | None = None,
     reels: bool = False, find_ai_reels: Finder | None = None,
-    long_pacing: tl.Pacing = tl.LONG, reel_pacing: tl.Pacing = tl.REEL,
+    long_pacing: tl.Pacing = tl.LONG, reel_pacing: tl.Pacing = tl.REEL, concept: bool = False,
 ) -> tuple[Path, list[Issue]]:
     out_dir = out_root / slugify(topic)
     _clear_outputs(out_dir)
@@ -70,7 +71,13 @@ def make_video(
 
     questions = research_plan(topic, playbook, llm)
     sources = fetch_sources(topic, urls, cache_dir, client, questions)
-    script = write_script(topic, sources, playbook, writer, questions)
+    plan, beats = None, []
+    if concept:  # fix the hook, the open question, three reveals and the data beats before writing
+        try:
+            plan, beats = plan_concept(topic, sources, playbook, writer, questions)
+        except ValueError as e:  # a failed concept is not worth losing the video over: write without one
+            logging.getLogger(__name__).warning("%s; writing the script without a concept", e)
+    script = write_script(topic, sources, playbook, writer, questions, concept=plan, plan=beats)
     script = edit_script(script, passages(sources, questions), playbook, writer, sources)
     calls = lambda: llm.calls + (writer.calls if writer is not llm else 0)  # separate counters: no double counting
     # shortcut: compares only against packages still in out/, which is empty on every cloud run; real history arrives with Phase 3 storage
@@ -312,7 +319,8 @@ def _tile(shots: list[Shot]) -> list[Shot]:
 
 
 MUSIC_TYPES = (".mp3", ".wav", ".m4a", ".ogg")
-MUSIC_UNDER_VOICE_DB = 20
+MUSIC_UNDER_VOICE_DB = 16
+DUCK_THRESHOLD, DUCK_RATIO = 0.02, 6  # sidechain: the music drops while the voice is above this level
 
 
 def music_track(folder: Path, seed: str) -> Path | None:
@@ -330,16 +338,19 @@ def _mean_volume(path: Path) -> float:
 
 
 def mix_music(narration: Path, track: Path, out: Path) -> None:
-    """The narration with a looped track under it, MUSIC_UNDER_VOICE_DB quieter than the voice (measured), faded in and out.
+    """The narration with a looped track under it, faded in and out and ducked while the voice speaks.
 
-    The voice goes through unchanged (amix with normalize=0), so its level never drops.
-    # shortcut: no ducking under speech; a steady level 20 dB down is enough for now, upgrade if music is heard over words
+    The track sits MUSIC_UNDER_VOICE_DB below the voice (measured) and is pushed further down by a sidechain
+    compressor keyed on the voice, then rises again in the pauses. The voice goes through unchanged (amix with
+    normalize=0), so its level never drops.
     """
     seconds = wav_seconds(narration)
     gain = _mean_volume(narration) - MUSIC_UNDER_VOICE_DB - _mean_volume(track)
     graph = (
+        "[0:a]asplit=2[voice][key];"
         f"[1:a]volume={gain:.2f}dB,afade=t=in:d=2,afade=t=out:st={max(0.0, seconds - 3):.3f}:d=3[m];"
-        "[0:a][m]amix=inputs=2:duration=first:normalize=0"
+        f"[m][key]sidechaincompress=threshold={DUCK_THRESHOLD}:ratio={DUCK_RATIO}:attack=40:release=700:makeup=1[ducked];"
+        "[voice][ducked]amix=inputs=2:duration=first:normalize=0"
     )
     r = subprocess.run(
         [ffmpeg_exe(), "-y", "-nostdin", "-hide_banner", "-i", str(narration), "-stream_loop", "-1", "-i", str(track),
@@ -350,16 +361,36 @@ def mix_music(narration: Path, track: Path, out: Path) -> None:
         raise RuntimeError(f"ffmpeg failed: {r.stderr[-300:]}")
 
 
-LOUDNESS = "loudnorm=I=-14:TP=-1.5"  # the level YouTube plays at; one pass over the final mix
+LOUDNESS_TARGET = "I=-14:TP=-1.5:LRA=11"  # the level YouTube plays at: -14 LUFS integrated, -1.5 dBTP true peak
+LOUDNESS_RATE = 48000
 
 
 def normalize_loudness(narration: Path, out: Path) -> None:
-    r = subprocess.run(
-        [ffmpeg_exe(), "-y", "-nostdin", "-hide_banner", "-i", str(narration), "-af", LOUDNESS, "-ar", "24000", "-ac", "1", str(out)],
+    """Two passes of ffmpeg loudnorm: measure the file, then apply exactly the gain (linear) that lands it on the target, at 48 kHz."""
+    run = lambda *args: subprocess.run(
+        [ffmpeg_exe(), "-y", "-nostdin", "-hide_banner", "-i", str(narration), *args],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
-    if r.returncode != 0:
-        raise RuntimeError(f"ffmpeg failed: {r.stderr[-300:]}")
+    first = run("-af", f"loudnorm={LOUDNESS_TARGET}:print_format=json", "-f", "null", "-")
+    found = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", first.stderr)
+    if first.returncode != 0 or not found:
+        raise RuntimeError(f"ffmpeg failed: {first.stderr[-300:]}")
+    m = json.loads(found.group(0))
+    measured = ":".join(f"measured_{k}={m['input_' + v]}" for k, v in (("I", "i"), ("TP", "tp"), ("LRA", "lra"), ("thresh", "thresh")))
+    second = run("-af", f"loudnorm={LOUDNESS_TARGET}:{measured}:offset={m['target_offset']}:linear=true,alimiter=limit=0.82:level=disabled",
+                 "-ar", str(LOUDNESS_RATE), "-ac", "1", str(out))
+    if second.returncode != 0:
+        raise RuntimeError(f"ffmpeg failed: {second.stderr[-300:]}")
+
+
+def measure_loudness(path: Path) -> tuple[float, float]:
+    """(integrated LUFS, true peak dBTP) of an audio file, from ffmpeg's ebur128 summary."""
+    err = subprocess.run(
+        [ffmpeg_exe(), "-nostdin", "-hide_banner", "-i", str(path), "-af", "ebur128=peak=true", "-f", "null", "-"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    ).stderr
+    summary = err[err.rindex("Summary:"):]
+    return float(re.search(r"I:\s+(-?[\d.]+) LUFS", summary).group(1)), float(re.search(r"Peak:\s+(-?[\d.]+) dBFS", summary).group(1))
 
 
 def _finish_audio(narration: Path, work: Path, music: Path | None, tag: str = "") -> tuple[Path, str | None]:

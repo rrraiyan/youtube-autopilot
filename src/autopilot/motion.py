@@ -27,6 +27,10 @@ BASE_ZOOM = 1.07  # every frame is scaled up a little so moving edges stay insid
 DEPTH_MID = 0.45  # depth that stays put when the camera moves (0 far, 1 near)
 DOLLY = 0.06  # extra scale of the nearest pixels at the end of a dolly
 MOVES = ("dolly_in", "dolly_out", "truck_left", "truck_right", "pedestal_up", "orbit")
+MIN_MOVE_SECONDS = 2.5  # a shot shorter than this only pushes in or pulls out, alternating
+MIN_ORBIT_SECONDS = 4.0
+FULL_MOVE_SECONDS = 8.0  # depth movement is scaled by length / this, up to 1; so a short shot moves less, not faster
+MAX_PAN = 0.03  # no pixel may move faster than this share of the frame width per second
 PUNCH = "punch_in"
 PUNCH_ZOOM, PUNCH_SECONDS = 1.08, 0.3
 CHARACTER_WORDS = re.compile(
@@ -90,7 +94,17 @@ def _cover(a: np.ndarray, width: int, height: int, cx: float = 0.5) -> np.ndarra
     return a[y:y + height, x:x + width]
 
 
-def fit_canvas(bgr: np.ndarray, depth: np.ndarray, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
+def crop_box(bgr: np.ndarray, crop: tuple[float, float, float, float] | None) -> np.ndarray:
+    """The part of the picture inside crop (x, y, width, height as fractions); all of it for None or a box that is empty."""
+    if not crop:
+        return bgr
+    h, w = bgr.shape[:2]
+    x0, y0 = int(np.clip(crop[0], 0, 1) * w), int(np.clip(crop[1], 0, 1) * h)
+    x1, y1 = int(np.clip(crop[0] + crop[2], 0, 1) * w), int(np.clip(crop[1] + crop[3], 0, 1) * h)
+    return bgr[y0:y1, x0:x1] if x1 - x0 >= 16 and y1 - y0 >= 16 else bgr
+
+
+def fit_canvas(bgr: np.ndarray, depth: np.ndarray, width: int, height: int, centre: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """The picture and its depth at exactly width x height.
 
     A picture that fits the frame is cropped to fill it, centred on what is nearest. A picture that would lose
@@ -100,7 +114,7 @@ def fit_canvas(bgr: np.ndarray, depth: np.ndarray, width: int, height: int) -> t
     s = max(width / w, height / h)
     lost = 1 - min(width / (w * s), height / (h * s))
     near = depth ** 3
-    cx = float((near.sum(0) * np.arange(w)).sum() / max(near.sum(), 1e-6) / w)
+    cx = 0.5 if centre else float((near.sum(0) * np.arange(w)).sum() / max(near.sum(), 1e-6) / w)
     if lost <= 0.45:
         return _cover(bgr, width, height, cx), _cover(depth, width, height, cx)
     img = _cover(bgr, width, height, cx)
@@ -116,6 +130,12 @@ def fit_canvas(bgr: np.ndarray, depth: np.ndarray, width: int, height: int) -> t
 
 
 # ---------- camera ----------
+
+def move_strength(seconds: float) -> float:
+    """How much of a move's full depth movement a shot of this length gets (0.25..1). Longer shots move further,
+    shorter ones less, so the speed stays about the same and under MAX_PAN."""
+    return min(1.0, max(0.25, seconds / FULL_MOVE_SECONDS))
+
 
 def _smooth(p: float) -> float:
     p = min(max(p, 0.0), 1.0)
@@ -170,7 +190,7 @@ def _maps(depth: np.ndarray, move: str, p: float, seconds_in: float, grid: tuple
     _, _, dolly, _ = camera(move, p)
     dx, dy = displacement_field(depth, move, p, width)
     dx, dy = dx * strength, dy * strength
-    zoom = BASE_ZOOM * (_punch(seconds_in) if move == PUNCH else 1.0) * (1 + dolly * (0.35 + 0.65 * depth))
+    zoom = BASE_ZOOM * (_punch(seconds_in) if move == PUNCH else 1.0) * (1 + dolly * strength * (0.35 + 0.65 * depth))
     cx, cy = (width - 1) / 2, (height - 1) / 2
     mx = cx + (gx - cx) / zoom + dx
     my = cy + (gy - cy) / zoom + dy
@@ -232,12 +252,18 @@ def is_character(description: str) -> bool:
 
 # ---------- moves ----------
 
-def choose_move(previous: str | None, seed: "int | str" = 0, emphasis: bool = False) -> str:
-    """A move that differs from the previous shot's. emphasis asks for the fast punch-in."""
+def choose_move(previous: str | None, seed: "int | str" = 0, emphasis: bool = False, seconds: float | None = None) -> str:
+    """A move that differs from the previous shot's. emphasis asks for the fast punch-in.
+
+    With `seconds` (the shot's length): under MIN_MOVE_SECONDS only a slow push-in or pull-out, never the previous one; no orbit under MIN_ORBIT_SECONDS;
+    no punch-in (it is faster than MAX_PAN) unless the length is not given.
+    """
     rng = random.Random(str(seed))
-    if emphasis and previous != PUNCH:
+    if seconds is not None and seconds < MIN_MOVE_SECONDS:
+        return "dolly_out" if previous == "dolly_in" else "dolly_in"
+    if emphasis and previous != PUNCH and seconds is None:
         return PUNCH
-    options = [m for m in MOVES if m != previous]
+    options = [m for m in MOVES if m != previous and not (m == "orbit" and seconds is not None and seconds < MIN_ORBIT_SECONDS)]
     return rng.choice(options)
 
 
@@ -253,7 +279,7 @@ def _open_ffmpeg(out_path: Path, width: int, height: int) -> subprocess.Popen:
 
 
 def frames(image: "Path | np.ndarray", seconds: float, size: tuple[int, int], move: str, layered: bool = False,
-           depth_fn=None):
+           depth_fn=None, crop: tuple[float, float, float, float] | None = None):
     """Yield the frames (BGR arrays of `size` = (width, height)) of a still moving; int(seconds*30) of them, at least 1."""
     width, height = size
     if isinstance(image, np.ndarray):
@@ -262,8 +288,11 @@ def frames(image: "Path | np.ndarray", seconds: float, size: tuple[int, int], mo
         bgr = cv2.imdecode(np.frombuffer(Path(image).read_bytes(), np.uint8), cv2.IMREAD_COLOR)
         if bgr is None:
             raise ValueError(f"cannot read picture {image}")
-    depth = (depth_fn or depth_map)(image if depth_fn is None else bgr)
-    canvas, dep = fit_canvas(bgr, depth, width, height)
+    if crop:
+        bgr = crop_box(bgr, crop)
+    # a cropped picture, or a file still whole, is looked up by what it holds; a vertical frame without a crop shows the centre
+    depth = (depth_fn or depth_map)(image if depth_fn is None and not crop else bgr)
+    canvas, dep = fit_canvas(bgr, depth, width, height, centre=height > width)
     dep = cv2.GaussianBlur(dep, (0, 0), 1.5)  # a soft depth keeps edges from tearing
     mask = foreground_mask(dep) if layered else None
     if mask is not None:
@@ -277,7 +306,7 @@ def frames(image: "Path | np.ndarray", seconds: float, size: tuple[int, int], mo
     sw, sh = max(width // 4, 2), max(height // 4, 2)
     small_depth = cv2.resize(plate_depth, (sw, sh), interpolation=cv2.INTER_AREA)
     grid = np.meshgrid((np.arange(sw, dtype=np.float32) + 0.5) * width / sw - 0.5, (np.arange(sh, dtype=np.float32) + 0.5) * height / sh - 0.5)
-    strength = 0.6 if mask is not None else 1.0  # less parallax when a layer is cut out: less hole to reveal
+    strength = (0.6 if mask is not None else 1.0) * move_strength(seconds)  # less parallax when a layer is cut out; less on short shots
     n = max(1, round(seconds * FPS))
     for i in range(n):
         p = i / max(n - 1, 1)
@@ -294,12 +323,12 @@ def frames(image: "Path | np.ndarray", seconds: float, size: tuple[int, int], mo
 
 
 def parallax_clip(image: "Path | np.ndarray", seconds: float, size: tuple[int, int], move: str, out_path: Path,
-                  layered: bool = False, depth_fn=None) -> Path:
+                  layered: bool = False, depth_fn=None, crop=None) -> Path:
     """Render a still as a moving clip (libx264, yuv420p, 30 fps) of `seconds` at `size` (width, height)."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     proc = _open_ffmpeg(out_path, *size)
     try:
-        for frame in frames(image, seconds, size, move, layered, depth_fn):
+        for frame in frames(image, seconds, size, move, layered, depth_fn, crop):
             proc.stdin.write(np.ascontiguousarray(frame).tobytes())
         proc.stdin.close()
     except BaseException:
@@ -313,12 +342,13 @@ def parallax_clip(image: "Path | np.ndarray", seconds: float, size: tuple[int, i
 
 
 def still_segment(image: Path, seconds: float, size: tuple[int, int], out_path: Path, previous: str | None,
-                  index: int = 0, description: str = "") -> tuple[Path, str]:
+                  index: int = 0, description: str = "",
+                  crop: tuple[float, float, float, float] | None = None) -> tuple[Path, str]:
     """The renderer's one call: a moving clip for a still plus the move used (pass it back as `previous`)."""
     emphasis = seconds >= 1.0 and random.Random(f"{image.name}{index}").random() < 0.15
-    move = choose_move(previous, f"{image.name}{index}", emphasis)
+    move = choose_move(previous, f"{image.name}{index}", emphasis, seconds)
     layered = is_character(description)
-    return parallax_clip(image, seconds, size, move, out_path, layered=layered), move
+    return parallax_clip(image, seconds, size, move, out_path, layered=layered, crop=crop), move
 
 
 # ---------- transitions ----------

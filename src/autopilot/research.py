@@ -111,7 +111,9 @@ def _cache_path(cache_dir: Path, url: str) -> Path:
 def _cached(cache_dir: Path, url: str, load) -> str:
     path = _cache_path(cache_dir, url)
     if path.exists():
-        return path.read_text(encoding="utf-8")
+        cached = path.read_text(encoding="utf-8")
+        if cached.strip():  # an empty file (from an interrupted write) is no source: fetch again
+            return cached
     text = load()
     if not text.strip():
         raise ValueError(f"empty text for {url}")

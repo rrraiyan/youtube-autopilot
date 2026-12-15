@@ -90,3 +90,29 @@ def test_fallback_uses_primary_while_it_works():
     primary, backup = make(lambda r: httpx.Response(200, json=OK)), make(lambda r: httpx.Response(500))
     llm = Fallback(primary, backup)
     assert llm.complete("hi") == "hello" and llm.calls == 1
+
+
+DAILY = {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "details": [{"violations": [
+    {"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}
+PER_MINUTE = {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "details": [{"violations": [
+    {"quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}]}]}}
+
+
+def test_daily_quota_429_is_not_retried():
+    waits = []
+    llm = make(lambda r: httpx.Response(429, json=DAILY), waits)
+    with pytest.raises(RuntimeError, match="daily quota"):
+        llm.complete("hi")
+    assert waits == [] and llm.calls == 1
+
+
+def test_per_minute_429_is_still_retried():
+    responses = iter([PER_MINUTE, PER_MINUTE, None])
+    waits = []
+
+    def handler(r):
+        body = next(responses)
+        return httpx.Response(429, json=body) if body else httpx.Response(200, json=OK)
+
+    assert make(handler, waits).complete("hi") == "hello"
+    assert waits == [5, 20]

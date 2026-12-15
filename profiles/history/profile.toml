@@ -8,6 +8,15 @@ style_tags = "[low, tense, unhurried]"
 kokoro_voice = "bm_george"  # first letter a = American, b = British English
 speed = 1.0
 
+[pacing]
+# fast, lively style (the owner chose this over the plan's 6 s): no picture stays longer than about 4 seconds
+shot_min = 3.0
+shot_max = 4.0
+
+[script]
+# plan the hook, the open question, three reveals and the data beats before the script is written (one extra AI call)
+concept = true
+
 [listen]
 # what to search YouTube for when mining hook examples (python -m autopilot.hooks --profile history)
 queries = ["history mystery", "ancient history", "lost civilization", "what really happened"]

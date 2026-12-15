@@ -43,6 +43,7 @@ class Profile:
     reel_pacing: Pacing = REEL
     max_ai_images: int = MAX_AI_IMAGES
     max_ai_reel_images: int = MAX_AI_REEL_IMAGES
+    concept: bool = False  # [script] concept: plan hook, question, three reveals and data beats before writing
     raw: dict = field(default_factory=dict)  # the whole toml, so unknown keys are kept
 
     def brief(self) -> str:
@@ -115,5 +116,6 @@ def load_profile(name: str | None) -> Profile:
         reel_pacing=Pacing(pacing.get("reel_shot_min", REEL.min_shot), pacing.get("reel_shot_max", REEL.max_shot)),
         max_ai_images=visuals.get("max_ai_images", MAX_AI_IMAGES),
         max_ai_reel_images=visuals.get("max_ai_reel_images", MAX_AI_REEL_IMAGES),
+        concept=bool(data.get("script", {}).get("concept", False)),
         raw=data,
     )

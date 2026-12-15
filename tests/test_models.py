@@ -66,8 +66,7 @@ def test_beats_and_concept_round_trip_and_old_scripts_load():
     assert Script.from_dict(d) == make_script()
 
 
-def test_beat_with_unknown_type_is_rejected():
+def test_beat_with_unknown_type_is_dropped_not_the_script():
     d = make_script().to_dict()
-    d["sections"][0]["beats"] = [{"type": "pie_chart"}]
-    with pytest.raises(ValueError):
-        Script.from_dict(d)
+    d["sections"][0]["beats"] = [{"type": "pie_chart"}, {"type": "counter", "value": 3, "quote": "q"}, "junk"]
+    assert [b["type"] for b in Script.from_dict(d).sections[0].beats] == ["counter"]

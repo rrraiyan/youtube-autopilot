@@ -84,6 +84,14 @@ def test_empty_text_source_is_skipped_and_not_cached(tmp_path):
     assert len(list(tmp_path.glob("*.txt"))) == 1
 
 
+def test_empty_cached_source_is_ignored_and_refetched(tmp_path):
+    from autopilot.research import _cache_path
+    (tmp_path / _cache_path(tmp_path, "http://ok.test/").name).write_text("  \n", encoding="utf-8")
+    out = fetch_sources("t", ["http://ok.test/"], tmp_path, client(lambda r: httpx.Response(200, text="<p>good</p>")))
+    assert [s.url for s in out] == ["http://ok.test/"] and "good" in out[0].text
+    assert _cache_path(tmp_path, "http://ok.test/").read_text(encoding="utf-8").strip() == "good"
+
+
 def test_plan_parses_questions():
     llm = FakeLLM(['```json\n[{"question": "Why is it dark?", "search": "dark matter"}, {"question": 5}, {"x": 1}]\n```'])
     # entries that are not question/search pairs make the whole answer unreadable

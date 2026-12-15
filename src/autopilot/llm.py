@@ -7,6 +7,18 @@ URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateC
 WAITS = (5, 20, 60)
 
 
+def _daily_quota_used_up(r: httpx.Response) -> bool:
+    """True when a 429 says the DAILY quota is gone (Gemini names the quota, e.g. "GenerateRequestsPerDayPerProjectPerModel"),
+    so waiting a minute cannot help. A per-minute limit, a body naming both, or one we cannot read counts as retryable."""
+    try:
+        text = r.text.lower()
+    except Exception:
+        return False
+    daily = "perday" in text or "per day" in text or "daily" in text
+    minute = "perminute" in text or "per minute" in text
+    return daily and not minute
+
+
 class LLM(Protocol):
     calls: int
 
@@ -41,6 +53,8 @@ class GeminiLLM:
                     return r.json()["candidates"][0]["content"]["parts"][0]["text"]
                 except (KeyError, IndexError, TypeError):
                     raise ValueError("Gemini returned no text") from None
+            if r.status_code == 429 and _daily_quota_used_up(r):
+                raise RuntimeError("Gemini request failed with status 429: the daily quota is used up")
             if wait is None:
                 raise RuntimeError(f"Gemini request failed with status {r.status_code}")
             self._sleep(wait)

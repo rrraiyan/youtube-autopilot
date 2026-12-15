@@ -9,7 +9,7 @@ from test_render import _info
 
 def test_still_zooms_and_keeps_length(tmp_path):
     assert "eval=frame" in _still(0, 1920, 1080, 3.0, 1) and "zoompan" not in _still(0, 1920, 1080, 3.0, 1)
-    assert "1.08-0.08*t" in _still(0, 1920, 1080, 3.0, -1)  # direction -1 zooms out
+    assert "(1+0.0800*(1-" in _still(0, 1920, 1080, 4.0, -1)  # direction -1 zooms out
     work = tmp_path / "work"
     work.mkdir()
     photo = work / "p.jpg"

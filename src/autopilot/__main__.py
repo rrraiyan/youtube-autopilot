@@ -168,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
                 find_ai=ai_finder(os.environ, args.cache, client, profile.max_ai_images),
                 music=_music(args.profile, slugify(args.topic)),
                 reels=True, find_ai_reels=ai_finder(os.environ, args.cache, client, profile.max_ai_reel_images),
-                long_pacing=profile.long_pacing, reel_pacing=profile.reel_pacing,
+                long_pacing=profile.long_pacing, reel_pacing=profile.reel_pacing, concept=profile.concept,
             )
     except Exception as e:
         detail = f"{type(e).__name__}: {e}"

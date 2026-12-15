@@ -29,7 +29,16 @@ Rules for every cloud chat:
 - Never print, commit or paste keys. Pipeline keys live in the Modal secret `autopilot-keys`. The owner pasted the Modal token in chat once, so suggest rotating it once things work.
 - Reports: plain, short, result first. Ask before pushing to `main`, merging, or anything else that persists.
 
-## Current status (28 November 2026)
+## Current status (16 December 2026)
+
+- **Merged into `feat/engine-refine` (local, 16 Dec):** the Step 0 shared interfaces (`step0/shared-interfaces`) and Prangon's Bangla sitcom (PR #5, `feat/bangla-comedy`). No conflicts. `feat/animate-3d` is not merged yet (it conflicts only in this file).
+- **Lane B done** (motion, sound, old bugs; plan `docs/2026-11-28-v2-stage-plan.md`): the Modal image now installs opencv and transformers, so depth motion can run in the cloud; depth-motion failures are logged, not hidden; the Modal smoke test renders and times one depth-motion shot. Pans are capped at 3% of the frame width per second with ease-in-out; shots under 2.5 s only push in or pull out (alternating); no orbit under 4 s; depth strength scales with shot length; maps never get depth motion; the fast punch-in is off. Reels crop from `Shot.crop` (centre by default). Music ducks under the voice; loudness is two-pass to -14 LUFS / -1.5 dBTP at 48 kHz; every 4th cut in the long video cross-fades (0.4 s). A 429 that means the daily quota is used up is no longer retried; an empty cached source is refetched.
+- **Lane D done** (story and data scenes): `scenes.py` draws five animated data scenes (bars, counter, timeline, process steps, map route) over a darkened moving photo with the source line; each renders in about 7-9 s at 1080p on Raiyan's PC (measured under load). `script.plan_concept` fixes the hook, the open question, three reveals and at least four data beats before the script is written; every number in a beat needs a word-for-word source quote or the beat is dropped; a malformed beat is dropped, never the script. It runs when a profile sets `[script] concept = true` (history does; one extra AI call). The history playbook is rewritten story-first, fast and lively.
+- **Not wired yet:** scenes are not in the shot loop (Lane C does that). Lanes A (cloud start and checks) and C (picture bank, hold and repeat caps, archive video) are not started.
+- **Not verified:** nothing has been rendered end to end with these changes; no Modal run; no real AI call has produced a concept or beats yet.
+- Tests: 16 Dec, **491 passed**, 0 failed (full suite, merged branch with both lanes).
+
+## Earlier status (28 November 2026)
 
 - The plan for this stage is `docs/2026-11-28-v2-stage-plan.md`. It lists what has to be fixed before Roman concrete v2 and splits the work into four lanes. It replaces `docs/2026-11-27-roman-concrete-v2-plan.md`. On 28 November the owner re-rendered v1 from its saved script on Raiyan's PC (v1b) as a reference: it shows whether the PR #1 picture fixes work and what depth motion looks like when it runs. The fixes themselves go in through the lanes.
 - The owner watched Roman concrete v1 on 27 November: "the motion was not that good. some shots were shown for way too long, and was irrelevant for some time … the left to right motion on a still picture … was very fast and weird and it looked cheap". It's in the ledger.
@@ -58,6 +67,11 @@ A YouTube channel that runs mostly by itself: it finds trending topics, research
 The channel started on shipping and sea trade. It now has three niche profiles (Geography, History mysteries, Science "what if") in `profiles/`. One channel launches first; the test videos decide which niche.
 
 ## Decisions
+
+Decided on 16 December 2026 (owner):
+- Style: fast and lively, with plenty of graphics, maps, diagrams and drawings (not the plan's slow documentary). History shots last 3 to 4 s (`[pacing]` in `profiles/history/profile.toml`).
+- Reels stay a "Part N/M" series with a cliffhanger to the next part (not standalone).
+- Step 0 and PR #5 are merged into `feat/engine-refine` before the lanes; Lane B, then Lane D, were done first.
 
 Agreed on 17 November (Prangon's session):
 - Format: interactive explainers. Viewers' comments will later suggest the next topic, with the owner's approval.

@@ -1,3 +1,4 @@
+import shutil
 import json
 import re
 import subprocess
@@ -121,8 +122,12 @@ def test_metadata_lists_sources_and_footage_credits(tmp_path):
         [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=320x240:r=30", "-t", "2", str(clip_file)],
         check=True,
     )
-    def find(query, words, used):  # a clip tagged with exactly what is described always fits
-        return Clip(clip_file, "http://pexels.example/v/1", "Ann Author", tags=frozenset(words))
+    def find(query, words, used):  # a new clip tagged with exactly what is described always fits
+        # a fresh file each time: since Lane C the same picture is never held on into the next shot, so one clip alone gives cards
+        copy = tmp_path / f"clip{len(used)}.mp4"
+        if not copy.exists():
+            shutil.copy(clip_file, copy)
+        return Clip(copy, "http://pexels.example/v/1", "Ann Author", tags=frozenset(words))
     out_dir, issues = run(tmp_path, FakeLLM(ANSWERS), FakeVoice(), find)  # changed with Step 3: plan, script, edit, facts, policy
     assert issues == []
     description = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))["description"]

@@ -39,9 +39,12 @@ def choose_finder(env, cache_dir: Path, client: httpx.Client):
     else:
         print("No stock video key set: sections will use plain title cards.")
         return lambda query, words=frozenset(), used=frozenset(): None
-    return lambda query, words=frozenset(), used=frozenset(): pick_clip(
-        search(query), set(words), set(used), cache_dir, client, min_overlap=1, describe=query
-    )
+    archive = archives.archive_video_finder(cache_dir, client)  # public-domain and CC video, for the shots stock sites have nothing for
+
+    def find(query, words=frozenset(), used=frozenset()):
+        return pick_clip(search(query), set(words), set(used), cache_dir, client, min_overlap=1, describe=query) or archive(query, words, used)
+
+    return find
 
 
 def make_voice(profile: Profile, env=None) -> VoiceSlot:
@@ -68,6 +71,8 @@ def image_finder(cache_dir: Path, client: httpx.Client, profile: Profile | None 
     if env.get("PEXELS_API_KEY"):
         sources.append(lambda q, cache, client: archives.pexels_photo_search(q, cache, env["PEXELS_API_KEY"], client))
     sources.append(archives.met_search)
+    names = [s for s in (profile.extra_image_sources if profile else []) if s in extra] + ["commons", "openverse"]
+    names += [n for n, key in (("pixabay", "PIXABAY_API_KEY"), ("pexels", "PEXELS_API_KEY")) if env.get(key)] + ["met"]
 
     def find(query, words=frozenset(), used=frozenset()):
         for search in sources:
@@ -76,6 +81,7 @@ def image_finder(cache_dir: Path, client: httpx.Client, profile: Profile | None 
                 return clip
         return None
 
+    find.sources = tuple(names)  # the bank's cache key includes them
     return find
 
 
@@ -213,7 +219,7 @@ def _rerender(args) -> int:
             find_map=map_finder(args.cache, client), find_ai=ai_finder(os.environ, args.cache, client, profile.max_ai_images),
             music=_music(args.profile, slugify(args.topic)),
             find_ai_reels=ai_finder(os.environ, args.cache, client, profile.max_ai_reel_images),
-            long_pacing=profile.long_pacing, reel_pacing=profile.reel_pacing,
+            long_pacing=profile.long_pacing, reel_pacing=profile.reel_pacing, cache_dir=args.cache,
         )
     print(f"Package: {out_dir}")
     print(f"Minutes: {(time.monotonic() - started) / 60:.1f}")

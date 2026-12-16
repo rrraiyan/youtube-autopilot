@@ -175,14 +175,27 @@ def test_last_resort_b_earlier_clip_with_most_overlap_even_if_shown():
 
 
 def test_last_resort_video_continues_or_restarts():
-    finder = Finder({"ship lock": [_clip("a.mp4", {"ship", "lock"}, seconds=12)], "jungle": [_clip("b.mp4", {"jungle"}, seconds=5)], "river": [_clip("c.mp4", {"river"}, seconds=5)]})
+    finder = Finder({
+        "ship lock": [_clip("a.mp4", {"ship", "lock"}, seconds=12)], "jungle": [_clip("b.mp4", {"jungle"}, seconds=5)],
+        "river": [_clip("c.mp4", {"river"}, seconds=5)], "dam": [_clip("d.mp4", {"dam", "wall"}, seconds=12)],
+    })
     footage = _Footage(finder)
-    footage.shot(0, 5, "ship lock", "", _words("ship lock"))
-    footage.shot(5, 10, "jungle", "", _words("jungle"))
-    first = footage.shot(10, 15, "ship unknown", "", _words("ship unknown"))  # 7 s left of a.mp4: continues at 5
-    footage.shot(15, 20, "river", "", _words("river"))
-    second = footage.shot(20, 28, "ship unknown", "", _words("ship unknown"))  # only 2 s left: restarts from 0
-    assert (first.clip.name, first.offset, second.clip.name, second.offset) == ("a.mp4", 5, "a.mp4", 0)
+    footage.shot(0, 10, "ship lock", "", _words("ship lock"))  # a.mp4: 2 s left
+    footage.shot(10, 15, "dam", "", _words("dam"))  # d.mp4: 7 s left
+    footage.shot(15, 20, "jungle", "", _words("jungle"))
+    first = footage.shot(20, 28, "ship unknown", "", _words("ship unknown"))  # only 2 s of a.mp4 left: restarts from 0
+    footage.shot(28, 33, "river", "", _words("river"))
+    second = footage.shot(33, 38, "wall unknown", "", _words("wall unknown"))  # 7 s left of d.mp4: continues at 5
+    assert (first.clip.name, first.offset, second.clip.name, second.offset) == ("a.mp4", 0, "d.mp4", 5)
+
+
+def test_a_clip_is_never_shown_twice_in_a_row_or_more_than_twice():
+    finder = Finder({"ship lock": [_clip("a.jpg", {"ship", "lock"}, seconds=1e9)], "jungle": [_clip("b.jpg", {"jungle"}, seconds=1e9)]})
+    footage = _Footage(finder)
+    names = [footage.shot(i * 5, i * 5 + 5, q, "", _words(q)).clip for i, q in enumerate(("ship lock", "jungle", "ship far", "ship far", "ship far"))]
+    names = [n.name if n else None for n in names]
+    assert names == ["a.jpg", "b.jpg", "a.jpg", "b.jpg", None]  # a and b twice each, never twice in a row; then a card
+    assert footage.uses == {"a.jpg": 2, "b.jpg": 2}
 
 
 def test_last_resort_c_any_other_clip():
@@ -200,6 +213,9 @@ def test_last_resort_d_card_only_without_any_clip():
     assert footage.fallbacks == {'reused': 0, 'any_earlier': 0, 'card': 1} and footage.weak
 
 
+PICTURES = 30
+
+
 def test_run_reports_pictures_issue_and_shorts_have_no_card(tmp_path, monkeypatch):
     import autopilot.pipeline as pipeline
     from fakes import FakeLLM
@@ -213,22 +229,24 @@ def test_run_reports_pictures_issue_and_shorts_have_no_card(tmp_path, monkeypatc
         return real(narration, a, b, shots, overlays, srt, out, vertical=vertical, **kw)
 
     monkeypatch.setattr(pipeline, "render_window", spy)
-    clip = tmp_path / "c.jpg"
     from PIL import Image
-    Image.new("RGB", (320, 240), (10, 20, 30)).save(clip)
+    pictures = []
+    for n in range(PICTURES):
+        pictures.append(tmp_path / f"c{n}.jpg")
+        Image.new("RGB", (320, 240), (10, 20, 30 + n)).save(pictures[-1])
     calls = []
 
-    def find(query, words, used):  # one picture for the first shot, then nothing
+    def find(query, words, used):  # a few different pictures, then nothing
         calls.append(query)
-        return Clip(clip, "http://x/1", "a", 1e9, frozenset(words)) if len(calls) == 1 else None
+        return Clip(pictures[len(calls) - 1], "http://x/1", "a", 1e9, frozenset(words)) if len(calls) <= PICTURES else None
 
     out_dir, issues = run(tmp_path, FakeLLM(ANSWERS), FakeVoice(), find)
     shorts = [s for s in seen if s[0]]
     assert shorts and all(c is not None for _, clips, _ in shorts for c in clips)  # end card runs over a picture
     assert all(o.style != "card" or o.text == pipeline.END_CARD_TEXT for _, _, ovs in seen for o in ovs)
-    assert issues == []  # repeats are information, not a problem
     counts = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))["picture_fallbacks"]
-    assert counts["card"] == 0 and counts["reused"] + counts["any_earlier"] > 0
+    assert counts["card"] == 0 and counts["reused"] + counts["any_earlier"] > 5
+    assert any("fell back to a picture" in i.detail for i in issues)  # more than 5 repeats are reported
 
 
 def test_commons_preview_uses_the_standard_330_width():

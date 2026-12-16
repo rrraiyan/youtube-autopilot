@@ -253,7 +253,7 @@ def run_reels(tmp_path, answers, voice=None):
 
 def test_make_video_renders_reels_instead_of_shorts(tmp_path):
     out, issues, llm, voice, meta = run_reels(tmp_path, [*ANSWERS, pipeline_reels(3)])
-    assert [i for i in issues if not i.detail.endswith("no picture at all yet")] == []
+    assert [i for i in issues if not i.detail.endswith("no fitting picture was left")] == []
     names = sorted(p.name for p in out.glob("reel_*.mp4"))
     assert names == ["reel_1.mp4", "reel_2.mp4", "reel_3.mp4"] and not list(out.glob("short_*.mp4"))
     assert [o["role"] for o in meta["outputs"]] == ["long", "reel", "reel", "reel"] and meta["outputs"][2]["part"] == 2

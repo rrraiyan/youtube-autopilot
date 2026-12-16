@@ -2,6 +2,7 @@ import logging
 import hashlib
 import importlib
 import json
+import math
 import os
 import re
 import shutil
@@ -15,7 +16,7 @@ from typing import Callable
 
 import httpx
 
-from autopilot import captions, relevance, timeline as tl
+from autopilot import captions, relevance, scenes, timeline as tl
 from autopilot.checks import ffmpeg_exe, check_claims, check_facts, check_limits, check_media, check_policy, check_similarity
 from autopilot.llm import LLM
 from autopilot.models import Clip, Issue, Reel, Script, Source
@@ -29,6 +30,14 @@ from autopilot.voice import Voice, join_wavs, narrate, wav_seconds
 # find(visual_query, words_of_the_section, clip_files_already_used) -> a new clip, or None
 Finder = Callable[[str, set[str], set[str]], Clip | None]
 
+HOLD_LONG, HOLD_REEL = 4.5, 3.0  # the longest one picture may stay on screen, in seconds (data scenes are animated and exempt)
+MAX_USES = 2  # shots one picture may fill in a video; never two in a row
+MAX_FALLBACKS = 5  # more shots than this that fall back to a picture already shown or from the bank are reported as an issue
+BANK_MIN_QUERIES, BANK_MAX_QUERIES, BANK_MAX = 6, 10, 60
+BANK_PADDING = ("history", "photo", "illustration", "museum", "ruins", "diagram")
+BANK_CACHE_SECONDS = 7 * 24 * 3600
+MAX_OVERSHOOT = 1.0  # a data scene may end this many seconds after its own length; a longer span is split
+BEAT_COVER = 0.6  # a data scene needs at least this share of its length in the shots it takes over, else the beat is skipped
 TITLE_SECONDS = 3.0
 CALLOUT_SECONDS = 3.5
 END_CARD_TEXT = "Full story on the channel"
@@ -98,7 +107,7 @@ def make_video(
         return out_dir, render_package(
             out_dir, script, sources, voice, find, calls(), cache_dir / "voice", find_image, find_map=find_map, find_ai=find_ai, music=music,
             find_ai_reels=find_ai_reels, long_pacing=long_pacing, reel_pacing=reel_pacing,
-            reels_future=future, count_calls=calls,
+            reels_future=future, count_calls=calls, cache_dir=cache_dir,
         )
     finally:
         pool.shutdown(wait=True)  # never leave the writer running against a deleted folder
@@ -185,7 +194,12 @@ class _Footage:
 
     def __init__(
         self, find: Finder, find_image: Finder | None = None, find_map: Finder | None = None, find_ai: Finder | None = None,
+        bank: list[Clip] | None = None, vertical: bool = False,
     ):
+        self.bank = list(bank or [])  # the topic's picture bank: where the last-resort pictures come from
+        self.vertical = vertical
+        self.uses: dict[str, int] = {}  # shots each picture has filled
+        self.crops: dict[str, tuple | None] = {}  # the crop each picture had the first time
         self.find = find
         self.find_image = find_image or (lambda *args: None)
         self.find_map = find_map or (lambda *args: None)
@@ -198,7 +212,20 @@ class _Footage:
         self.weak = False  # whether the latest shot was a last resort
 
     def _remaining(self, clip: Clip) -> float:
-        return (clip.seconds or 10.0) - self.shown[clip.path.name]
+        return (clip.seconds or 10.0) - self.shown.get(clip.path.name, 0.0)
+
+    def _is_last(self, clip: Clip) -> bool:
+        return self.last is not None and self.last.path == clip.path
+
+    def _may_show(self, clip: Clip) -> bool:
+        """A picture is never shown right after itself, and at most MAX_USES times."""
+        return not self._is_last(clip) and self.uses.get(clip.path.name, 0) < MAX_USES
+
+    def _register(self, clip: Clip) -> None:
+        if clip.path.name not in self.shown:
+            self.clips.append(clip)  # credited once
+        self.shown.setdefault(clip.path.name, 0.0)
+        self.used.add(clip.path.name)
 
     # shortcut: a place word in a named description ("Pantheon Rome dome") must be in the picture's title or description words; local spellings ("Roma") and Commons categories don't count, so a right photo can be missed. Upgrade: add Commons categories or place aliases to the record words.
     @staticmethod
@@ -210,10 +237,10 @@ class _Footage:
             return False
         return len(clip.tags & strong) >= min(2, len(strong)) if strong else bool(clip.tags & words)
 
-    def _reuse(self, words: set[str], length: float, names: set[str]) -> tuple[Clip | None, int]:
+    def _reuse(self, words: set[str], length: float, names: set[str], pool: list[Clip] | None = None) -> tuple[Clip | None, int]:
         best, score = None, 0
-        for clip in self.clips:
-            if clip is self.last or self._remaining(clip) < length or not self._fits(clip, words, names):
+        for clip in self.clips if pool is None else pool:
+            if not self._may_show(clip) or self._remaining(clip) < length or not self._fits(clip, words, names):
                 continue
             overlap = len(clip.tags & words)
             if overlap > score:
@@ -228,6 +255,8 @@ class _Footage:
         clip = (finder or (self.find_image if photo else self.find))(query, (words - WEAK) or words, self.used)
         if clip is not None and finder is None and not self._fits(clip, words, names):
             return None  # the best the site had is about something else: better a map, AI picture or card
+        if clip is not None and not self._may_show(clip):
+            return None  # a map that is on screen now, or already shown twice
         if clip is not None:
             self.used.add(clip.path.name)
             if clip.path.name not in self.shown:  # a map may come back; it is credited once
@@ -259,8 +288,8 @@ class _Footage:
             clip = clip or self._new(query, words) or (ai_ok and self._new(query, words, finder=self.find_ai)) or None
             clip = clip or self._new(query, words, photo=True)
         clip = clip or old or self._new(fallback_query, words, names=names)
-        if clip is None and self.last is not None and self._remaining(self.last) >= length and names <= self.last.tags:
-            clip = self.last  # nothing new fits: let the current clip run on rather than cut to a card, unless it is not the named thing
+        if clip is None:
+            clip = self._reuse(words, length, names, self.bank)[0]  # a bank picture that fits is better than an AI picture or a repeat
         self.weak = False
         offset = None
         if clip is None:
@@ -271,12 +300,42 @@ class _Footage:
             self.fallbacks[kind] += 1
         if clip is None:  # d. the video has no picture at all yet
             return Shot(start, end, None)
+        self._register(clip)
         what = "map" if clip is map_clip else "photo" if clip.path.suffix.lower() in STILLS else "video"
-        shot = Shot(start, end, clip.path, self.shown[clip.path.name] if offset is None else offset, kind=what)
-        # a photo is shown once; a video clip's next part can be shown later
+        crop = self._crop(clip, query) if what == "photo" else None
+        shot = Shot(start, end, clip.path, self.shown[clip.path.name] if offset is None else offset, crop=crop, kind=what)
+        # a photo's first showing uses it up (it comes back only as a last resort, cropped differently); a video clip's next part can be shown later
         self.shown[clip.path.name] = clip.seconds if clip.path.suffix.lower() in STILLS else shot.offset + length
+        self.uses[clip.path.name] = self.uses.get(clip.path.name, 0) + 1
         self.last = clip
         return shot
+
+    def _crop(self, clip: Clip, text: str):
+        """The crop box of a photo: the part the picture check says shows `text` (else the centre, None). A second showing of the
+        same photo gets another box than the first."""
+        name = clip.path.name
+        if name not in self.crops:
+            self.crops[name] = relevance.focus(text, clip.path, self.vertical)
+            return self.crops[name]
+        return _another_crop(self.crops[name], self.vertical)
+
+    def data(self, start: float, end: float, beat: dict, size: tuple[int, int], out: Path) -> Shot | None:
+        """A data scene over a bank picture as one shot, or None when the beat cannot be drawn (the caller makes a normal shot)."""
+        text = " ".join(str(beat.get(k, "")) for k in ("title", "type"))
+        pool = [c for c in self.bank if c.path.suffix.lower() in STILLS and self._may_show(c)]
+        back = max(pool, key=lambda c: (len(c.tags & _words(text)), self.uses.get(c.path.name, 0) == 0), default=None)
+        try:
+            made = scenes.render(beat, back.path if back else None, size, out)
+        except Exception as e:  # a scene that cannot be drawn must not fail the video
+            logging.getLogger(__name__).warning("data scene skipped: %s: %s", type(e).__name__, e)
+            return None
+        if back is not None and made == back.path or not Path(made).exists():
+            return None  # the beat's data was unusable: scenes.render handed the picture back
+        if back is not None:
+            self._register(back)  # the darkened picture is on screen: credited, counted, and not repeated next
+            self.uses[back.path.name] = self.uses.get(back.path.name, 0) + 1
+            self.last = back
+        return Shot(start, end, Path(made), 0.0, kind="data")
 
     def _new_ai(self, query: str, words: set[str]) -> Clip | None:
         """An AI picture for the description without person words, when at least two strong words are left."""
@@ -287,15 +346,167 @@ class _Footage:
         return self._new(" ".join(kept) if len(_words(" ".join(kept)) - WEAK) >= 2 else " ".join(sorted(strong)), words, finder=self.find_ai)
 
     def _again(self, words: set[str], length: float) -> tuple[Clip | None, float | None, str]:
-        """An earlier clip shown again, never the one on screen just before: the most tag overlap first, then any.
-        A video continues at its unshown part when that is long enough, else restarts from 0."""
-        others = [c for c in self.clips if c is not self.last]
-        matching = [c for c in others if c.tags & words]
-        pool = matching or others or ([self.last] if self.last else [])
+        """A picture shown again, from the topic bank (earlier clips when there is no bank): never the one on screen just before,
+        never one already shown twice; one that matches the words first, then one not shown yet. A video continues at its unshown
+        part when that is long enough, else restarts from 0."""
+        pool = [c for c in (self.bank or self.clips) if self._may_show(c)]
         if not pool:
             return None, None, "card"
-        best = max(pool, key=lambda c: (len(c.tags & words), self._remaining(c)))
-        return best, (self.shown[best.path.name] if self._remaining(best) >= length else 0.0), "reused" if matching else "any_earlier"
+        best = max(pool, key=lambda c: (bool(c.tags & words), self.uses.get(c.path.name, 0) == 0, len(c.tags & words), self._remaining(c)))
+        return best, (self.shown.get(best.path.name, 0.0) if self._remaining(best) >= length else 0.0), "reused" if best.tags & words else "any_earlier"
+
+
+def _iou(a: tuple, b: tuple) -> float:
+    w = max(0.0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+    h = max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+    return w * h / (a[2] * a[3] + b[2] * b[3] - w * h)
+
+
+CROPS_WIDE = ((0.0, 0.0, 0.8, 0.8), (0.2, 0.0, 0.8, 0.8), (0.0, 0.2, 0.8, 0.8), (0.2, 0.2, 0.8, 0.8))
+CROPS_TALL = ((0.0, 0.0, 0.5, 1.0), (0.5, 0.0, 0.5, 1.0), (0.25, 0.0, 0.5, 1.0))  # for a vertical video: left, right, middle of a wide picture
+
+
+def _another_crop(first: tuple | None, vertical: bool) -> tuple:
+    """The crop box that overlaps `first` (None: the whole picture) least, so a picture shown again looks different."""
+    seen = first or (0.0, 0.0, 1.0, 1.0)
+    return min(CROPS_TALL if vertical else CROPS_WIDE, key=lambda box: _iou(box, seen))
+
+
+def bank_queries(topic: str, script: Script | None = None) -> list[str]:
+    """6 to 10 broad searches for a topic: the topic, then the script's section visual queries and headings, padded with generic angles."""
+    seen, queries = set(), []
+    candidates = [topic, *((s.visual_query for s in script.sections) if script else ()), *((s.heading for s in script.sections) if script else ())]
+    for q in candidates:
+        q = " ".join(q.split())
+        if q and q.lower() not in seen and not q.lower().startswith("map:"):
+            seen.add(q.lower())
+            queries.append(q)
+    for extra in BANK_PADDING:
+        if len(queries) >= BANK_MIN_QUERIES:
+            break
+        queries.append(f"{topic} {extra}")
+    return queries[:BANK_MAX_QUERIES]
+
+
+def _bank_file(cache_dir: Path, queries: list[str], sources: tuple[str, ...] = ()) -> Path:
+    """One file per set of searches and picture sources: another profile (other sources) never reuses this bank."""
+    return cache_dir / f"bank_{hashlib.sha1(chr(10).join([*queries, '|', *sources]).encode('utf-8')).hexdigest()}.json"
+
+
+def build_bank(topic: str, script: Script | None, find_image: Finder | None, cache_dir: Path | None = None) -> list[Clip]:
+    """The topic's picture bank: up to BANK_MAX photos from broad searches (the picture sources and picture check of find_image),
+    taken round by round so every search contributes. Saved under cache_dir so a re-render makes no searches; [] without a finder."""
+    if find_image is None:
+        return []
+    queries = bank_queries(topic, script)
+    saved = _bank_file(cache_dir, queries, tuple(getattr(find_image, "sources", ()))) if cache_dir else None  # image_finder names its sources
+    if saved is not None and saved.exists() and time.time() - saved.stat().st_mtime < BANK_CACHE_SECONDS:
+        try:
+            bank = [Clip(Path(c["path"]), c["page_url"], c["author"], c["seconds"], frozenset(c["tags"])) for c in json.loads(saved.read_text(encoding="utf-8"))]
+            if bank and all(c.path.exists() for c in bank):
+                return bank
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # unreadable or stale: search again
+    bank: list[Clip] = []
+    used: set[str] = set()
+    open_queries = list(queries)
+    for _ in range(BANK_MAX):  # rounds: ends at BANK_MAX pictures or when every search is dry
+        for q in list(open_queries):
+            if len(bank) >= BANK_MAX:
+                break
+            try:
+                clip = find_image(q, _words(q), used)
+            except Exception as e:  # one failed search must not lose the bank
+                logging.getLogger(__name__).warning("bank search %r failed: %s: %s", q, type(e).__name__, e)
+                clip = None
+            if clip is None:
+                open_queries.remove(q)  # nothing more from this search
+                continue
+            used.add(clip.path.name)
+            bank.append(clip)
+        if not open_queries or len(bank) >= BANK_MAX:
+            break
+    if saved is not None and bank:
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        part = saved.with_name(saved.name + f".{threading.get_ident()}.part")
+        part.write_text(json.dumps([
+            {"path": str(c.path), "page_url": c.page_url, "author": c.author, "seconds": c.seconds, "tags": sorted(c.tags)} for c in bank
+        ]), encoding="utf-8")
+        part.replace(saved)
+    return bank
+
+
+def cap_spans(spans: list[tuple[float, float]], cap: float) -> list[tuple[float, float]]:
+    """Cut every span longer than `cap` seconds into equal pieces that are at most `cap` (less one frame, for snapping)."""
+    out = []
+    for a, b in spans:
+        pieces = max(1, math.ceil((b - a) / (cap - 1 / tl.FPS)))
+        out += [(tl.snap(a + (b - a) * k / pieces), tl.snap(a + (b - a) * (k + 1) / pieces)) for k in range(pieces)]
+    return [(a, b) for a, b in out if b > a]
+
+
+def beat_slots(slots: int, beats: int) -> list[int]:
+    """The slot each beat starts at: spread evenly, never slot 0 (the heading or hook text sits there), so a beat with no slot after 0 is dropped."""
+    if slots < 2:
+        return []
+    return sorted({max(1, min(slots - 1, int((j + 1) * slots / (beats + 1)))) for j in range(beats)})
+
+
+def shots_for(
+    footage: "_Footage", spans: list[tuple[float, float]], beats: list[dict], size: tuple[int, int], folder: Path, tag: str,
+    picture: Callable[[float, float], Shot], hold: float,
+) -> list[Shot]:
+    """The shots of one section or reel: `spans` cut so no picture is held longer than `hold`, each beat's data scene taking
+    the slot it starts at and the following slots until it is covered. A beat that cannot be drawn leaves a normal picture shot."""
+    spans = cap_spans(spans, hold)  # a new list: shots_for may split a span in it
+    slots = beat_slots(len(spans), len(beats)) if beats else []
+    shots, i, b = [], 0, 0
+    while i < len(spans):
+        while b < len(slots) and slots[b] < i:
+            b += 1  # an earlier scene already covered this slot
+        if b < len(slots) and slots[b] == i:
+            beat, start, j = beats[b], spans[i][0], i
+            try:
+                need = scenes.duration(beat)
+            except (KeyError, TypeError, ValueError):
+                need = None  # a beat the scene code cannot read
+            if need:  # the span end nearest to the scene's own length, so it is not stretched over a frozen last frame
+                for k in range(i, len(spans)):
+                    if abs(spans[k][1] - start - need) < abs(spans[j][1] - start - need):
+                        j = k
+                    if spans[k][1] - start >= need:
+                        break
+            end = spans[j][1]
+            cut = tl.snap(start + need) if need and end - start - need > MAX_OVERSHOOT else None
+            if cut is not None and cut <= spans[j][0]:
+                cut = None
+            shot = None
+            if need and (cut or end) - start >= BEAT_COVER * need:
+                shot = footage.data(start, cut or end, beat, size, folder / f"{tag}_beat{b}.mp4")
+            if shot is not None and cut is not None:
+                spans[j:j + 1] = [(spans[j][0], cut), (cut, end)]  # the rest of that span becomes a normal picture shot
+            b += 1
+            if shot is not None:
+                shots.append(shot)
+                i = j + 1
+                continue
+        shots.append(picture(*spans[i]))
+        i += 1
+    return shots
+
+
+def _without_data(shots: list[Shot]) -> list[Shot]:
+    """The shots with every data scene replaced by the picture of the nearest other shot (the one before first); a plain background when there is none."""
+    plain = [i for i, s in enumerate(shots) if s.kind != "data" and s.clip is not None]
+    out = []
+    for i, s in enumerate(shots):
+        if s.kind == "data" and plain:
+            n = shots[min(plain, key=lambda k: (abs(k - i), k > i))]
+            s = replace(s, clip=n.clip, offset=n.offset, crop=n.crop, kind=n.kind, description=n.description)
+        elif s.kind == "data":
+            s = replace(s, clip=None, offset=0.0, kind="")
+        out.append(s)
+    return out
 
 
 def _window(items, start: float, end: float):
@@ -446,7 +657,7 @@ def _check(stop: threading.Event | None) -> None:
 def _render_reels(
     reels: list[Reel], work: Path, out_dir: Path, voice: Voice, voice_cache: Path | None, find: Finder,
     find_image: Finder | None, find_map: Finder | None, find_ai: Finder | None, music: Path | None, pacing: tl.Pacing,
-    stop: threading.Event | None = None,
+    stop: threading.Event | None = None, bank: list[Clip] | None = None,
 ) -> MadeReels:
     """Every reel as its own 9:16 video. All reels are voiced together (one TTS call per voice engine), then split by sentence."""
     folder = work / "reels"
@@ -461,11 +672,15 @@ def _render_reels(
     narration, _ = _finish_audio(narration, folder, music)
     spoken, bounds = tl.layout(narrated.lengths, texts, narrated.words)
     bounds = [(tl.snap(a), tl.snap(b)) for a, b in bounds]
-    footage = _Footage(find, find_image, find_map, find_ai)
+    footage = _Footage(find, find_image, find_map, find_ai, bank, vertical=True)
     outputs, jobs = [], []
     for n, (reel, (a, b)) in enumerate(zip(reels, bounds)):
         mine = [s for s in spoken if s.section == n]
-        shots = _tile(_window([_reel_shot(footage, reel, mine, x, y) for x, y in tl.plan_shots(mine, a, b, pacing)], a, b))
+        picked = shots_for(
+            footage, tl.plan_shots(mine, a, b, pacing), reel.beats, (1080, 1920), folder / "scenes", f"reel{n}",
+            lambda x, y: _reel_shot(footage, reel, mine, x, y), HOLD_REEL,
+        )
+        shots = _tile(_window(picked, a, b))
         length = b - a
         overlays = [
             Overlay(0.0, shots[0].end, reel.hook, "title"),  # the hook over the first picture
@@ -489,11 +704,13 @@ def render_package(
     find_map: Finder | None = None, find_ai: Finder | None = None, music: Path | None = None,
     find_ai_reels: Finder | None = None, long_pacing: tl.Pacing = tl.LONG, reel_pacing: tl.Pacing = tl.REEL,
     reels_failed: str = "", reels_future: Future | None = None, count_calls: Callable[[], int] | None = None,
+    cache_dir: Path | None = None,
 ) -> list[Issue]:
     _clear_outputs(out_dir)
     relevance.reset_stats()
     work = out_dir / "work"
     work.mkdir(parents=True)
+    bank = build_bank(script.topic, script, find_image, cache_dir)  # before any shot is chosen; the reels use it too
     branch_seconds = [0.0]
     stop, long_voiced = threading.Event(), threading.Event()
     failure = [reels_failed]
@@ -513,7 +730,7 @@ def render_package(
             long_voiced.wait()  # the long video gets the voice first: if the quota runs out, the reels fall back, not the long video
             _check(stop)
             # a shared find_ai is then used from two threads (its limit can be exceeded by one); __main__ always passes separate finders
-            return _render_reels(script.reels, work, out_dir, voice, voice_cache, find, find_image, find_map, find_ai_reels or find_ai, music, reel_pacing, stop)
+            return _render_reels(script.reels, work, out_dir, voice, voice_cache, find, find_image, find_map, find_ai_reels or find_ai, music, reel_pacing, stop, bank)
         except BaseException as e:  # voice, pictures or ffmpeg failed: a run never ends without vertical videos
             print(f"Reels failed, cutting Shorts from the long video instead: {type(e).__name__}: {e}")
             for stale in out_dir.glob("reel_*.mp4"):
@@ -541,13 +758,13 @@ def render_package(
         bounds = [(tl.snap(a), tl.snap(b)) for a, b in bounds]
 
         # 2. Shots and on-screen text for the whole video
-        footage = _Footage(find, find_image, find_map, find_ai)
+        footage = _Footage(find, find_image, find_map, find_ai, bank)
         shots: list[Shot] = []
         overlays = [Overlay(0.0, TITLE_SECONDS, script.title, "title")]
         for n, (section, (a, b)) in enumerate(zip(script.sections, bounds)):
             mine = [s for s in spoken if s.section == n]
-            section_shots = []
-            for x, y in tl.plan_shots(mine, a, b, long_pacing):
+
+            def picture(x: float, y: float) -> Shot:
                 # the sentences that start inside the shot, or the one still being spoken when it starts
                 inside = [i for i, s in enumerate(mine) if x <= s.start < y] or [
                     max((i for i, s in enumerate(mine) if s.start <= x), default=0)
@@ -562,13 +779,17 @@ def render_package(
                 ai_ok = bool(section.shots) and _ai_ok(described)  # only the model's own lower-case scene descriptions
                 said = " ".join(mine[i].text for i in inside)
                 shot = footage.shot(x, y, described, section.visual_query, _words(described) or _words(said), named, ai_ok)
-                section_shots.append(shot)
                 if footage.weak and section.heading.strip() and x >= a + TITLE_SECONDS:  # the heading as text over the picture
                     overlays.append(Overlay(x, y, section.heading, "title"))
+                return shot
+
+            section_shots = shots_for(footage, tl.plan_shots(mine, a, b, long_pacing), section.beats, (1920, 1080), work / "scenes", f"s{n}", picture, HOLD_LONG)
             shots += section_shots
             if n > 0 and section.heading.strip():
                 overlays.append(Overlay(a, a + TITLE_SECONDS, section.heading, "title"))
-            for shot in section_shots:  # at most one number per shot, never over a title
+            for shot in section_shots:  # at most one number per shot, never over a title or a data scene
+                if shot.kind == "data":
+                    continue
                 for s in mine:
                     text = tl.callout(s.text)
                     if text and shot.start <= s.start < shot.end and s.start >= a + TITLE_SECONDS:
@@ -622,12 +843,13 @@ def render_package(
         hook = script.thumbnail_text.strip() or script.title
         starts: dict[int, int] = {}
         short_jobs, short_files = [], []
+        portrait = _without_data(shots)  # a 16:9 chart centre-cropped to 9:16 loses most of the chart
         for span in tl.short_spans(spoken, bounds, script.shorts):
             starts[span.section] = starts.get(span.section, 0) + 1
             suffix = "" if starts[span.section] == 1 else f"_{chr(96 + starts[span.section])}"  # a second Short in a section: _b
             name = f"short_{span.section}{suffix}.mp4"
             speech = span.end - span.start
-            inside = _window(shots, span.start, span.end)
+            inside = _window(portrait, span.start, span.end)
             closing = inside[-1]  # the end text sits over the last picture running on
             short_shots = _tile(inside + [replace(closing, start=speech, end=speech + tl.END_CARD, offset=closing.offset + closing.end - closing.start)])
             short_overlays = [
@@ -649,7 +871,10 @@ def render_package(
     defects = list(issues)  # a plain-card note alone leaves nothing to inspect in the work folder
     if fallbacks["card"]:
         cards = fallbacks["card"]
-        issues.append(Issue("media", f"{cards} shot(s) are plain cards: the video has no picture at all yet"))
+        issues.append(Issue("media", f"{cards} shot(s) are plain cards: no fitting picture was left"))
+    fell_back = fallbacks["reused"] + fallbacks["any_earlier"]
+    if fell_back > MAX_FALLBACKS:
+        issues.append(Issue("media", f"{fell_back} shots fell back to a picture from the topic bank (at most {MAX_FALLBACKS} is fine): the searches found too few fitting pictures"))
     write_package(
         out_dir, script, sources, clips, issues, count_calls() if count_calls else llm_calls, outputs, used_music, fallbacks, {**relevance.STATS, **relevance.status()},
         voice=voice_info, extra={"reels": reel_meta},

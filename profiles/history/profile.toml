@@ -21,6 +21,8 @@ concept = true
 count = 3  # exactly three reels
 
 [visuals]
+# 16 Dec: owner: nothing written over the pictures except subtitles, charts and diagrams (the Part N/M badge stays)
+text_overlays = false
 max_ai_images = 50
 max_ai_reel_images = 30
 ai_style = "photographic, documentary photo, photo-real, natural light, no text, no watermark"

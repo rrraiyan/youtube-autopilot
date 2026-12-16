@@ -292,9 +292,10 @@ def test_voice_slot_engine_is_recorded_in_metadata(tmp_path):
 
     gemini = FakeTTS("gemini-3.8-flash-tts")
     out_dir, issues = run(tmp_path, FakeLLM(ANSWERS), VoiceSlot([gemini], None, align=fake_align()))
-    assert NOPIC(issues) == [] and gemini.calls >= 1  # one call per chunk of up to 900 words, never one per sentence
+    assert NOPIC(issues) == [] and gemini.calls >= 1  # one call per chunk of up to 450 words, never one per sentence
     meta = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))
-    assert meta["voice"] == {"engine": "gemini-3.8-flash-tts", "voice": "Charon", "calls": gemini.calls}
+    pace = meta["voice"].pop("pace")  # the pace per section, before and after the evening-out
+    assert meta["voice"] == {"engine": "gemini-3.8-flash-tts", "voice": "Charon", "calls": gemini.calls} and pace["target_wpm"] > 0
 
 
 def test_whole_video_falls_back_to_the_next_engine_in_metadata(tmp_path):

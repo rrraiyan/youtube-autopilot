@@ -543,7 +543,7 @@ def test_stock_search_is_tried_before_archive_video(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli, "pexels_candidates", lambda *a: [])
     asked = []
-    monkeypatch.setattr(archives, "archive_video_finder", lambda cache, client: lambda q, w, u: asked.append(q) or "archive clip")
+    monkeypatch.setattr(archives, "archive_video_finder", lambda cache, client: lambda q, w, u, tall=None: asked.append(q) or "archive clip")
     find = cli.choose_finder({"PEXELS_API_KEY": "k"}, tmp_path, httpx.Client())
     assert find("roman aqueduct", {"roman"}, set()) == "archive clip" and asked == ["roman aqueduct"]
 

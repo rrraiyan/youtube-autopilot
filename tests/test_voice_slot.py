@@ -8,7 +8,7 @@ import pytest
 from autopilot.align import Alignment, SentenceTimes, Word, spread_words
 from autopilot import voice as voice_module
 from autopilot.align import align_words
-from autopilot.voice import GeminiVoice, quiet_point, VoiceError, VoiceSlot, cache_key, chunk_text, make_chunks, voice_sentences, wav_seconds
+from autopilot.voice import CHUNK_WORDS, Narration, even_pace, GeminiVoice, quiet_point, VoiceError, VoiceSlot, cache_key, chunk_text, make_chunks, voice_sentences, wav_seconds
 
 
 def write_wav(path, seconds):
@@ -80,7 +80,9 @@ def test_one_call_voices_the_script_and_each_sentence_gets_its_own_file(tmp_path
     a = FakeTTS("model-a")
     slot = VoiceSlot([a], None, align=fake_align())
     out = slot.voice_script(TEXTS, tmp_path, None)
-    assert a.calls == 1 and out.info() == {"engine": "model-a", "voice": "Charon", "calls": 1}
+    info = out.info()
+    assert a.calls == 1 and {k: info[k] for k in ("engine", "voice", "calls")} == {"engine": "model-a", "voice": "Charon", "calls": 1}
+    assert info["pace"]["target_wpm"] == 200 and set(info["pace"]["before"]) == {0, 1, 2}  # 0.3 s a word, already even
     assert [len(p) for p in out.paths] == [2, 1, 1]
     assert out.lengths[0][0] == pytest.approx(0.9, abs=0.02)  # three words of 0.3 s, no air in the fake recording
     assert [w.text for w in out.words[0][0]] == ["One", "two", "three."]
@@ -213,7 +215,7 @@ def test_a_voice_that_drops_the_last_tenth_is_caught_even_though_the_whole_chunk
     heard = heard_words(skip_from=810)  # last 90 of 900 words never spoken
     full = align_words(LONG[0], heard)
     assert full.ratio >= 0.85  # the old check would have accepted this
-    slot = VoiceSlot([a], None, align=lambda path, lines: align_words(lines, heard))
+    slot = VoiceSlot([a], None, align=lambda path, lines: align_words(lines, heard), cap=900)  # one 900-word take
     out = slot.voice_script(LONG, tmp_path, None)  # the only engine: kept as the last resort, but the loss is named
     assert len(out.issues) == 10
 
@@ -221,7 +223,7 @@ def test_a_voice_that_drops_the_last_tenth_is_caught_even_though_the_whole_chunk
 def test_missing_sentences_become_issues_when_nothing_else_can_voice_the_script(tmp_path):
     a = FakeTTS("model-a")
     heard = heard_words(skip_from=810)
-    slot = VoiceSlot([a], None, align=lambda path, lines: align_words(lines, heard))
+    slot = VoiceSlot([a], None, align=lambda path, lines: align_words(lines, heard), cap=900)  # one 900-word take
     out = slot._gemini_script(a, LONG, tmp_path, None, True)  # the last engine, no Kokoro behind it: keep the audio, name what is lost
     assert len(out.issues) == 10 and "Sentence 99" in out.issues[-1]
 
@@ -307,3 +309,56 @@ def array_of(rate, seconds, amplitude):
     import struct
 
     return struct.pack("<h", amplitude) * round(rate * seconds)
+
+
+# ---- steady pace: sections are stretched to the median pace ----
+
+def pace_narration(tmp_path, specs):
+    """specs: per section (words, seconds) of one sentence each; the WAV is a tone so ffmpeg has sound to stretch."""
+    out = Narration()
+    for n, (count, seconds) in enumerate(specs):
+        path = tmp_path / f"s{n}_0.wav"
+        write_wav(path, seconds)
+        out.paths.append([path])
+        out.lengths.append([seconds])
+        out.words.append([spread_words(" ".join(["w"] * count), 0.0, seconds)])
+    return out
+
+
+def test_chunk_cap_is_450_words():
+    assert CHUNK_WORDS == 450
+    lines = [["w " * 100 + "end."] for _ in range(6)]  # six sections of 101 words
+    assert [len(c) for c in make_chunks(lines)] == [4, 2]
+
+
+def test_slow_section_is_sped_up_and_word_times_shrink(tmp_path):
+    # 10 words/s, 10 w/s, 8.4 w/s (slow): median 10 -> factor 1.19 clamps to 1.12? use 9 w/s -> factor 1.11
+    out = pace_narration(tmp_path, [(100, 10.0), (100, 10.0), (100, 11.1)])
+    old_end = out.words[2][0][-1].end
+    even_pace(out)
+    f = (100 / 10.0) / (100 / 11.1)
+    assert out.lengths[2][0] == pytest.approx(11.1 / f) and out.lengths[0][0] == 10.0
+    assert out.words[2][0][-1].end == pytest.approx(old_end / f)
+    assert wav_seconds(out.paths[2][0]) == pytest.approx(11.1 / f, abs=0.05)
+    assert out.pace["target_wpm"] == 600 and out.pace["after"][2] == 600 and out.pace["before"][2] < 600
+    assert "pace" in out.info()
+
+
+def test_section_within_four_percent_is_untouched(tmp_path):
+    out = pace_narration(tmp_path, [(100, 10.0), (100, 10.0), (100, 10.3)])
+    even_pace(out)
+    assert out.lengths[2][0] == 10.3 and wav_seconds(out.paths[2][0]) == pytest.approx(10.3, abs=0.001)
+
+
+def test_pace_change_is_clamped(tmp_path):
+    out = pace_narration(tmp_path, [(100, 10.0), (100, 10.0), (100, 20.0)])
+    even_pace(out)
+    assert out.lengths[2][0] == pytest.approx(20.0 / 1.12)
+
+
+def test_ffmpeg_failure_keeps_the_original(tmp_path, monkeypatch, capsys):
+    out = pace_narration(tmp_path, [(100, 10.0), (100, 10.0), (100, 12.0)])
+    monkeypatch.setattr(voice_module, "_stretch_wav", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
+    even_pace(out)
+    assert out.lengths[2][0] == 12.0 and wav_seconds(out.paths[2][0]) == pytest.approx(12.0, abs=0.001)
+    assert "Voice pace: section 2 left as is (boom)" in capsys.readouterr().out

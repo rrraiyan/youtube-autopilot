@@ -1,6 +1,7 @@
 import logging
 import hashlib
 import importlib
+import inspect
 import json
 import math
 import os
@@ -16,8 +17,10 @@ from typing import Callable
 
 import httpx
 
-from autopilot import captions, relevance, scenes, timeline as tl
+from autopilot import calllog, captions, relevance, scenes, timeline as tl
 from autopilot.checks import ffmpeg_exe, check_claims, check_facts, check_limits, check_media, check_policy, check_similarity
+from autopilot.footage import shape_rank
+from autopilot.judge import GOOD, WEAK, PictureJudge, direct_pictures
 from autopilot.llm import LLM
 from autopilot.models import Clip, Issue, Reel, Script, Source
 from autopilot.package import shots_json, slugify, write_package
@@ -30,12 +33,15 @@ from autopilot.voice import Voice, join_wavs, narrate, wav_seconds
 # find(visual_query, words_of_the_section, clip_files_already_used) -> a new clip, or None
 Finder = Callable[[str, set[str], set[str]], Clip | None]
 
+MIN_PHRASE_SHOT = 1.6  # a phrase said faster than this shares the picture of the phrase before it
 HOLD_LONG, HOLD_REEL = 4.5, 3.0  # the longest one picture may stay on screen, in seconds (data scenes are animated and exempt)
 MAX_USES = 2  # shots one picture may fill in a video; never two in a row
 MAX_FALLBACKS = 5  # more shots than this that fall back to a picture already shown or from the bank are reported as an issue
 BANK_MIN_QUERIES, BANK_MAX_QUERIES, BANK_MAX = 6, 10, 60
 BANK_PADDING = ("history", "photo", "illustration", "museum", "ruins", "diagram")
 BANK_CACHE_SECONDS = 7 * 24 * 3600
+BANK_TRIES = 6  # bank pictures looked at, best first, for the picture check before the bank is given up on
+CANDIDATES = 4  # fresh pictures offered to the judge when it has sent one back
 MAX_OVERSHOOT = 1.0  # a data scene may end this many seconds after its own length; a longer span is split
 BEAT_COVER = 0.6  # a data scene needs at least this share of its length in the shots it takes over, else the beat is skipped
 TITLE_SECONDS = 3.0
@@ -57,7 +63,7 @@ def _earlier_narrations(out_root: Path, out_dir: Path) -> list[str]:
 
 def _clear_outputs(out_dir: Path) -> None:
     shutil.rmtree(out_dir / "work", ignore_errors=True)
-    for stale in (out_dir / "video.mp4", out_dir / "issues.json", out_dir / "metadata.json", out_dir / "shots.json", *out_dir.glob("short_*.mp4"), *out_dir.glob("reel_*.mp4"), *out_dir.glob("*.moves.json")):
+    for stale in (out_dir / "video.mp4", out_dir / "issues.json", out_dir / "metadata.json", out_dir / "shots.json", out_dir / "credits.txt", out_dir / "pictures.json", out_dir / "model_calls.json", *out_dir.glob("short_*.mp4"), *out_dir.glob("reel_*.mp4"), *out_dir.glob("*.moves.json")):
         stale.unlink(missing_ok=True)
 
 
@@ -73,23 +79,31 @@ def make_video(
     writer: LLM | None = None, find_map: Finder | None = None, find_ai: Finder | None = None, music: Path | None = None,
     reels: bool = False, find_ai_reels: Finder | None = None,
     long_pacing: tl.Pacing = tl.LONG, reel_pacing: tl.Pacing = tl.REEL, concept: bool = False,
-    reel_count: int | None = None,
+    reel_count: int | None = None, text_overlays: bool = True, judge: PictureJudge | None = None, director: bool = False,
 ) -> tuple[Path, list[Issue]]:
     out_dir = out_root / slugify(topic)
     _clear_outputs(out_dir)
     writer = writer or llm  # the model that writes and edits the script; None means the same one as the small checks
 
+    calllog.step("Research: planning the questions")
     questions = research_plan(topic, playbook, llm)
+    calllog.step("Research: reading the sources")
     sources = fetch_sources(topic, urls, cache_dir, client, questions)
+    print(f"Sources: {len(sources)}")
     plan, beats = None, []
     if concept:  # fix the hook, the open question, three reveals and the data beats before writing
+        calllog.step("Script: planning the concept (writer model)")
         try:
             plan, beats = plan_concept(topic, sources, playbook, writer, questions)
         except ValueError as e:  # a failed concept is not worth losing the video over: write without one
             logging.getLogger(__name__).warning("%s; writing the script without a concept", e)
+    calllog.step("Script: writing (writer model)")
     script = write_script(topic, sources, playbook, writer, questions, concept=plan, plan=beats)
+    calllog.step("Script: edit pass (writer model)")
     script = edit_script(script, passages(sources, questions), playbook, writer, sources)
-    calls = lambda: llm.calls + (writer.calls if writer is not llm else 0)  # separate counters: no double counting
+    calllog.step("Script: checking claims, similarity, limits, facts and policy")
+    # shortcut: with providers.build_models the cheap and writer chains share models, so a shared model's calls count twice here (metadata only)
+    calls = lambda: llm.calls + (writer.calls if writer is not llm else 0)
     # shortcut: compares only against packages still in out/, which is empty on every cloud run; real history arrives with Phase 3 storage
     issues = [
         *check_claims(script, sources),
@@ -101,17 +115,67 @@ def make_video(
     if issues:
         write_package(out_dir, script, sources, [], issues, calls())
         return out_dir, issues
+    avoid: dict[str, list[str]] = {}  # picture description -> things its words could wrongly bring up
+    if director:  # one cheap-model call: better picture descriptions for the long video
+        calllog.step("Pictures: the director describes a picture for every spoken phrase")
+        _direct_sections(script, llm, avoid)
+        print(f"Picture director: {sum(len(s.shots) for s in script.sections)} phrase descriptions, {len(avoid)} with things to avoid")
     pool, future = ThreadPoolExecutor(max_workers=1), None
     if reels:  # one more writer call, only for a script that passed every check; it runs beside the long video's voice and pictures
-        future = pool.submit(write_reels, script, playbook, writer, reel_count)
+        future = pool.submit(_write_reels, script, playbook, writer, reel_count, llm if director else None, avoid)
     try:
         return out_dir, render_package(
             out_dir, script, sources, voice, find, calls(), cache_dir / "voice", find_image, find_map=find_map, find_ai=find_ai, music=music,
             find_ai_reels=find_ai_reels, long_pacing=long_pacing, reel_pacing=reel_pacing,
-            reels_future=future, count_calls=calls, cache_dir=cache_dir,
+            reels_future=future, count_calls=calls, cache_dir=cache_dir, text_overlays=text_overlays, judge=judge, avoid=avoid,
         )
     finally:
         pool.shutdown(wait=True)  # never leave the writer running against a deleted folder
+
+
+def _add_avoid(avoid: dict[str, list[str]], more: dict[str, list[str]]) -> None:
+    for k, v in more.items():
+        avoid[k] = [*avoid.get(k, []), *(t for t in v if t not in avoid.get(k, []))]
+
+
+def _phrase_shots(section) -> tuple[list[str], list[str]]:
+    """(every phrase of the section's narration, its picture description): the description of the phrase itself when
+    section.shots has one per phrase (the director wrote them), else its sentence's; the sentence's key words when there is none."""
+    lines = tl.split_sentences(section.narration)
+    texts, drafts = [], []
+    for j, line in enumerate(lines):
+        draft = section.shots[min(len(section.shots) - 1, j * len(section.shots) // len(lines))] if section.shots else _keywords(line)
+        for _, text in tl.phrases(line):
+            texts.append(text)
+            drafts.append(draft)
+    if section.shots and len(section.shots) == len(texts):
+        drafts = list(section.shots)
+    return texts, drafts
+
+
+def _direct_sections(script: Script, llm: LLM, avoid: dict[str, list[str]]) -> None:
+    """The picture director for the long video: one description for every spoken phrase (a sentence's draft is its hint), so the
+    picture changes when the narration moves on to the next thing (16 Dec: one picture per sentence lagged behind). Replaces
+    section.shots with the phrase descriptions when its reply is usable; adds what their words could wrongly bring up to `avoid`."""
+    sections = [s for s in script.sections if s.narration.strip()]
+    groups = [_phrase_shots(s) for s in sections]
+    found, more = direct_pictures(script.topic, groups, llm)
+    for section, shots, (texts, _) in zip(sections, found, groups):
+        if len(shots) == len(texts):
+            section.shots = list(shots)
+    _add_avoid(avoid, more)
+
+
+def _write_reels(script: Script, playbook: str, writer: LLM, count: int | None, llm: LLM | None, avoid: dict[str, list[str]]) -> list[Reel]:
+    """write_reels, then (with an `llm`) the picture director for the reels' shots: all reels in one call."""
+    reels = write_reels(script, playbook, writer, count)
+    if llm is not None:
+        shown = [r for r in reels if r.shots]
+        found, more = direct_pictures(script.topic, [(tl.split_sentences(r.spoken()), r.shots) for r in shown], llm)
+        for reel, shots in zip(shown, found):
+            reel.shots = list(shots)
+        _add_avoid(avoid, more)
+    return reels
 
 
 def render_jobs(jobs: list[tuple[tuple, dict]]) -> None:
@@ -183,6 +247,67 @@ def _keywords(text: str, count: int = 3) -> str:
     return " ".join(w for _, w in ranked[:count])
 
 
+def _accepts(finder, name: str) -> bool:
+    """Whether a finder takes an optional keyword such as tall= or avoid= (old finders and test fakes may not)."""
+    try:
+        params = inspect.signature(finder).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == name or p.kind is p.VAR_KEYWORD for p in params)
+
+
+def _accepts_tall(finder) -> bool:
+    return _accepts(finder, "tall")
+
+
+_still_sizes: dict[str, tuple[int, int]] = {}
+
+
+def _still_size(path: Path) -> tuple[int, int]:
+    """(width, height) of a picture file, read from its header once; (0, 0) when unreadable."""
+    key = str(path)
+    if key not in _still_sizes:
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                _still_sizes[key] = im.size
+        except Exception:
+            _still_sizes[key] = (0, 0)
+    return _still_sizes[key]
+
+
+@dataclass
+class _Pick:
+    """What the picture judge needs to know about one chosen shot."""
+    shot: Shot
+    description: str  # what the shot was searched for
+    said: str  # the sentence(s) spoken during it
+    avoid: tuple
+    words: set
+    names: set
+    named: bool
+    kind: str = ""  # the last-resort kind it counted in ("reused", "any_earlier"), or ""
+    sentence: str = ""  # the whole sentence `said` is part of ("" when `said` is whole sentences)
+    source: str = ""  # how the picture was found, for pictures.json
+    score: int | None = None  # the judge's score of the first picture (1..5), None when not judged
+    reason: str = ""  # the judge's reason for that score
+    changed: str = ""  # how the judge replaced the picture, "" when it was kept
+    first: str = ""  # the picture first chosen, when the judge replaced it
+
+
+def _picture_rows(picks: list[_Pick], file: str, offset: float = 0.0) -> list[dict]:
+    """pictures.json rows: for every picture shot, what was said, what was searched, how the picture was found, the judge's
+    score and what it changed, so a weak picture can be traced to its cause."""
+    return [{
+        "file": file, "start": round(p.shot.start - offset, 2), "end": round(p.shot.end - offset, 2),
+        "said": p.said, **({"sentence": p.sentence} if p.sentence and p.sentence != p.said else {}),
+        "searched": p.description, **({"avoid": list(p.avoid)} if p.avoid else {}),
+        "found_by": p.source, "picture": p.shot.clip.name if p.shot.clip else None,
+        **({"judge_score": p.score, "judge_reason": p.reason} if p.score is not None else {}),
+        **({"replaced": p.changed, "first_picture": p.first} if p.changed else {}),
+    } for p in sorted(picks, key=lambda p: p.shot.start)]
+
+
 class _Footage:
     """Chooses a clip for every shot so the pictures follow what is being said.
 
@@ -195,8 +320,12 @@ class _Footage:
 
     def __init__(
         self, find: Finder, find_image: Finder | None = None, find_map: Finder | None = None, find_ai: Finder | None = None,
-        bank: list[Clip] | None = None, vertical: bool = False,
+        bank: list[Clip] | None = None, vertical: bool = False, avoid: dict[str, list[str]] | None = None,
     ):
+        self.avoid = {} if avoid is None else avoid  # description -> things its words could wrongly bring up (shared, filled by the director)
+        self.log: list[_Pick] = []  # every picture shot chosen, for the judge
+        self.passed: set[str] = set()  # picture files the judge accepted
+        self.rejected: set[str] = set()  # picture files the judge sent back: never shown again in this video
         self.bank = list(bank or [])  # the topic's picture bank: where the last-resort pictures come from
         self.vertical = vertical
         self.uses: dict[str, int] = {}  # shots each picture has filled
@@ -220,7 +349,11 @@ class _Footage:
 
     def _may_show(self, clip: Clip) -> bool:
         """A picture is never shown right after itself, and at most MAX_USES times."""
-        return not self._is_last(clip) and self.uses.get(clip.path.name, 0) < MAX_USES
+        return not self._is_last(clip) and self.uses.get(clip.path.name, 0) < MAX_USES and clip.path.name not in self.rejected
+
+    def credited(self) -> list[Clip]:
+        """The clips for the credits: every one shown, without a picture the judge sent back that is no longer on screen."""
+        return [c for c in self.clips if not (c.path.name in self.rejected and self.uses.get(c.path.name, 0) == 0)]
 
     def _register(self, clip: Clip) -> None:
         if clip.path.name not in self.shown:
@@ -239,27 +372,44 @@ class _Footage:
         return len(clip.tags & strong) >= min(2, len(strong)) if strong else bool(clip.tags & words)
 
     def _reuse(self, words: set[str], length: float, names: set[str], pool: list[Clip] | None = None) -> tuple[Clip | None, int]:
-        best, score = None, 0
+        best, score, best_shape = None, 0, 2
         for clip in self.clips if pool is None else pool:
             if not self._may_show(clip) or self._remaining(clip) < length or not self._fits(clip, words, names):
                 continue
             overlap = len(clip.tags & words)
-            if overlap > score:
-                best, score = clip, overlap
+            shape = shape_rank(*_still_size(clip.path), True if self.vertical else None) if clip.path.suffix.lower() in STILLS else 1
+            if overlap > score or (best is not None and overlap == score and shape < best_shape):  # ties go to the frame's shape
+                best, score, best_shape = clip, overlap, shape
         return best, score
 
-    def _new(
+    def _find(
         self, query: str, words: set[str], photo: bool = False, finder: Finder | None = None, names: set[str] = frozenset(),
+        used: set[str] | None = None, avoid: tuple = (), allow: Callable[[Clip], bool] | None = None,
     ) -> Clip | None:
+        """The best new picture for a query, not yet counted as used (`_new` does that). `used` replaces the pictures to skip;
+        `allow` replaces the "not right after itself, at most MAX_USES" test."""
         if not query.strip():
             return None
-        clip = (finder or (self.find_image if photo else self.find))(query, (words - WEAK) or words, self.used)
+        search = finder or (self.find_image if photo else self.find)
+        # 16 Dec: the shape preference made the long video worse (a less fitting landscape picture beat a better portrait one), so
+        # only the reels ask for their shape; the long video takes the most fitting picture whatever its shape
+        extra = {"tall": True} if self.vertical and finder is None and _accepts_tall(search) else {}
+        if finder is None and avoid and _accepts(search, "avoid"):
+            extra["avoid"] = avoid
+        clip = search(query, (words - WEAK) or words, self.used if used is None else used, **extra)
         if clip is not None and finder is None and not self._fits(clip, words, names):
             return None  # the best the site had is about something else: better a map, AI picture or card
         if clip is not None and finder is not None and finder is self.find_ai and relevance.shows_text(query, clip.path):
             return None  # an AI picture with writing or a watermark in it is simply not used
-        if clip is not None and not self._may_show(clip):
+        if clip is not None and not (allow or self._may_show)(clip):
             return None  # a map that is on screen now, or already shown twice
+        return clip
+
+    def _new(
+        self, query: str, words: set[str], photo: bool = False, finder: Finder | None = None, names: set[str] = frozenset(),
+        avoid: tuple = (),
+    ) -> Clip | None:
+        clip = self._find(query, words, photo, finder, names, avoid=avoid)
         if clip is not None:
             self.used.add(clip.path.name)
             if clip.path.name not in self.shown:  # a map may come back; it is credited once
@@ -267,13 +417,26 @@ class _Footage:
             self.shown[clip.path.name] = 0.0
         return clip
 
+    def _bank_fit(self, words: set[str], length: float, names: set[str], query: str, avoid: tuple) -> Clip | None:
+        """A bank picture that shares strong words with the description and also passes the picture check for it (and its avoid
+        terms); the best few are looked at, then the bank is given up on."""
+        pool = list(self.bank)
+        for _ in range(BANK_TRIES):
+            clip, _score = self._reuse(words, length, names, pool)
+            if clip is None or relevance.clears(query, clip.path, avoid):
+                return clip
+            pool.remove(clip)
+        return None
+
     def shot(
         self, start: float, end: float, query: str, fallback_query: str, words: set[str], named: bool | None = None,
-        ai_ok: bool = False,
+        ai_ok: bool = False, said: str = "", sentence: str = "",
     ) -> Shot:
         """A map for "map: Egypt"; a named thing ("Gatun Lake") first as a real photo; a general scene as a stock clip,
         then, only when ai_ok, an AI illustration."""
         length = end - start
+        description = query
+        avoid = tuple(self.avoid.get(query, ()))
         named = _names(query) if named is None else named
         clip = None
         if query[:4].lower() == "map:":
@@ -283,28 +446,46 @@ class _Footage:
         else:
             map_clip = None
         names = _words(" ".join(w for w in re.findall(r"[A-Za-z']+", query) if w[0].isupper())) if named else set()
+        how = "map" if clip else ""
         old, score = (None, 0) if clip else self._reuse(words, length, names)
-        clip = clip or (old if score >= 2 and not named else None)
+        if not clip and old is not None and score >= 2 and not named:
+            clip, how = old, "an earlier clip that matches well"
+        # 16 Dec: the owner prefers moving pictures; a named thing still needs its name in the clip's words (_fits)
         if named:
-            clip = clip or self._new(query, words, photo=True, names=names) or self._new(query, words, names=names)
+            steps = [("stock video", lambda: self._new(query, words, names=names, avoid=avoid)),
+                     ("photo", lambda: self._new(query, words, photo=True, names=names, avoid=avoid))]
         else:
-            clip = clip or self._new(query, words) or (ai_ok and self._new(query, words, finder=self.find_ai)) or None
-            clip = clip or self._new(query, words, photo=True)
-        clip = clip or old or self._new(fallback_query, words, names=names)
-        if clip is None:
-            clip = self._reuse(words, length, names, self.bank)[0]  # a bank picture that fits is better than an AI picture or a repeat
+            steps = [("stock video", lambda: self._new(query, words, avoid=avoid)),
+                     ("AI picture", lambda: self._new(query, words, finder=self.find_ai) if ai_ok else None),
+                     ("photo", lambda: self._new(query, words, photo=True, avoid=avoid))]
+        steps += [("an earlier clip", lambda: old),
+                  ("the section's search", lambda: self._new(fallback_query, words, names=names, avoid=avoid)),
+                  # an AI picture of this very phrase beats a topic-bank picture that only shares words with it
+                  ("AI picture (fallback)", lambda: self._new_ai(query, words)),
+                  # a bank picture that fits and passes the picture check is better than a repeat
+                  ("topic bank", lambda: self._bank_fit(words, length, names, query, avoid))]
+        for label, step in steps:
+            if clip:
+                break
+            clip, how = step() or None, label
         self.weak = False
-        offset = None
+        offset, kind = None, ""
         if clip is None:
-            clip = self._new_ai(query, words)  # a. an AI picture of the scene with the people words taken out
-        if clip is None:
-            clip, offset, kind = self._again(words, length)  # b, c. an earlier picture shown again
+            clip, offset, kind = self._again(words, length, query, avoid)  # an earlier picture shown again
+            how = f"shown again ({kind})"
             self.weak = True
             self.fallbacks[kind] += 1
         if clip is None:  # d. the video has no picture at all yet
             return Shot(start, end, None)
         self._register(clip)
-        what = "map" if clip is map_clip else "photo" if clip.path.suffix.lower() in STILLS else "video"
+        shot = self._place(clip, start, end, query, offset, clip is map_clip)
+        self.log.append(_Pick(shot, description, said, avoid, words, names, named, kind if self.weak else "", sentence, how))
+        return shot
+
+    def _place(self, clip: Clip, start: float, end: float, query: str, offset: float | None = None, is_map: bool = False) -> Shot:
+        """The shot showing `clip` over [start, end), counted as used."""
+        length = end - start
+        what = "map" if is_map else "photo" if clip.path.suffix.lower() in STILLS else "video"
         crop = self._crop(clip, query) if what == "photo" else None
         shot = Shot(start, end, clip.path, self.shown[clip.path.name] if offset is None else offset, crop=crop, kind=what)
         # a photo's first showing uses it up (it comes back only as a last resort, cropped differently); a video clip's next part can be shown later
@@ -317,8 +498,8 @@ class _Footage:
         """The crop box of a photo: the part the picture check says shows `text` (else the centre, None). A second showing of the
         same photo gets another box than the first."""
         name = clip.path.name
-        if name not in self.crops:
-            self.crops[name] = relevance.focus(text, clip.path, self.vertical)
+        if name not in self.crops:  # 16 Dec: the whole picture in the long video, nothing of it cut away
+            self.crops[name] = relevance.focus(text, clip.path, self.vertical) if self.vertical else None
             return self.crops[name]
         return _another_crop(self.crops[name], self.vertical)
 
@@ -340,23 +521,97 @@ class _Footage:
             self.last = back
         return Shot(start, end, Path(made), 0.0, kind="data")
 
-    def _new_ai(self, query: str, words: set[str]) -> Clip | None:
-        """An AI picture for the description without person words, when at least two strong words are left."""
+    def _ai_query(self, query: str, words: set[str]) -> str:
+        """The AI picture's prompt: the description without person words, when at least two strong words are left; else ""."""
         strong = {w for w in words - WEAK if not _person(w)}
         if len(strong) < 2:
-            return None
+            return ""
         kept = [t for t in re.findall(r"[a-z]+", query.lower()) if not _person(t)]
-        return self._new(" ".join(kept) if len(_words(" ".join(kept)) - WEAK) >= 2 else " ".join(sorted(strong)), words, finder=self.find_ai)
+        return " ".join(kept) if len(_words(" ".join(kept)) - WEAK) >= 2 else " ".join(sorted(strong))
 
-    def _again(self, words: set[str], length: float) -> tuple[Clip | None, float | None, str]:
+    def _new_ai(self, query: str, words: set[str]) -> Clip | None:
+        """An AI picture for the description without person words, when at least two strong words are left."""
+        return self._new(self._ai_query(query, words), words, finder=self.find_ai)
+
+    def _again(
+        self, words: set[str], length: float, query: str = "", avoid: tuple = (),
+    ) -> tuple[Clip | None, float | None, str]:
         """A picture shown again, from the topic bank (earlier clips when there is no bank): never the one on screen just before,
-        never one already shown twice; one that matches the words first, then one not shown yet. A video continues at its unshown
-        part when that is long enough, else restarts from 0."""
+        never one already shown twice; one that matches the words first, then one not shown yet. Of the best few, the first that
+        passes the picture check for `query` (when given) wins. A video continues at its unshown part when that is long enough,
+        else restarts from 0."""
         pool = [c for c in (self.bank or self.clips) if self._may_show(c)]
         if not pool:
             return None, None, "card"
-        best = max(pool, key=lambda c: (bool(c.tags & words), self.uses.get(c.path.name, 0) == 0, len(c.tags & words), self._remaining(c)))
+        ranked = sorted(pool, key=lambda c: (bool(c.tags & words), self.uses.get(c.path.name, 0) == 0, len(c.tags & words), self._remaining(c)), reverse=True)
+        best = next((c for c in ranked[:BANK_TRIES] if relevance.clears(query, c.path, avoid)), ranked[0]) if query else ranked[0]
         return best, (self.shown.get(best.path.name, 0.0) if self._remaining(best) >= length else 0.0), "reused" if best.tags & words else "any_earlier"
+
+    # --- sending a picture back: what the judge needs after the shots are chosen ---
+
+    def _ok_between(self, clip: Clip, before: Path | None, after: Path | None) -> bool:
+        """Whether a picture may fill a shot between two others: shown less than MAX_USES times, and not next to itself."""
+        return self.uses.get(clip.path.name, 0) < MAX_USES and clip.path not in (before, after) and clip.path.name not in self.rejected
+
+    def candidates(self, pick: _Pick, before: Path | None, after: Path | None, count: int = CANDIDATES) -> list[Clip]:
+        """Up to `count` fresh pictures for a shot whose picture was sent back, found the normal way: stock and photo searches,
+        then an AI picture of the description, then bank pictures that fit and pass the picture check. Not counted as used until `swap`."""
+        taken = set(self.used)  # the rejected picture is in it
+        ok = lambda c: self._ok_between(c, before, after)
+        found: list[Clip] = []
+
+        def add(clip: Clip | None) -> bool:
+            if clip is None or clip.path.name in taken:
+                return False
+            taken.add(clip.path.name)
+            found.append(clip)
+            return True
+
+        for photo in ((True, False) if pick.named else (False, True)):
+            for _ in range(2):
+                if len(found) >= count or not add(self._find(pick.description, pick.words, photo, names=pick.names, used=taken, avoid=pick.avoid, allow=ok)):
+                    break
+        query = self._ai_query(pick.description, pick.words)
+        if query and len(found) < count:
+            add(self._find(query, pick.words, finder=self.find_ai, used=taken, allow=ok))
+        fits = [c for c in self.bank if c.path.name not in taken and c.path.name not in self.shown and ok(c) and self._fits(c, pick.words, pick.names)]
+        for clip in sorted(fits, key=lambda c: -len(c.tags & pick.words))[:BANK_TRIES]:
+            if len(found) >= count:
+                break
+            if relevance.clears(pick.description, clip.path, pick.avoid):
+                add(clip)
+        return found
+
+    def fresh_ai(self, pick: _Pick, before: Path | None, after: Path | None, tried: list[Clip]) -> Clip | None:
+        """An AI picture of the description that is not one of `tried`, or None."""
+        query = self._ai_query(pick.description, pick.words)
+        clip = self._find(query, pick.words, finder=self.find_ai, used=set(), allow=lambda c: self._ok_between(c, before, after)) if query else None
+        # an AI picture is cached by its prompt: the same description gives back the rejected picture itself
+        return None if clip is not None and (clip.path.name in {c.path.name for c in tried} or clip.path == pick.shot.clip) else clip
+
+    def repeat(self, pick: _Pick, before: Path | None, after: Path | None) -> tuple[Clip | None, float | None]:
+        """A picture the judge accepted, shown again (best word match first), with where in it to start; (None, None) when none may be."""
+        pool = [c for c in self.clips if c.path.name in self.passed and self._ok_between(c, before, after)]
+        if not pool:
+            return None, None
+        best = max(pool, key=lambda c: (len(c.tags & pick.words), self.uses.get(c.path.name, 0) == 0, self._remaining(c)))
+        length = pick.shot.end - pick.shot.start
+        return best, (self.shown.get(best.path.name, 0.0) if self._remaining(best) >= length else 0.0)
+
+    def swap(self, pick: _Pick, clip: Clip, offset: float | None = None, repeated: bool = False) -> Shot:
+        """The shot of `pick` with `clip` in place of its rejected picture; the pick now records the new shot."""
+        old = pick.shot
+        pick.first = pick.first or old.clip.name
+        self.rejected.add(old.clip.name)
+        self.uses[old.clip.name] = max(0, self.uses.get(old.clip.name, 0) - 1)
+        if pick.kind:
+            self.fallbacks[pick.kind] -= 1
+        self._register(clip)
+        pick.shot = self._place(clip, old.start, old.end, pick.description, offset)
+        pick.kind = "reused" if repeated else ""
+        if repeated:
+            self.fallbacks["reused"] += 1
+        return pick.shot
 
 
 def _iou(a: tuple, b: tuple) -> float:
@@ -455,14 +710,56 @@ def beat_slots(slots: int, beats: int) -> list[int]:
     return sorted({max(1, min(slots - 1, int((j + 1) * slots / (beats + 1)))) for j in range(beats)})
 
 
+def _beat_time(beat: dict, sentences: list) -> float | None:
+    """When the narration speaks about a beat: the start of the sentence sharing the most words (at least two) with the beat's
+    title, labels, years and value; None when no sentence does."""
+    entries = beat.get(scenes.REQUIRED.get(beat.get("type"), ""), [])
+    parts = [str(beat.get("title", "")), str(beat.get("value", "")), str(beat.get("unit", ""))]
+    for e in entries if isinstance(entries, list) else []:
+        if isinstance(e, dict):
+            parts += [str(e.get("label", "")), str(e.get("year", "")), str(e.get("value", ""))]
+    key = lambda text: {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 3 or w.isdigit()}  # noqa: E731
+    wanted = key(" ".join(parts))
+    best, score = None, 1
+    for s in sentences:
+        n = len(wanted & key(s.text))
+        if n > score:
+            best, score = s, n
+    return None if best is None else best.start
+
+
+def _timed_slots(spans: list[tuple[float, float]], beats: list[dict], times: list[float | None]) -> list[tuple[int, dict]]:
+    """(slot, beat) for every beat: the slot where its sentence starts, else spread evenly; never slot 0, one beat per slot, in
+    order of slot."""
+    even = beat_slots(len(spans), len(beats))
+    taken, out = set(), []
+    for j, (beat, t) in enumerate(zip(beats, times)):
+        if t is not None:
+            slot = next((i for i, (x, _) in enumerate(spans) if x >= t - 0.3), len(spans) - 1)
+        else:
+            slot = even[min(j, len(even) - 1)] if even else 0
+        slot = max(1, slot)
+        while slot in taken:
+            slot += 1
+        if slot < len(spans):
+            taken.add(slot)
+            out.append((slot, beat))
+    return sorted(out, key=lambda sb: sb[0])
+
+
 def shots_for(
     footage: "_Footage", spans: list[tuple[float, float]], beats: list[dict], size: tuple[int, int], folder: Path, tag: str,
-    picture: Callable[[float, float], Shot], hold: float,
+    picture: Callable[[float, float], Shot], hold: float, beat_times: list[float | None] | None = None,
 ) -> list[Shot]:
     """The shots of one section or reel: `spans` cut so no picture is held longer than `hold`, each beat's data scene taking
-    the slot it starts at and the following slots until it is covered. A beat that cannot be drawn leaves a normal picture shot."""
+    the slot it starts at and the following slots until it is covered. A beat that cannot be drawn leaves a normal picture shot.
+    With `beat_times` (when the narration speaks about each beat, or None) a beat starts at the slot of that moment."""
     spans = cap_spans(spans, hold)  # a new list: shots_for may split a span in it
-    slots = beat_slots(len(spans), len(beats)) if beats else []
+    if beats and beat_times is not None and len(beat_times) == len(beats) and len(spans) >= 2:
+        pairs = _timed_slots(spans, beats, beat_times)
+        slots, beats = [sl for sl, _ in pairs], [bt for _, bt in pairs]
+    else:
+        slots = beat_slots(len(spans), len(beats)) if beats else []
     shots, i, b = [], 0, 0
     while i < len(spans):
         while b < len(slots) and slots[b] < i:
@@ -587,22 +884,33 @@ LOUDNESS_TARGET = "I=-14:TP=-1.5:LRA=11"  # the level YouTube plays at: -14 LUFS
 LOUDNESS_RATE = 48000
 
 
+# the limiter sits 5 dB under full scale: the AAC encode adds up to about 1.1 dB (measured 16 Dec), so the true peak stays near -4 dBTP
+LEVEL_CHAIN = "acompressor=threshold=0.1:ratio=3:attack=5:release=120,volume={gain:.2f}dB,alimiter=limit=0.56:level=disabled:attack=1:release=60"
+LEVEL_PASSES, LEVEL_CLOSE = 5, 0.3  # gain corrections at most, and how near -14 LUFS is near enough
+
+
 def normalize_loudness(narration: Path, out: Path) -> None:
-    """Two passes of ffmpeg loudnorm: measure the file, then apply exactly the gain (linear) that lands it on the target, at 48 kHz."""
-    run = lambda *args: subprocess.run(
-        [ffmpeg_exe(), "-y", "-nostdin", "-hide_banner", "-i", str(narration), *args],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
-    first = run("-af", f"loudnorm={LOUDNESS_TARGET}:print_format=json", "-f", "null", "-")
-    found = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", first.stderr)
-    if first.returncode != 0 or not found:
-        raise RuntimeError(f"ffmpeg failed: {first.stderr[-300:]}")
-    m = json.loads(found.group(0))
-    measured = ":".join(f"measured_{k}={m['input_' + v]}" for k, v in (("I", "i"), ("TP", "tp"), ("LRA", "lra"), ("thresh", "thresh")))
-    second = run("-af", f"loudnorm={LOUDNESS_TARGET}:{measured}:offset={m['target_offset']}:linear=true,alimiter=limit=0.82:level=disabled",
-                 "-ar", str(LOUDNESS_RATE), "-ac", "1", str(out))
-    if second.returncode != 0:
-        raise RuntimeError(f"ffmpeg failed: {second.stderr[-300:]}")
+    """The narration at -14 LUFS with true peaks under -1.5 dBTP, at 48 kHz.
+
+    A gentle compressor evens the voice, a gain lifts it and a limiter 4 dB under full scale holds the peaks, leaving room
+    for the overshoot the AAC encode adds. The limiter takes back some of the gain, so the result is measured and the gain
+    corrected until it lands within LEVEL_CLOSE of the target (one-pass loudnorm ended up 1.5 LU short with peaks too hot).
+    """
+    target = -14.0
+    loudness, _ = measure_loudness(narration)
+    gain = target - loudness
+    for _ in range(LEVEL_PASSES):
+        r = subprocess.run(
+            [ffmpeg_exe(), "-y", "-nostdin", "-hide_banner", "-i", str(narration), "-af", LEVEL_CHAIN.format(gain=gain),
+             "-ar", str(LOUDNESS_RATE), "-ac", "1", str(out)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        if r.returncode != 0:
+            raise RuntimeError(f"ffmpeg failed: {r.stderr[-300:]}")
+        loudness, _ = measure_loudness(out)
+        if abs(loudness - target) <= LEVEL_CLOSE:
+            return
+        gain += target - loudness
 
 
 def measure_loudness(path: Path) -> tuple[float, float]:
@@ -642,6 +950,7 @@ class MadeReels:
     voice: str = ""
     issues: list[Issue] = field(default_factory=list)  # sentences the reels' recording lacks
     shots: dict = field(default_factory=dict)  # reel file name -> its shots, for shots.json
+    pictures: list = field(default_factory=list)  # pictures.json rows of the reels
 
 
 CLIFFHANGER_SECONDS = 2.0
@@ -658,7 +967,95 @@ def _reel_shot(footage: "_Footage", reel: Reel, mine: list, x: float, y: float) 
         described = _keywords(mine[first].text)
         named = _names(described)
     said = " ".join(mine[i].text for i in inside)
-    return footage.shot(x, y, described, reel.title, _words(described) or _words(said), named, bool(reel.shots) and _ai_ok(described))
+    return footage.shot(x, y, described, reel.title, _words(described) or _words(said), named, bool(reel.shots) and _ai_ok(described), said)
+
+
+def _thumb(path: Path, at: float) -> bytes | None:
+    return relevance.thumbnail(path, at)
+
+
+def _repick(footage: _Footage, judge: PictureJudge, topic: str, pick: _Pick, before: Path | None, after: Path | None,
+            weak: bytes | None = None) -> Shot | None:
+    """A new shot for a rejected one: the candidate the judge chooses, else an AI picture of the description, else a picture the
+    judge already accepted shown again; None when none of those can be had (the shot keeps its picture).
+
+    With `weak` (the thumbnail of a picture that is only generally on topic) the picture now on screen is candidate 1 and is kept
+    when the judge chooses it, none, or nothing better is found: a weak picture is improved, never made worse."""
+    if judge.skipped:
+        return None
+    capped = judge.calls >= judge.max_calls  # no call left to choose with: skip the searches, go to the AI picture or a repeat
+    if capped and weak is not None:
+        return None
+    tried = [] if capped else footage.candidates(pick, before, after)
+    shown = [(c, _thumb(c.path, 0.5)) for c in tried]
+    shown = [(c, j) for c, j in shown if j]
+    if weak is not None:
+        if not shown:
+            return None
+        best = judge.choose(topic, pick.said, pick.description, [weak] + [j for _, j in shown], current_first=True)
+        if best is None or best == 0:
+            return None
+        footage.passed.add(shown[best - 1][0].path.name)
+        pick.changed = f"judge: a better candidate ({best}) replaced this weak picture"
+        return footage.swap(pick, shown[best - 1][0])
+    best = judge.choose(topic, pick.said, pick.description, [j for _, j in shown]) if shown else None
+    if judge.skipped:
+        return None
+    if best is not None:
+        footage.passed.add(shown[best][0].path.name)
+        pick.changed = f"judge: replaced with candidate {best + 1} of {len(shown)}"
+        return footage.swap(pick, shown[best][0])
+    clip = footage.fresh_ai(pick, before, after, tried)
+    if clip is not None:
+        pick.changed = "judge: replaced with a new AI picture"
+        return footage.swap(pick, clip)
+    clip, offset = footage.repeat(pick, before, after)
+    if clip is not None:
+        pick.changed = "judge: replaced with an accepted picture shown again"
+    return footage.swap(pick, clip, offset, True) if clip is not None else None
+
+
+def _review(footage: _Footage, shots: list[Shot], judge: PictureJudge, topic: str) -> None:
+    """Judge the picture shots (not data scenes, maps or cards), in order, and change the rejected ones in the list."""
+    by_shot = {id(p.shot): p for p in footage.log}
+    rows = []
+    for i, s in enumerate(shots):
+        pick = by_shot.get(id(s))
+        if pick is not None and s.clip is not None and s.kind != "map":
+            jpeg = _thumb(s.clip, s.offset + min(1.0, (s.end - s.start) / 2))
+            if jpeg:
+                rows.append((i, pick, jpeg))
+    if not rows:
+        return
+    items = [{"description": p.description, "said": p.said, "sentence": p.sentence, "jpeg": j} for _, p, j in rows]
+    verdicts = judge.check(topic, items)
+    for (_, pick, _j), v, item in zip(rows, verdicts, items):
+        pick.score, pick.reason = v, item.get("reason", "")
+    judge.count(checked=sum(v is not None for v in verdicts))
+    footage.passed |= {p.shot.clip.name for (_, p, _j), v in zip(rows, verdicts) if v is not None and v >= GOOD}
+    rejected = [(i, p, None) for (i, p, _j), v in zip(rows, verdicts) if v is not None and v < WEAK]
+    weak = [(i, p, j) for (i, p, j), v in zip(rows, verdicts) if v == WEAK]
+    judge.count(rejected=len(rejected), weak=len(weak))
+    for i, pick, jpeg in rejected + weak:  # the worst first: when calls run out, the weak ones keep their pictures
+        if judge.skipped:
+            break
+        new = _repick(footage, judge, topic, pick, shots[i - 1].clip if i > 0 else None, shots[i + 1].clip if i + 1 < len(shots) else None, jpeg)
+        if new is not None:
+            shots[i] = new
+            judge.count(replaced=1)
+
+
+def _judge_shots(footage: _Footage, shots: list[Shot], judge: PictureJudge | None, topic: str) -> list[Shot]:
+    """The shots after the picture judge has looked at them: rejected pictures replaced. Without a judge, or when it fails, the
+    shots as they were chosen; it never raises."""
+    if judge is None:
+        return shots
+    out = list(shots)
+    try:
+        _review(footage, out, judge, topic)
+    except Exception as e:
+        print(f"Picture judge skipped: {type(e).__name__}: {e}")
+    return out
 
 
 def _check(stop: threading.Event | None) -> None:
@@ -666,16 +1063,24 @@ def _check(stop: threading.Event | None) -> None:
         raise RuntimeError("the long video failed; the reels branch stopped")
 
 
+def _shown(overlays: list[Overlay], text_overlays: bool) -> list[Overlay]:
+    """The overlays to draw: all of them, or with the profile's text_overlays off only the small "Part N/M" label
+    (no titles, headings, numbers, hooks or end cards written over the pictures; captions and data scenes stay)."""
+    return overlays if text_overlays else [o for o in overlays if o.style == "label"]
+
+
 def _render_reels(
     reels: list[Reel], work: Path, out_dir: Path, voice: Voice, voice_cache: Path | None, find: Finder,
     find_image: Finder | None, find_map: Finder | None, find_ai: Finder | None, music: Path | None, pacing: tl.Pacing,
-    stop: threading.Event | None = None, bank: list[Clip] | None = None,
+    stop: threading.Event | None = None, bank: list[Clip] | None = None, text_overlays: bool = True,
+    judge: PictureJudge | None = None, avoid: dict[str, list[str]] | None = None, topic: str = "",
 ) -> MadeReels:
     """Every reel as its own 9:16 video. All reels are voiced together (one TTS call per voice engine), then split by sentence."""
     folder = work / "reels"
     folder.mkdir(exist_ok=True)
     texts = [tl.split_sentences(r.spoken()) for r in reels]
     _check(stop)
+    calllog.step(f"Reels: voicing {len(reels)} reels")
     with _VOICE_LOCK:
         narrated = narrate(voice, texts, folder, voice_cache)  # the voice slot puts a blank line between reels: a clear pause
     narration = folder / "narration.wav"
@@ -684,14 +1089,16 @@ def _render_reels(
     narration, _ = _finish_audio(narration, folder, music)
     spoken, bounds = tl.layout(narrated.lengths, texts, narrated.words)
     bounds = [(tl.snap(a), tl.snap(b)) for a, b in bounds]
-    footage = _Footage(find, find_image, find_map, find_ai, bank, vertical=True)
-    outputs, jobs, shot_log = [], [], {}
+    calllog.step("Reels: choosing pictures and judging them")
+    footage = _Footage(find, find_image, find_map, find_ai, bank, vertical=True, avoid=avoid)
+    outputs, jobs, shot_log, pictures = [], [], {}, []
     for n, (reel, (a, b)) in enumerate(zip(reels, bounds)):
         mine = [s for s in spoken if s.section == n]
         picked = shots_for(
             footage, tl.plan_shots(mine, a, b, pacing), reel.beats, (1080, 1920), folder / "scenes", f"reel{n}",
-            lambda x, y: _reel_shot(footage, reel, mine, x, y), HOLD_REEL,
+            lambda x, y: _reel_shot(footage, reel, mine, x, y), HOLD_REEL, beat_times=[_beat_time(beat, mine) for beat in reel.beats],
         )
+        picked = _judge_shots(footage, picked, judge, topic)
         shots = _tile(_window(picked, a, b))
         length = b - a
         overlays = [
@@ -701,14 +1108,16 @@ def _render_reels(
         ]
         name = f"reel_{n + 1}.mp4"
         shot_log[name] = shots_json(shots)
-        jobs.append(((narration, a, b, shots, overlays, captions.karaoke_ass(spoken, a, b, vertical=True), folder / name), {"vertical": True}))
+        pictures += _picture_rows([p for p in footage.log if a <= p.shot.start < b], name, a)
+        jobs.append(((narration, a, b, shots, _shown(overlays, text_overlays), captions.karaoke_ass(spoken, a, b, vertical=True, low=[(s.start, s.end) for s in picked if s.kind == "data"]), folder / name), {"vertical": True}))
         outputs.append({"file": name, "role": "reel", "part": reel.part, "of": reel.of})
     _check(stop)
+    calllog.step(f"Reels: rendering {len(jobs)} reels")
     render_jobs(jobs)
     _check(stop)
     for o in outputs:
         _move_out(folder, o["file"], out_dir)
-    return MadeReels(outputs, footage.clips, footage.fallbacks, narrated.calls, narrated.engine, narrated.voice, voice_issues, shot_log)
+    return MadeReels(outputs, footage.credited(), footage.fallbacks, narrated.calls, narrated.engine, narrated.voice, voice_issues, shot_log, pictures)
 
 
 def render_package(
@@ -717,8 +1126,11 @@ def render_package(
     find_map: Finder | None = None, find_ai: Finder | None = None, music: Path | None = None,
     find_ai_reels: Finder | None = None, long_pacing: tl.Pacing = tl.LONG, reel_pacing: tl.Pacing = tl.REEL,
     reels_failed: str = "", reels_future: Future | None = None, count_calls: Callable[[], int] | None = None,
-    cache_dir: Path | None = None,
+    cache_dir: Path | None = None, text_overlays: bool = True, judge: PictureJudge | None = None,
+    avoid: dict[str, list[str]] | None = None,
 ) -> list[Issue]:
+    """Render the whole package. `judge` (a PictureJudge) checks the chosen pictures once all shots are chosen; None leaves them as chosen.
+    `avoid` maps a picture description to the things its words could wrongly bring up."""
     _clear_outputs(out_dir)
     relevance.reset_stats()
     work = out_dir / "work"
@@ -743,7 +1155,7 @@ def render_package(
             long_voiced.wait()  # the long video gets the voice first: if the quota runs out, the reels fall back, not the long video
             _check(stop)
             # a shared find_ai is then used from two threads (its limit can be exceeded by one); __main__ always passes separate finders
-            return _render_reels(script.reels, work, out_dir, voice, voice_cache, find, find_image, find_map, find_ai_reels or find_ai, music, reel_pacing, stop, bank)
+            return _render_reels(script.reels, work, out_dir, voice, voice_cache, find, find_image, find_map, find_ai_reels or find_ai, music, reel_pacing, stop, bank, text_overlays, judge, avoid, script.topic)
         except BaseException as e:  # voice, pictures or ffmpeg failed: a run never ends without vertical videos
             print(f"Reels failed, cutting Shorts from the long video instead: {type(e).__name__}: {e}")
             for stale in out_dir.glob("reel_*.mp4"):
@@ -759,6 +1171,7 @@ def render_package(
         # 1. Voice: a profile's voice slot voices big chunks and finds each sentence by listening again (align.py);
         # a plain voice speaks one sentence at a time. Either way every cut and caption knows where each sentence is
         texts = [tl.split_sentences(s.narration) for s in script.sections]
+        calllog.step(f"Long video: voicing {sum(len(t) for t in texts)} sentences")
         with _VOICE_LOCK:
             narrated = narrate(voice, texts, work, voice_cache)
         long_voiced.set()
@@ -771,32 +1184,34 @@ def render_package(
         bounds = [(tl.snap(a), tl.snap(b)) for a, b in bounds]
 
         # 2. Shots and on-screen text for the whole video
-        footage = _Footage(find, find_image, find_map, find_ai, bank)
+        calllog.step("Long video: choosing a picture for every phrase")
+        footage = _Footage(find, find_image, find_map, find_ai, bank, avoid=avoid)
         shots: list[Shot] = []
         overlays = [Overlay(0.0, TITLE_SECONDS, script.title, "title")]
         for n, (section, (a, b)) in enumerate(zip(script.sections, bounds)):
             mine = [s for s in spoken if s.section == n]
+            texts, described_all = _phrase_shots(section)
+            of_sentence = [j for j, s in enumerate(mine) for _ in tl.phrases(s.text)]  # the sentence each phrase is in
+            plan = tl.plan_phrase_shots(mine, a, b, MIN_PHRASE_SHOT)
+            marks = [(x, k) for x, _, k in plan]
 
-            def picture(x: float, y: float) -> Shot:
-                # the sentences that start inside the shot, or the one still being spoken when it starts
-                inside = [i for i, s in enumerate(mine) if x <= s.start < y] or [
-                    max((i for i, s in enumerate(mine) if s.start <= x), default=0)
-                ]
-                first = inside[0]
-                if section.shots:
-                    described = section.shots[min(len(section.shots) - 1, first * len(section.shots) // len(mine))]
-                    named = described[:1].isupper() or _names(described)  # the AI writes general scenes in lower case
-                else:
-                    described = _keywords(mine[first].text)
-                    named = _names(described)
+            def picture(x: float, y: float, section=section, mine=mine, texts=texts, described_all=described_all,
+                        of_sentence=of_sentence, marks=marks, a=a) -> Shot:
+                # the phrase being said when the shot starts (each shot starts LEAD before its phrase)
+                k = max((k for t, k in marks if t <= x + 1e-6), default=0)
+                k = min(k, len(texts) - 1) if texts else 0
+                described = described_all[k] if described_all else _keywords(mine[0].text)
+                named = described[:1].isupper() or _names(described)  # the AI writes general scenes in lower case
                 ai_ok = bool(section.shots) and _ai_ok(described)  # only the model's own lower-case scene descriptions
-                said = " ".join(mine[i].text for i in inside)
-                shot = footage.shot(x, y, described, section.visual_query, _words(described) or _words(said), named, ai_ok)
+                said = texts[k] if texts else mine[0].text
+                sentence = mine[of_sentence[k]].text if of_sentence else said
+                shot = footage.shot(x, y, described, section.visual_query, _words(described) or _words(said), named, ai_ok, said, sentence)
                 if footage.weak and section.heading.strip() and x >= a + TITLE_SECONDS:  # the heading as text over the picture
                     overlays.append(Overlay(x, y, section.heading, "title"))
                 return shot
 
-            section_shots = shots_for(footage, tl.plan_shots(mine, a, b, long_pacing), section.beats, (1920, 1080), work / "scenes", f"s{n}", picture, HOLD_LONG)
+            section_shots = shots_for(footage, [(x, y) for x, y, _ in plan], section.beats, (1920, 1080), work / "scenes", f"s{n}",
+                                      picture, HOLD_LONG, beat_times=[_beat_time(beat, mine) for beat in section.beats])
             shots += section_shots
             if n > 0 and section.heading.strip():
                 overlays.append(Overlay(a, a + TITLE_SECONDS, section.heading, "title"))
@@ -809,20 +1224,25 @@ def render_package(
                         overlays.append(Overlay(s.start, min(s.end, s.start + CALLOUT_SECONDS), text, "callout"))
                         break
 
+        calllog.step(f"Long video: the picture judge looks at {len(footage.log)} pictures")
+        shots = _judge_shots(footage, shots, judge, script.topic)  # every picture is chosen: the judge sends back the ones that do not fit
+
         # 3. The long video, one section at a time, then joined
         parts, jobs = [], []
         for n, (a, b) in enumerate(bounds):
             part = work / f"section_{n}.mp4"
-            jobs.append(((narration, a, b, _tile(_window(shots, a, b)), _window(overlays, a, b), captions.karaoke_ass(spoken, a, b), part), {}))
+            jobs.append(((narration, a, b, _tile(_window(shots, a, b)), _shown(_window(overlays, a, b), text_overlays), captions.karaoke_ass(spoken, a, b), part), {}))
             parts.append(part)
+        calllog.step(f"Long video: rendering {len(parts)} sections ({len(_tile(shots))} shots)")
         render_jobs(jobs)
-        concat(parts, work / "video.mp4")
+        concat(parts, work / "video.mp4", audio=narration)
         moves = [m for part in parts if moves_file(part).exists() for m in json.loads(moves_file(part).read_text(encoding="utf-8"))]
         if len(moves) == len(_tile(shots)):  # the sections' camera moves, in order, for the whole video's pan check
             moves_file(work / "video.mp4").write_text(json.dumps(moves), encoding="utf-8")
         _move_out(work, "video.mp4", out_dir)
         outputs = [{"file": "video.mp4", "role": "long"}]
         shot_log = {"video.mp4": shots_json(_tile(shots))}
+        picture_log = _picture_rows(footage.log, "video.mp4")
     except BaseException:
         stop.set()
         long_voiced.set()
@@ -832,7 +1252,7 @@ def render_package(
     long_seconds = time.monotonic() - started
 
     # 4. Vertical videos: standalone reels when the script has them, else Shorts cut out of the long video
-    clips, fallbacks, reel_meta, voice_info = list(footage.clips), dict(footage.fallbacks), None, narrated.info()
+    clips, fallbacks, reel_meta, voice_info = footage.credited(), dict(footage.fallbacks), None, narrated.info()
     waiting = time.monotonic()
     made = branch.result() if branch else None
     if pool:
@@ -847,6 +1267,7 @@ def render_package(
             voice_info["reel_engine"], voice_info["reel_voice"] = made.engine, made.voice
             voice_issues += made.issues
             shot_log.update(made.shots)
+            picture_log += made.pictures
             reel_meta = {"made": [
                 {"file": o["file"], "title": r.title, "hook": r.hook, "hook_variants": r.hook_variants,
                  "cliffhanger": r.cliffhanger, "hook_check": hook_note(r)}
@@ -877,7 +1298,7 @@ def render_package(
                 Overlay(speech, speech + tl.END_CARD, END_CARD_TEXT, "card"),
             ]
             short_jobs.append(((
-                narration, span.start, span.end, short_shots, short_overlays,
+                narration, span.start, span.end, short_shots, _shown(short_overlays, text_overlays),
                 captions.karaoke_ass(spoken, span.start, span.end, vertical=True), work / name,
             ), {"vertical": True, "tail": tl.END_CARD}))
             short_files.append(name)
@@ -894,10 +1315,15 @@ def render_package(
     fell_back = fallbacks["reused"] + fallbacks["any_earlier"]
     if fell_back > MAX_FALLBACKS:
         issues.append(Issue("media", f"{fell_back} shots fell back to a picture from the topic bank (at most {MAX_FALLBACKS} is fine): the searches found too few fitting pictures"))
+    extra = {"reels": reel_meta}
+    if judge is not None:
+        print(judge.line())
+        extra["picture_judge"] = judge.summary()
     write_package(
         out_dir, script, sources, clips, issues, count_calls() if count_calls else llm_calls, outputs, used_music, fallbacks, {**relevance.STATS, **relevance.status()},
-        voice=voice_info, extra={"reels": reel_meta}, shots=shot_log,
+        voice=voice_info, extra=extra, shots=shot_log,
     )
+    (out_dir / "pictures.json").write_text(json.dumps(picture_log, indent=1, ensure_ascii=False), encoding="utf-8")
     if not defects:
         shutil.rmtree(work)
     return issues

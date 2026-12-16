@@ -26,8 +26,11 @@ Rules:
 - Every section needs at least one claim.
 - "visual_query" is 2 to 4 plain words for a stock-video search.
 - "heading" is 2 to 5 words naming the section's idea; it is shown on screen when the section starts.
-- "shots" has exactly one picture description per sentence of that section's narration, in order: 2 to 5 plain words
-  naming what could be shown while that sentence is spoken. When the sentence is about a specific named place,
+- "shots" has exactly one picture description per sentence of that section's narration, in order: 3 to 7 plain words
+  naming something a camera could photograph while that sentence is spoken. Add the topic's context words so it cannot be
+  confused with another meaning of a word (e.g. "white quicklime powder in a Roman building", never just "lime"; "Roman concrete
+  harbour wall", never just "concrete"). Never an icon, graphic, diagram, chart, split screen, logo, abstract idea or "researcher
+  at <institution>" (write what the camera sees instead, e.g. "scientist examining a concrete sample in a laboratory"). When the sentence is about a specific named place,
   object, event or person, start with its proper name, capitalised (e.g. "Gatun Lake from above", "Miraflores Locks",
   "Omar Torrijos"): a real photo is searched for it. Add the city or country, capitalised, whenever the name alone could also mean something elsewhere (e.g. "Pantheon Rome dome", "Alexandria Egypt harbour"), so a photo of a same-named place elsewhere is not used.
   When the sentence names nothing specific, use plain lower-case words for a stock video
@@ -42,6 +45,7 @@ Rules:
   {{"type": "timeline", "title": "...", "events": [{{"label": "...", "year": "753 BC", "quote": "..."}}]}} (2 to 6 events)
   {{"type": "process", "title": "...", "steps": [{{"label": "...", "quote": "..."}}]}} (2 to 6 steps)
   {{"type": "map_route", "title": "...", "points": [{{"label": "...", "lat": 31.2, "lon": 29.9, "quote": "..."}}]}} (2 to 6 points)
+  All bars of one compare_bars share one unit and compare like with like (never years next to percent); "unit" is a single short word or phrase.
   Every beat also has "source_url" (a URL above) and "source" (that source's short name, shown on screen).
 - "shorts" has 2 or 3 objects. Each is a stretch of the narration that makes sense on its own and starts on the most
   surprising moment, running 30 to 60 seconds when spoken. "opening" is the first six or more words, copied exactly,

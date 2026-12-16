@@ -77,7 +77,7 @@ def test_music_is_mixed_and_credited(tmp_path, tones):
     out_dir, issues = _run(tmp_path, music)
     assert NOPIC(issues) == []
     metadata = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))
-    assert metadata["music"] == "music.wav" and "Music: music.wav" in metadata["description"]
+    assert metadata["music"] == "music.wav" and metadata["description"].endswith("Music: music")
     assert (out_dir / "video.mp4").exists()
 
 

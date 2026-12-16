@@ -184,6 +184,22 @@ def test_description_shortens_authors_and_reports_too_long(tmp_path):
     assert [i.check for i in issues] == ["limits"]
 
 
+
+def test_a_long_credit_list_is_grouped_by_creator_and_every_link_goes_to_credits_txt(tmp_path):
+    from autopilot.models import Script, Section, Short
+    from autopilot.package import write_package
+
+    script = Script("t", "T", "Desc", ["x"], "TH", [Section("n", "q", [])], [Short("a b", "")])
+    clips = [Clip(Path(f"p{n}.jpg"), f"https://www.flickr.com/photos/{n:060d}", "ell brown (CC BY 2.0, Openverse)", 5.0, frozenset())
+             for n in range(80)]
+    issues = []
+    write_package(tmp_path, script, [], clips, issues, music="Rising Tide - Kevin MacLeod (incompetech.com) CC BY 4.0.mp3")
+    description = json.loads((tmp_path / "metadata.json").read_text(encoding="utf-8"))["description"]
+    assert "ell brown (CC BY 2.0, Openverse) x80" in description and "flickr" not in description and not issues
+    assert description.endswith("Music: Rising Tide - Kevin MacLeod (incompetech.com) CC BY 4.0")
+    full = (tmp_path / "credits.txt").read_text(encoding="utf-8")
+    assert full.count("flickr.com") == 80 and "Music: Rising Tide" in full
+
 def test_ai_finder_stops_after_two_failures_in_a_row(tmp_path, monkeypatch):
     from autopilot.__main__ import ai_finder
 

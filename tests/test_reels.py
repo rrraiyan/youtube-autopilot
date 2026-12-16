@@ -303,8 +303,8 @@ def test_reels_are_voiced_together_with_the_real_slot(tmp_path):
     tts = FakeTTS("gemini-a")
     slot = VoiceSlot([tts], None, align=fake_align())
     out, issues, llm, voice, meta = run_reels(tmp_path, [*ANSWERS, pipeline_reels(4)], voice=slot)
-    assert meta["voice"]["reel_calls"] == 1 and meta["voice"]["calls"] == 2  # the long script is about 1,000 words: two chunks of up to 900
-    assert tts.calls == 3 and len(list(out.glob("reel_*.mp4"))) == 4
+    assert meta["voice"]["reel_calls"] == 2 and meta["voice"]["calls"] == 3  # the long script (about 1,000 words) takes three chunks of up to 450, the reels together two
+    assert tts.calls == 5 and len(list(out.glob("reel_*.mp4"))) == 4
 
 
 # ---- review fixes: hooks, whole-list retry, spoken numbers, voice issues, metadata ----
@@ -538,3 +538,13 @@ def test_a_fixed_reel_count_is_asked_for_and_enforced():
     assert len(reels) == 3 and "exactly 3 reels" in llm.prompts[0] and "there were 4 reels" in llm.prompts[1]
     plain = FakeLLM([answer(4)])
     assert len(write_reels(script(), "p", plain)) == 4 and "3 to 5 reels" in plain.prompts[0]
+
+
+
+def test_with_text_overlays_off_only_the_part_label_is_drawn():
+    from autopilot.pipeline import _shown
+    from autopilot.render import Overlay
+
+    overlays = [Overlay(0, 1, "Hook", "title"), Overlay(0, 9, "Part 1/3", "label"), Overlay(2, 3, "2,000", "callout"), Overlay(8, 9, "Next?", "card")]
+    assert _shown(overlays, True) == overlays
+    assert [o.text for o in _shown(overlays, False)] == ["Part 1/3"]

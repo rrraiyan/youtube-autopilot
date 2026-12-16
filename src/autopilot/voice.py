@@ -2,6 +2,7 @@ import base64
 import hashlib
 import os
 import shutil
+import subprocess
 import time
 import wave
 from array import array
@@ -14,7 +15,11 @@ import httpx
 from autopilot.align import MIN_RATIO, Alignment, SentenceTimes, Word, align_chunk, script_words, spread_words
 
 SAMPLE_RATE = 24000
-CHUNK_WORDS = 900  # one TTS call voices whole sections up to about this many words
+# One TTS call voices whole sections up to about this many words. Measured: one 882-word take drifted from 177 words per
+# minute (sections 0-1) down to 141 wpm (section 6), and the next take was back at 187 wpm; shorter takes drift less.
+CHUNK_WORDS = 450
+PACE_TOLERANCE = 0.04  # a section within 4% of the target pace is left alone
+PACE_CLAMP = (0.88, 1.12)  # the most a section is sped up or slowed down
 MIN_SENTENCE_HEARD = 0.6  # a sentence with fewer of its words heard than this counts as missing from the recording
 TAIL_WORDS = 5  # the last words of a chunk must all be heard: a voice that stops early loses the end
 RETRY_CAP = 30.0  # seconds: the longest a 429/5xx answer may ask us to wait before the one retry
@@ -160,9 +165,75 @@ class Narration:
     calls: int = 0
     note: str = ""  # e.g. word times were estimated because no aligner could load
     issues: list[str] = field(default_factory=list)  # sentences the recording lacks: the caller reports each as Issue("media", ...)
+    pace: dict = field(default_factory=dict)  # {"target_wpm", "before": {section: wpm}, "after": {section: wpm}} from even_pace
 
     def info(self) -> dict:
-        return {"engine": self.engine, "voice": self.voice, "calls": self.calls, **({"note": self.note} if self.note else {})}
+        return {"engine": self.engine, "voice": self.voice, "calls": self.calls, **({"note": self.note} if self.note else {}),
+                **({"pace": self.pace} if self.pace else {})}
+
+
+def _section_pace(out: "Narration", n: int) -> float | None:
+    """Words per second the section is spoken at: first word start to last word end per sentence, else the WAV length."""
+    count, seconds = 0, 0.0
+    for words, length in zip(out.words[n], out.lengths[n]):
+        count += len(words)
+        seconds += (words[-1].end - words[0].start) if words else length
+    return count / seconds if count and seconds > 0 else None
+
+
+def _stretch_wav(src: Path, dst: Path, factor: float) -> None:
+    from autopilot.checks import ffmpeg_exe
+
+    r = subprocess.run(
+        [ffmpeg_exe(), "-y", "-v", "error", "-i", str(src), "-filter:a", f"atempo={factor:.5f}",
+         "-ar", str(SAMPLE_RATE), "-ac", "1", "-c:a", "pcm_s16le", str(dst)],
+        capture_output=True, text=True, timeout=120,
+    )
+    if r.returncode != 0 or not dst.exists():
+        raise RuntimeError((r.stderr or "ffmpeg failed").strip().splitlines()[-1][:120] if (r.stderr or "").strip() else "ffmpeg failed")
+
+
+def even_pace(out: "Narration") -> "Narration":
+    """Give every section the narration's median pace by time-stretching its sentence WAVs (pitch kept). Never raises."""
+    paces = {n: _section_pace(out, n) for n in range(len(out.paths))}
+    paces = {n: p for n, p in paces.items() if p}
+    if len(paces) < 2:
+        return out
+    ordered = sorted(paces.values())
+    mid = len(ordered) // 2
+    target = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+    after, changed = dict(paces), []
+    for n, pace in paces.items():
+        if abs(pace - target) / target <= PACE_TOLERANCE:
+            continue
+        factor = min(max(target / pace, PACE_CLAMP[0]), PACE_CLAMP[1])
+        temps = []
+        try:
+            for path in out.paths[n]:
+                tmp = path.with_name(path.stem + "_pace.wav")
+                _stretch_wav(path, tmp, factor)
+                temps.append((path, tmp))
+        except Exception as e:  # ffmpeg missing, a bad file, a timeout: keep the section as it was
+            print(f"Voice pace: section {n} left as is ({str(e) or type(e).__name__})")
+            for _, tmp in temps:
+                tmp.unlink(missing_ok=True)
+            continue
+        for path, tmp in temps:
+            os.replace(tmp, path)
+        out.lengths[n] = [x / factor for x in out.lengths[n]]
+        for words in out.words[n]:
+            for w in words:
+                w.start, w.end = w.start / factor, w.end / factor
+        after[n] = pace * factor
+        changed.append((n, factor))
+    out.pace = {"target_wpm": round(target * 60), "before": {n: round(p * 60) for n, p in paces.items()},
+                "after": {n: round(p * 60) for n, p in after.items()}}
+    if changed:
+        print(f"Voice pace: target {round(target * 60)} wpm; sections {', '.join(str(n) for n, _ in changed)} adjusted "
+              f"({', '.join(f'{(f - 1) * 100:+.0f}%' for _, f in changed)})")
+    else:
+        print("Voice pace: even (all within 4%)")
+    return out
 
 
 def cache_key(engine: str, voice: str, style: str, text: str) -> str:
@@ -363,7 +434,7 @@ class VoiceSlot:
         if not self._listen:
             out.note = "word times estimated by letter count (no speech-to-text model could load)"
         out.engine, out.voice, out.calls = v.engine, v.voice_name, self._spent
-        return out
+        return even_pace(out)
 
     def _voice_chunk(self, v: GeminiVoice, text: str, lines: list[str], path: Path, cache: Path | None,
                      last_resort: bool = False):

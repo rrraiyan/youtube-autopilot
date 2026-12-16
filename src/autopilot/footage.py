@@ -1,6 +1,7 @@
 import hashlib
 import json
 import re
+import subprocess
 import time
 import threading
 from dataclasses import dataclass
@@ -9,6 +10,7 @@ from pathlib import Path
 import httpx
 
 from autopilot import relevance
+from autopilot.checks import ffmpeg_exe
 from autopilot.models import Clip
 from autopilot.research import get
 
@@ -105,6 +107,46 @@ class Candidate:
     page_url: str
     author: str
     preview: str = ""  # a small picture of the clip, for the relevance check
+    width: int = 0  # 0 = unknown
+    height: int = 0
+
+
+def shape_rank(width, height, tall: bool | None) -> int:
+    """0 when the picture's shape matches the frame (tall: height > width; wide: width >= height), 1 when unknown or the frame is
+    not asked for, 2 when it does not match."""
+    if tall is None or not width or not height:
+        return 1
+    return 0 if (height > width) == bool(tall) else 2
+
+
+GREEN_SHARE = 0.25  # a clip with this share of flat chroma green in a sampled frame is a green-screen clip
+_green_verdicts: dict[str, bool] = {}
+
+
+def _green_frame(path: Path, at: float) -> bool | None:
+    """Whether the frame at `at` seconds is mostly chroma green; None when no frame could be read."""
+    try:
+        r = subprocess.run(
+            [ffmpeg_exe(), "-nostdin", "-hide_banner", "-loglevel", "error", "-ss", f"{at:.2f}", "-i", str(path),
+             "-frames:v", "1", "-vf", "scale=16:9", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+            capture_output=True, timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    data = r.stdout
+    if len(data) < 16 * 9 * 3:
+        return None
+    px = [data[i:i + 3] for i in range(0, 16 * 9 * 3, 3)]
+    return sum(1 for p in px if p[1] > 150 and p[0] < 110 and p[2] < 110) / len(px) >= GREEN_SHARE
+
+
+def is_green_screen(path: Path, seconds: float = 0.0) -> bool:
+    """Whether a video clip is (partly) a raw green-screen clip: any of a few sampled frames is mostly chroma green. Cached per file."""
+    key = str(path)
+    if key not in _green_verdicts:
+        times = [0.3] + ([seconds / 2] if seconds > 1 else []) + ([max(seconds - 0.5, 0.3)] if seconds > 2 else [])
+        _green_verdicts[key] = any(_green_frame(path, t) for t in times)
+    return _green_verdicts[key]
 
 
 def _words(text: str) -> set[str]:
@@ -155,17 +197,20 @@ def pixabay_candidates(query: str, cache_dir: Path, api_key: str, client: httpx.
             found.append(Candidate(
                 f"pixabay_{hit['id']}.mp4", _words(hit.get("tags", "")), float(hit["duration"]),
                 best["url"], hit["pageURL"], hit["user"], _pixabay_preview(hit, best),
+                int(best["width"]), int(best.get("height") or 0),
             ))
         return found
     except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError, OSError):
         return []
 
 
-def pexels_candidates(query: str, cache_dir: Path, api_key: str, client: httpx.Client) -> list[Candidate]:
+def pexels_candidates(
+    query: str, cache_dir: Path, api_key: str, client: httpx.Client, tall: bool | None = None,
+) -> list[Candidate]:
     try:
         r = client.get(
             SEARCH_URL,
-            params={"query": query, "orientation": "landscape", "per_page": SEARCH_PAGE},
+            params={"query": query, "orientation": "portrait" if tall else "landscape", "per_page": SEARCH_PAGE},
             headers={"Authorization": api_key},
         )
         r.raise_for_status()
@@ -181,6 +226,7 @@ def pexels_candidates(query: str, cache_dir: Path, api_key: str, client: httpx.C
             found.append(Candidate(
                 f"pexels_{video['id']}.mp4", _words(video["url"]), float(video["duration"]),
                 best["link"], video["url"], video["user"]["name"], video.get("image") or "",
+                int(best["width"]), int(best.get("height") or 0),
             ))
         return found
     except (httpx.HTTPError, KeyError, ValueError, TypeError):
@@ -189,7 +235,7 @@ def pexels_candidates(query: str, cache_dir: Path, api_key: str, client: httpx.C
 
 def pick_clip(
     candidates: list[Candidate], words: set[str], exclude: set[str], cache_dir: Path, client: httpx.Client,
-    min_seconds: float = 5, min_overlap: int = 0, describe: str = "",
+    min_seconds: float = 5, min_overlap: int = 0, describe: str = "", tall: bool | None = None, avoid: tuple = (),
 ) -> Clip | None:
     """Best-matching clip not used yet in this video: most shared words, then search order.
 
@@ -198,6 +244,12 @@ def pick_clip(
 
     With describe (the shot's picture description), the preview of every clip that passes is scored against it:
     clips below relevance.MIN_RELEVANCE are dropped and the best score goes first. Nothing changes when scoring is unavailable.
+
+    With avoid (things the description's words could wrongly bring up), a clip whose preview scores higher for any of them than for
+    the description is dropped too.
+
+    With tall (True: 9:16 frame, False: 16:9), clips of that shape go first, unknown shapes next, the other shape last (still used
+    when nothing else passes). Relevance order is kept within each group. Raw green-screen clips are never returned.
     """
     words = _words(" ".join(words))
     fresh = [
@@ -206,8 +258,10 @@ def pick_clip(
     ]
     ranked = sorted(fresh, key=lambda c: -len(c.tags & words))  # stable: ties keep the site's order
     if describe and ranked:
-        gated = relevance.gate(describe, ranked, lambda c: c.preview, cache_dir, client)
+        gated = relevance.gate(describe, ranked, lambda c: c.preview, cache_dir, client, **({"avoid": avoid} if avoid else {}))
         ranked = ranked if gated is None else gated
+    if tall is not None:
+        ranked = sorted(ranked, key=lambda c: shape_rank(c.width, c.height, tall))  # stable
     for c in ranked:
         path = cache_dir / c.key
         try:
@@ -217,6 +271,8 @@ def pick_clip(
                 part = path.with_name(path.name + f".{threading.get_ident()}.part")
                 part.write_bytes(d.content)
                 part.replace(path)
+            if is_green_screen(path, c.seconds):
+                continue
             return Clip(path, page_url=c.page_url, author=c.author, seconds=c.seconds, tags=frozenset(c.tags))
         except (httpx.HTTPError, OSError):
             continue

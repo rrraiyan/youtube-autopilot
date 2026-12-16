@@ -200,6 +200,55 @@ def _without_text_pictures(text: str, passing: list[tuple[int, float]], previews
     return kept
 
 
+def _without_avoided(passing: list[tuple[int, float]], previews: list, avoid) -> list[tuple[int, float]]:
+    """`passing` (item index, description score) pairs minus those whose preview scores higher for any `avoid` term than for
+    the description (the things the description's words could wrongly bring up, e.g. "lemon" for "lime"). A term the model
+    cannot score is ignored."""
+    if not passing or not avoid:
+        return passing
+    images = [previews[n] for n, _ in passing]
+    gone = [False] * len(passing)
+    for term in avoid:
+        seen = score(term, images)
+        if seen is not None:
+            gone = [g or a > x for g, a, (_, x) in zip(gone, seen, passing)]
+    kept = [p for p, g in zip(passing, gone) if not g]
+    _count(rejected=len(passing) - len(kept))
+    return kept
+
+
+def clears(text: str, image: Path, avoid=()) -> bool:
+    """Whether a picture file shows `text`: its score reaches MIN_RELEVANCE and no `avoid` term scores higher. True when the
+    model is unavailable or cannot read the picture (the caller then keeps today's choice). Never raises."""
+    try:
+        own = score(text, [image])
+        if own is None:
+            return True
+        return own[0] >= MIN_RELEVANCE and bool(_without_avoided([(0, own[0])], [image], avoid))
+    except Exception:
+        return True
+
+
+def thumbnail(path: Path, at: float = 0.0, size: int = 384) -> bytes | None:
+    """A JPEG of a picture (or, for a video, the frame `at` seconds in) with its long side at most `size` pixels; None if unreadable."""
+    try:
+        from PIL import Image as PILImage
+
+        if path.suffix.lower() in (".jpg", ".jpeg", ".png"):
+            im = _open(path)
+        else:
+            frame = frame_of(path, at) or frame_of(path, 0.0)
+            if frame is None:
+                return None
+            im = _open(frame)
+        im.thumbnail((size, size), PILImage.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=80)
+        return buf.getvalue()
+    except Exception:
+        return None
+
+
 def shows_text(text: str, image: Path) -> bool:
     """True when the picture looks more like written words than like `text` (the check found pictures get). False when unsure."""
     try:
@@ -210,7 +259,7 @@ def shows_text(text: str, image: Path) -> bool:
         return False
 
 
-def _look(text: str, items: list, preview_of, cache_dir: Path, client: httpx.Client) -> tuple[list[tuple], list]:
+def _look(text: str, items: list, preview_of, cache_dir: Path, client: httpx.Client, avoid=()) -> tuple[list[tuple], list]:
     """Fetch and score one batch: (the (item, score) pairs that passed, the items with no usable preview or score)."""
     with ThreadPoolExecutor(PREVIEW_WORKERS) as pool:
         previews = list(pool.map(lambda i: _preview(preview_of(i), cache_dir, client), items))
@@ -231,13 +280,14 @@ def _look(text: str, items: list, preview_of, cache_dir: Path, client: httpx.Cli
     judged = [x for x in by_item if x is not None]
     _count(scored=len(judged), rejected=sum(x < MIN_RELEVANCE for x in judged), unjudged=len(items) - len(judged))
     passing = _without_text_pictures(text, [(n, x) for n, x in enumerate(by_item) if x is not None and x >= MIN_RELEVANCE], previews)
+    passing = _without_avoided(passing, previews, avoid)
     return [(items[n], x) for n, x in passing], [i for i, x in zip(items, by_item) if x is None]
 
 
-def gate(text: str, items: list, preview_of, cache_dir: Path, client: httpx.Client) -> list | None:
+def gate(text: str, items: list, preview_of, cache_dir: Path, client: httpx.Client, avoid=()) -> list | None:
     """The items whose preview shows `text`, best score first (ties keep the given order).
 
-    The first TOP items are looked at, their previews fetched side by side; only when none of them passes, the next TOP, up to MAX_LOOK items in all. Items below MIN_RELEVANCE, or that look more like writing, are dropped. An item with no usable preview is not judged (counted in STATS): it only follows scored items that passed, and is never chosen when none did.
+    The first TOP items are looked at, their previews fetched side by side; only when none of them passes, the next TOP, up to MAX_LOOK items in all. Items below MIN_RELEVANCE, that look more like writing, or that score higher for any `avoid` term than for `text`, are dropped. An item with no usable preview is not judged (counted in STATS): it only follows scored items that passed, and is never chosen when none did.
     None when nothing could be scored (model unavailable): the caller then keeps today's choice.
     """
     if _load() is None:
@@ -246,7 +296,7 @@ def gate(text: str, items: list, preview_of, cache_dir: Path, client: httpx.Clie
     kept: list[tuple] = []
     unjudged: list = []
     for start in range(0, len(items), TOP):
-        passed, bare = _look(text, items[start:start + TOP], preview_of, cache_dir, client)
+        passed, bare = _look(text, items[start:start + TOP], preview_of, cache_dir, client, avoid)
         kept += passed
         unjudged += bare
         if kept:

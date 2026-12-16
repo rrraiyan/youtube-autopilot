@@ -44,6 +44,7 @@ class Profile:
     max_ai_images: int = MAX_AI_IMAGES
     max_ai_reel_images: int = MAX_AI_REEL_IMAGES
     reel_count: int | None = None  # [reels] count: exactly this many reels; None keeps the default 3 to 5
+    text_overlays: bool = True  # [visuals] text_overlays: false = no titles, headings, numbers or hooks written over the pictures
     concept: bool = False  # [script] concept: plan hook, question, three reveals and data beats before writing
     raw: dict = field(default_factory=dict)  # the whole toml, so unknown keys are kept
 
@@ -119,5 +120,6 @@ def load_profile(name: str | None) -> Profile:
         max_ai_reel_images=visuals.get("max_ai_reel_images", MAX_AI_REEL_IMAGES),
         reel_count=data.get("reels", {}).get("count"),
         concept=bool(data.get("script", {}).get("concept", False)),
+        text_overlays=bool(visuals.get("text_overlays", True)),
         raw=data,
     )

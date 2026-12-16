@@ -15,6 +15,7 @@ from pathlib import Path
 import httpx
 
 from autopilot import relevance
+from autopilot.footage import shape_rank
 from autopilot.models import Clip
 from autopilot.research import get
 
@@ -112,7 +113,7 @@ def search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
 
 def pick_image(
     records: list[dict], words: set[str], exclude: set[str], cache_dir: Path, client: httpx.Client,
-    min_overlap: int = 1, describe: str = "",
+    min_overlap: int = 1, describe: str = "", tall: bool | None = None, avoid: tuple = (),
 ) -> Clip | None:
     """The best-matching photo not used yet.
 
@@ -121,6 +122,12 @@ def pick_image(
 
     With describe (the shot's picture description), the preview of every photo that passes is scored against it:
     photos below relevance.MIN_RELEVANCE are dropped and the best score goes first. Nothing changes when scoring is unavailable.
+
+    With avoid (things the description's words could wrongly bring up), a photo whose preview scores higher for any of them than for
+    the description is dropped too.
+
+    With tall (True: 9:16 frame, False: 16:9), photos of that shape go first, unknown shapes next, the other shape last
+    (still used when nothing else passes); relevance order is kept within each group.
     """
     words = _words(" ".join(words))
 
@@ -133,8 +140,10 @@ def pick_image(
     ]
     ranked = sorted(fresh, key=lambda r: score(r), reverse=True)
     if describe and ranked:
-        gated = relevance.gate(describe, ranked, lambda r: r.get("preview", ""), cache_dir, client)
+        gated = relevance.gate(describe, ranked, lambda r: r.get("preview", ""), cache_dir, client, **({"avoid": avoid} if avoid else {}))
         ranked = ranked if gated is None else gated
+    if tall is not None:
+        ranked = sorted(ranked, key=lambda r: shape_rank(r.get("width", 0), r.get("height", 0), tall))  # stable
     for record in ranked:
         path = cache_dir / record["key"]
         try:

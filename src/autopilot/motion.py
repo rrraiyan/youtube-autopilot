@@ -42,6 +42,15 @@ def enabled() -> bool:
     return os.environ.get("AUTOPILOT_MOTION", "1") != "0"
 
 
+FLAT_DEPTH = 0.725  # the one depth every pixel gets in a flat move: a uniform slow pan of half MAX_DISP and a gentle zoom
+
+
+def depth_on() -> bool:
+    """Depth parallax only when AUTOPILOT_DEPTH=1. 16 Dec: the owner saw the depth warp bend still pictures ("breaks the
+    picture"), so by default a still gets a flat move: the whole picture zooms and pans together, nothing is warped."""
+    return os.environ.get("AUTOPILOT_DEPTH", "0") == "1"
+
+
 # ---------- depth ----------
 
 _state: dict = {"pipe": None}
@@ -291,7 +300,10 @@ def frames(image: "Path | np.ndarray", seconds: float, size: tuple[int, int], mo
     if crop:
         bgr = crop_box(bgr, crop)
     # a cropped picture, or a file still whole, is looked up by what it holds; a vertical frame without a crop shows the centre
-    depth = (depth_fn or depth_map)(image if depth_fn is None and not crop else bgr)
+    if depth_fn is None and not depth_on():
+        depth, layered = np.full(bgr.shape[:2], FLAT_DEPTH, np.float32), False  # flat: no depth model, no cut-out layer
+    else:
+        depth = (depth_fn or depth_map)(image if depth_fn is None and not crop else bgr)
     canvas, dep = fit_canvas(bgr, depth, width, height, centre=height > width)
     dep = cv2.GaussianBlur(dep, (0, 0), 1.5)  # a soft depth keeps edges from tearing
     mask = foreground_mask(dep) if layered else None

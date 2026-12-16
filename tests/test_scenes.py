@@ -81,3 +81,99 @@ def test_map_point_with_text_coordinates_falls_back_to_the_background(tmp_path):
     Image.new("RGB", (64, 36), (90, 90, 90)).save(bg)
     beat = {"type": "map_route", "points": [{"label": "A", "lat": "31.2 N", "lon": 29.9, "quote": "q"}, {"label": "B", "quote": "q"}]}
     assert scenes.render(beat, bg, (320, 180), tmp_path / "out.mp4") == bg
+
+
+# ---------- nothing cut off, nothing in the caption band ----------
+
+LONG = "The very long label that must be wrapped shrunk and never cut off at either edge of the frame"
+SIZES = [(1920, 1080), (1080, 1920)]
+LONG_BEATS = {
+    "compare_bars": {"type": "compare_bars", "title": LONG + " " + LONG, "unit": "years", "source": "Src",
+                     "items": [{"label": LONG, "value": 2000, "quote": "q"}, {"label": "Short", "value": 1234.5, "quote": "q"},
+                               {"label": "Mid", "value": 80, "quote": "q"}]},
+    "counter": {"type": "counter", "title": LONG, "value": 2300000, "unit": LONG, "quote": "q"},
+    "timeline": {"type": "timeline", "title": LONG, "events": [
+        {"label": "First underwater concrete in Baiae " + LONG, "year": "37 BC", "quote": "q"},
+        {"label": "Middle", "year": "79 AD", "quote": "q"},
+        {"label": "Pantheon dedicated in Rome " + LONG, "year": "126 AD", "quote": "q"}]},
+    "process": {"type": "process", "title": LONG, "steps": [{"label": LONG, "quote": "q"} for _ in range(6)]},
+    "map_route": {"type": "map_route", "title": LONG, "points": [
+        {"label": "Start " + LONG, "lat": 31.2, "lon": 29.9, "quote": "q"},
+        {"label": "Middle " + LONG, "lat": 38.0, "lon": 20.0, "quote": "q"},
+        {"label": "End " + LONG, "lat": 41.9, "lon": 12.5, "quote": "q"}]},
+}
+
+
+def last_frame(beat, size):
+    """The scene's last frame drawn on a flat grey background, and a mask of the pixels that differ from it."""
+    import numpy as np
+    from PIL import ImageDraw
+    w, h = size
+    seconds, u = scenes.duration(beat), min(size) / 1080
+    frames = []
+    for grey in (40,):
+        img = Image.new("RGB", size, (grey, grey, grey))
+        draw = ImageDraw.Draw(img)
+        scenes._title(draw, beat, size, seconds, u)
+        if beat["type"] == "map_route":
+            scenes._map_route(draw, img, beat, size, seconds, seconds, u, {})
+        else:
+            scenes.DRAWERS[beat["type"]](draw, img, beat, size, seconds, seconds, u)
+        frames.append(np.asarray(img).astype(int))
+    return frames[0], np.full((h, w, 3), 40)
+
+
+@pytest.mark.parametrize("kind", ["compare_bars", "counter", "timeline", "process"])
+@pytest.mark.parametrize("size", SIZES)
+def test_long_text_stays_inside_the_frame_and_above_the_caption_band(kind, size):
+    import numpy as np
+    w, h = size
+    a, b = last_frame(LONG_BEATS[kind], size)
+    drawn = np.abs(a - b).sum(axis=2) > 30  # pixels that do not just show the background
+    band = 0.78 if h > w else 0.80
+    assert drawn.any()
+    assert not drawn[round(h * band):].any(), "something is drawn in the caption band"
+    ys, xs = np.nonzero(drawn)
+    assert xs.min() >= 0.02 * w and xs.max() <= 0.98 * w and ys.min() >= 0
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_map_stays_inside_its_panel_and_above_the_caption_band(size):
+    import numpy as np
+    w, h = size
+    a, b = last_frame(LONG_BEATS["map_route"], size)
+    drawn = np.abs(a - b).sum(axis=2) > 30
+    assert not drawn[round(h * (0.78 if h > w else 0.80)):].any()
+    ys, xs = np.nonzero(drawn)
+    assert xs.min() >= 0.045 * w and xs.max() <= 0.955 * w
+
+
+def test_fit_wraps_shrinks_and_ends_with_an_ellipsis_only_as_a_last_resort():
+    lines, size = scenes._fit("Distance from Pompeii to Privernum site with matching walls", 60, 900, 2)
+    assert " ".join(lines) == "Distance from Pompeii to Privernum site with matching walls" and len(lines) <= 2 and 33 <= size <= 60
+    assert all(scenes._font(size).getlength(x) <= 900 for x in lines)
+    lines, size = scenes._fit(LONG * 3, 60, 500, 2)
+    assert size == 33 and len(lines) == 2 and lines[-1].endswith("\u2026")
+    assert scenes._font(size).getlength(lines[-1]) <= 500
+
+
+def test_bar_value_label_never_passes_the_right_edge():
+    import numpy as np
+    for size in SIZES:
+        w = size[0]
+        a, b = last_frame({**LONG_BEATS["compare_bars"], "unit": "kilometres of aqueduct per year"}, size)
+        xs = np.nonzero((np.abs(a - b).sum(axis=2) > 30).any(axis=0))[0]
+        assert xs.max() <= 0.97 * w
+
+
+@pytest.mark.parametrize("unit,items", [
+    ("years / percent", [{"label": "A", "value": 1}, {"label": "B", "value": 2}]),
+    ("years or percent", [{"label": "A", "value": 1}, {"label": "B", "value": 2}]),
+    ("m", [{"label": "A", "value": 1, "unit": "years"}, {"label": "B", "value": 2, "unit": "percent"}]),
+])
+def test_bars_with_mixed_units_are_rejected(unit, items, tmp_path, picture):
+    beat = {"type": "compare_bars", "unit": unit, "items": items}
+    with pytest.raises(ValueError, match="bars need one unit"):
+        scenes._validate(beat)
+    assert scenes.render(beat, picture, (320, 180), tmp_path / "b.mp4") == picture
+    scenes._validate({"type": "compare_bars", "unit": "years", "items": [{"label": "A", "value": 1, "unit": "years"}, {"label": "B", "value": 2}]})

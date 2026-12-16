@@ -103,6 +103,41 @@ def _wrap(text: str, size: int, width: float) -> list[str]:
     return lines + [line] if line else lines
 
 
+def _ellipsize(line: str, size: int, width: float, force: bool = False) -> str:
+    """`line` cut (at a word if it can) and ended with an ellipsis so it fits `width`."""
+    font = _font(size)
+    if not force and font.getlength(line) <= width:
+        return line
+    line = line.rstrip(" .,;:")
+    while line and font.getlength(line + "\u2026") > width:
+        cut = line.rstrip().rsplit(" ", 1)
+        line = (cut[0] if len(cut) > 1 else line[:-1]).rstrip(" .,;:")
+    return line + "\u2026"
+
+
+def _fit(text, size, width: float, max_lines: int = 1, height: float | None = None, spacing: float = 1.15) -> tuple[list[str], int]:
+    """(lines, font size): `text` wrapped and shrunk (down to 55% of `size`) until every line fits `width`, there are at most
+    `max_lines` lines and, when given, they fit `height`. No word is dropped unless even the smallest size does not fit;
+    then the last line ends with an ellipsis."""
+    text = " ".join(str(text).split())
+    s = max(8, round(size))
+    lo = max(8, round(size * 0.55))
+    while True:
+        lines = _wrap(text, s, width)
+        ok = len(lines) <= max_lines and all(_font(s).getlength(x) <= width for x in lines)
+        if ok and (height is None or len(lines) * s * spacing <= height):
+            return lines, s
+        if s <= lo:
+            break
+        s = max(lo, s - max(1, s // 20))
+    cap = max_lines if height is None else max(1, min(max_lines, int(height / (s * spacing))))
+    merged = len(lines) > cap
+    if merged:
+        lines = lines[:cap - 1] + [" ".join(lines[cap - 1:])]
+    out = [_ellipsize(x, s, width) for x in lines[:-1]]
+    return out + [_ellipsize(lines[-1], s, width, force=merged)], s
+
+
 def _number(x) -> float:
     try:
         return float(x)
@@ -156,37 +191,60 @@ def _base_frame(bg: np.ndarray, size: tuple[int, int], t: float, seconds: float,
 # ---------- the five scenes ----------
 # Each draws one frame: (draw, image, beat, size, t, seconds, u) where u = min(size)/1080 scales sizes for any frame shape.
 
+def _top(size) -> float:
+    """Where the content starts: below the title lines."""
+    w, h = size
+    return h * (0.19 if h > w else 0.22)
+
+
+def _bottom(size) -> float:
+    """Where the content ends: above the band the captions use (nothing but the source line is drawn below 80%, 78% in Shorts)."""
+    w, h = size
+    return h * (0.76 if h > w else 0.78)
+
+
 def _title(draw, beat, size, t, u):
     title = str(beat.get("title", "")).strip()
     if title:
         a = out_cubic(_window(t, 0.0, 0.4))
         w, h = size
-        lines = _wrap(title, round(60 * u), w * 0.86)[:2]
+        lines, fs = _fit(title, 60 * u, w * 0.86, 3 if h > w else 2)
         for i, line in enumerate(lines):
-            _text(draw, (w / 2, h * 0.07 + i * 70 * u + (1 - a) * 30 * u), line, 60 * u, WHITE if a > 0.2 else GREY, "ma")
+            _text(draw, (w / 2, h * (0.05 if h > w else 0.07) + i * fs * 1.17 + (1 - a) * 30 * u), line, fs, WHITE if a > 0.2 else GREY, "ma")
 
 
 def _bars(draw, img, beat, size, t, seconds, u):
     items = beat["items"]
     unit = str(beat.get("unit", ""))
     w, h = size
-    top, bottom = h * 0.20, h * 0.86
+    top, bottom = _top(size), _bottom(size)
     row = (bottom - top) / len(items)
     biggest = max(_number(i["value"]) for i in items) or 1.0
     best = max(range(len(items)), key=lambda k: _number(items[k]["value"]))
     x0, xmax = w * 0.08, w * 0.84
+    gap = 14 * u
+    vsize = min(row * 0.40 * 0.8, 44 * u)
+    finals = []  # the value text at full length, shrunk to fit a third of the width
+    for item in items:
+        fin = f"{_fmt(_number(item['value']), _decimals(item['value']))} {unit}".strip()
+        finals.append(_fit(fin, vsize, w * 0.30)[1])
+    for item, fs in zip(items, finals):  # the longest bar leaves room for its own value text
+        fin = f"{_fmt(_number(item['value']), _decimals(item['value']))} {unit}".strip()
+        share = max(_number(item["value"]) / biggest, 0.05)
+        xmax = min(xmax, x0 + (w * 0.96 - gap - _font(fs).getlength(fin) - x0) / share)
     for k, item in enumerate(items):
         value = _number(item["value"])
         grow = out_cubic(_window(t, 0.5 + 0.35 * k, 1.3))
         y = top + k * row
         a = out_cubic(_window(t, 0.4 + 0.35 * k, 0.3))
-        _text(draw, (x0, y + (1 - a) * 12 * u), str(item["label"]), min(row * 0.34, 44 * u), WHITE if a > 0.3 else GREY, "la")
+        lab, lsz = _fit(item["label"], min(row * 0.34, 44 * u), w * 0.84 - x0)
+        _text(draw, (x0, y + (1 - a) * 12 * u), lab[0], lsz, WHITE if a > 0.3 else GREY, "la")
         by, bh = y + row * 0.40, row * 0.40
         length = max(1.0, (xmax - x0) * (value / biggest) * grow) if grow > 0 else 0
         if length:
             draw.rounded_rectangle((x0, by, x0 + length, by + bh), radius=bh / 3, fill=GOLD if k == best else STEEL)
             shown = _fmt(value * grow, _decimals(item["value"]))
-            _text(draw, (x0 + length + 14 * u, by + bh / 2), f"{shown} {unit}".strip(), min(bh * 0.8, 44 * u), WHITE, "lm")
+            _text(draw, (x0 + length + gap, by + bh / 2), f"{shown} {unit}".strip(), finals[k], WHITE, "lm")
 
 
 def _counter(draw, img, beat, size, t, seconds, u):
@@ -200,7 +258,9 @@ def _counter(draw, img, beat, size, t, seconds, u):
     unit = str(beat.get("unit", "")).strip()
     if unit:
         a = out_cubic(_window(t, 0.6, 0.5))
-        _text(draw, (w / 2, h * 0.47 + big * 0.78 + (1 - a) * 20 * u), unit, 64 * u, WHITE if a > 0.3 else GREY, "ma")
+        lines, fs = _fit(unit, 64 * u, w * 0.86, 2)
+        for i, line in enumerate(lines):
+            _text(draw, (w / 2, h * 0.47 + big * 0.78 + i * fs * 1.15 + (1 - a) * 20 * u), line, fs, WHITE if a > 0.3 else GREY, "ma")
     bar_w = w * 0.5 * out_cubic(_window(t, 0.2, 0.8))
     draw.rounded_rectangle((w / 2 - bar_w / 2, h * 0.47 - big * 0.72, w / 2 + bar_w / 2, h * 0.47 - big * 0.72 + 8 * u), radius=4, fill=STEEL)
 
@@ -211,9 +271,9 @@ def _timeline(draw, img, beat, size, t, seconds, u):
     n = len(events)
     portrait = h > w
     if portrait:
-        a0, a1 = (w * 0.2, h * 0.22), (w * 0.2, h * 0.84)
+        a0, a1 = (w * 0.2, _top(size) + h * 0.03), (w * 0.2, h * 0.68)
     else:
-        a0, a1 = (w * 0.10, h * 0.56), (w * 0.90, h * 0.56)
+        a0, a1 = (w * 0.10, h * 0.50), (w * 0.90, h * 0.50)
     draw_t = _window(t, 0.2, seconds * 0.62)
     prog = out_cubic(draw_t) if draw_t < 1 else 1.0
     px = lambda f: (a0[0] + (a1[0] - a0[0]) * f, a0[1] + (a1[1] - a0[1]) * f)  # noqa: E731
@@ -230,22 +290,30 @@ def _timeline(draw, img, beat, size, t, seconds, u):
         year, label = str(ev.get("year", "")), str(ev["label"])
         slide = (1 - out_cubic(pop)) * 24 * u
         if portrait:
-            _text(draw, (cx + 48 * u, cy - 12 * u + slide), year, 54 * u, GOLD, "ls")
-            for i, line in enumerate(_wrap(label, round(38 * u), w * 0.66)[:3]):
-                _text(draw, (cx + 48 * u, cy + 22 * u + i * 44 * u + slide), line, 38 * u, WHITE, "la")
+            room = w * 0.96 - (cx + 48 * u)
+            (year,), ysz = _fit(year, 54 * u, room)
+            lines, fs = _fit(label, 38 * u, room, 3)
+            _text(draw, (cx + 48 * u, cy - 12 * u + slide), year, ysz, GOLD, "ls")
+            for i, line in enumerate(lines):
+                _text(draw, (cx + 48 * u, cy + 22 * u + i * fs * 1.16 + slide), line, fs, WHITE, "la")
         else:
             up = k % 2 == 0
-            cx = min(max(cx, w * 0.12), w * 0.88)  # a label never runs off the screen edge
             gap = h * 0.07
-            lines = _wrap(label, round(36 * u), w * 0.80 / max(2, n) * 1.9)[:3]
+            room = min(w * 0.34, w * 0.8 / max(1, n - 1) * 1.8)  # labels on one side are two steps apart
+            lines, fs = _fit(label, 36 * u, room, 3)
+            (year,), ysz = _fit(year, 56 * u, room)
+            half = max(_font(fs).getlength(x) for x in lines) / 2
+            half = max(half, _font(ysz).getlength(year) / 2)
+            cx = min(max(cx, w * 0.04 + half), w * 0.96 - half)  # the text never runs off the screen edge
+            step = fs * 1.17
             if up:
-                _text(draw, (cx, cy - gap - 56 * u - len(lines) * 42 * u - slide), year, 56 * u, GOLD, "ms")
+                _text(draw, (cx, cy - gap - ysz - len(lines) * step - slide), year, ysz, GOLD, "ms")
                 for i, line in enumerate(lines):
-                    _text(draw, (cx, cy - gap - len(lines) * 42 * u + i * 42 * u - slide), line, 36 * u, WHITE, "ma")
+                    _text(draw, (cx, cy - gap - len(lines) * step + i * step - slide), line, fs, WHITE, "ma")
             else:
-                _text(draw, (cx, cy + gap + 56 * u + slide), year, 56 * u, GOLD, "ms")
+                _text(draw, (cx, cy + gap + ysz + slide), year, ysz, GOLD, "ms")
                 for i, line in enumerate(lines):
-                    _text(draw, (cx, cy + gap + 70 * u + i * 42 * u + slide), line, 36 * u, WHITE, "ma")
+                    _text(draw, (cx, cy + gap + ysz * 1.25 + i * step + slide), line, fs, WHITE, "ma")
 
 
 def _inv_out_cubic(y: float) -> float:
@@ -264,7 +332,7 @@ def _process(draw, img, beat, size, t, seconds, u):
     portrait = h > w
     cols = 1 if portrait else (n if n <= 4 else 3)
     rows = math.ceil(n / cols)
-    left, right, top, bottom = w * 0.07, w * 0.93, h * 0.20, h * 0.88
+    left, right, top, bottom = w * 0.07, w * 0.93, _top(size), _bottom(size)
     bw = (right - left) / cols * (0.78 if cols > 1 else 0.70)
     bh = min((bottom - top) / rows * 0.62, 260 * u)
     centres = []
@@ -303,11 +371,7 @@ def _process(draw, img, beat, size, t, seconds, u):
         r = 26 * u
         draw.ellipse((cx - hw + 14 * u, cy - hh + 14 * u, cx - hw + 14 * u + 2 * r, cy - hh + 14 * u + 2 * r), fill=GOLD)
         _text(draw, (cx - hw + 14 * u + r, cy - hh + 14 * u + r), str(k + 1), 34 * u, (0, 0, 0), "mm")
-        size_px = round(44 * u)
-        lines = _wrap(str(step["label"]), size_px, bw * 0.86)
-        while len(lines) * size_px * 1.15 > bh * 0.62 and size_px > 18:
-            size_px -= 3
-            lines = _wrap(str(step["label"]), size_px, bw * 0.86)
+        lines, size_px = _fit(step["label"], 44 * u, bw * 0.86, 4, height=bh * 0.62)
         y = cy + bh * 0.08 - len(lines) * size_px * 1.15 / 2 + size_px * 0.6
         for i, line in enumerate(lines):
             _text(draw, (cx, y + i * size_px * 1.15), line, size_px, WHITE, "mm")
@@ -374,7 +438,7 @@ def _map_static(size, panel, to_px):
 def _map_route(draw, img, beat, size, t, seconds, u, state):
     points = beat["points"]
     w, h = size
-    panel = (w * 0.05, h * 0.17, w * 0.95, h * 0.87)
+    panel = (w * 0.05, _top(size), w * 0.95, _bottom(size))
     if "layer" not in state:
         pts, to_px = _route_points(points, panel)
         state.update(pts=pts, layer=_map_static(size, panel, to_px), panel=panel)
@@ -398,10 +462,19 @@ def _map_route(draw, img, beat, size, t, seconds, u, state):
             continue
         r = 17 * u * out_back(pop)
         draw.ellipse((px - r, py - r, px + r, py + r), fill=WHITE, outline=GOLD, width=max(3, round(5 * u)))
-        label = str(points[i]["label"])
-        above = i % 2 == 0 and py > panel[1] + 90 * u or py > panel[3] - 90 * u
-        _text(draw, (min(max(px, panel[0] + 120 * u), panel[2] - 120 * u), py - 30 * u if above else py + 30 * u),
-              label, 40 * u, WHITE, "ms" if above else "ma")
+        lines, fs = _fit(points[i]["label"], 40 * u, (panel[2] - panel[0]) * 0.36, 2)
+        step = fs * 1.15
+        block = len(lines) * step + 6 * u
+        room_above = py - 30 * u - block >= panel[1] + 4 * u
+        room_below = py + 30 * u + block <= panel[3] - 4 * u
+        above = (room_above or not room_below) if i % 2 == 0 else (not room_below and room_above)
+        half = max(_font(fs).getlength(x) for x in lines) / 2
+        lx = min(max(px, panel[0] + 8 * u + half), panel[2] - 8 * u - half)
+        for j, line in enumerate(lines):
+            if above:
+                _text(draw, (lx, py - 30 * u - (len(lines) - 1 - j) * step), line, fs, WHITE, "ms")
+            else:
+                _text(draw, (lx, py + 30 * u + j * step), line, fs, WHITE, "ma")
     if prog < n - 1:  # a pulse on the head of the line
         i = min(int(prog), n - 2)
         f = prog - i
@@ -443,6 +516,10 @@ def _validate(beat: dict) -> None:
     if not all(isinstance(x, dict) and key in x for x in data):
         raise ValueError(f"every entry of {REQUIRED[kind]} needs a {key!r}")
     if kind == "compare_bars":
+        unit = str(beat.get("unit", "")).lower()
+        units = {str(x["unit"]).strip().lower() for x in data if x.get("unit")}
+        if "/" in unit or " or " in unit or len(units) > 1:
+            raise ValueError("bars need one unit")
         for x in data:
             _number(x.get("value"))
     if kind == "map_route":  # a coordinate given must be a number; missing ones are spaced evenly

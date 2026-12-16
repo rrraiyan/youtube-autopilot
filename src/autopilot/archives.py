@@ -355,6 +355,7 @@ def commons_video_search(query: str, cache_dir: Path, client: httpx.Client) -> l
                 f"{_text(meta.get('Artist', {}).get('value', '')) or 'unknown'} "
                 f"({meta.get('LicenseShortName', {}).get('value', licence)}, Wikimedia Commons)",
                 info.get("thumburl") or "",  # a still of the video, so the picture check can judge it
+                int(info.get("width") or 0), int(info.get("height") or 0),
             ))
         return found
     except ERRORS:
@@ -373,12 +374,12 @@ def archive_video_finder(cache_dir: Path, client: httpx.Client, searches: int = 
     asked: set[str] = set()
     returned: set[str] = set()
 
-    def find(query, words=frozenset(), used=frozenset()) -> Clip | None:
+    def find(query, words=frozenset(), used=frozenset(), tall=None, avoid=()) -> Clip | None:
         if len(returned & set(used)) >= clips or (query not in asked and len(asked) >= searches):
             return None
         asked.add(query)
         found = [*internet_archive_video_search(query, cache_dir, client), *commons_video_search(query, cache_dir, client)]
-        clip = pick_clip(found, set(words), set(used), cache_dir, client, min_overlap=1, describe=query)
+        clip = pick_clip(found, set(words), set(used), cache_dir, client, min_overlap=1, describe=query, tall=tall, avoid=tuple(avoid))
         if clip is not None:
             returned.add(clip.path.name)
         return clip

@@ -4,6 +4,7 @@ import shutil
 from dataclasses import asdict
 from pathlib import Path
 
+from autopilot import calllog
 from autopilot.models import Clip, Issue, Script, Source
 
 
@@ -36,6 +37,13 @@ def _short_author(author: str) -> str:
     cut = author.rfind(" (") if author.endswith(")") else -1
     name, tail = (author[:cut], author[cut:]) if cut > 0 else (author, "")
     return (name if len(name) <= 80 else name[:79] + "…") + tail
+
+
+def _grouped(credits: list[str]) -> list[str]:
+    """Credit lines without their links, one per creator and licence: "ell brown (CC BY 2.0, Openverse) x5"."""
+    names = [c.rsplit(" - ", 1)[0] for c in credits]
+    seen = sorted(set(names), key=names.index)
+    return [n + (f" x{names.count(n)}" if names.count(n) > 1 else "") for n in seen]
 
 
 def _write_json(path: Path, data) -> None:
@@ -73,17 +81,20 @@ def write_package(
     lines = [_shared_credit(c) or f"{_short_author(c.author)} - {c.page_url}" for c in clips if c]
     credits = sorted(set(lines), key=lines.index)
     credits = [x for x in credits if x not in SHARED] + [x for x in SHARED if x in credits]
-    description = f"{script.description}\n\nSources:\n" + "\n".join(s.url for s in sources if s.url in cited)
-    if credits:
-        description += "\n\nFootage:\n" + "\n".join(credits)
-    if music:  # the owner adds the real credit here if the track's licence needs one
-        description += f"\n\nMusic: {music}"
+    head = f"{script.description}\n\nSources:\n" + "\n".join(s.url for s in sources if s.url in cited)
+    tail = f"\n\nMusic: {Path(music).stem}" if music else ""  # the owner adds the real credit here if the track's licence needs one
+    description = head + ("\n\nFootage:\n" + "\n".join(credits) if credits else "") + tail
+    if credits:  # every credit with its link, for a pinned comment when the description has no room for them
+        (out_dir / "credits.txt").write_text("Footage:\n" + "\n".join(credits) + tail + "\n", encoding="utf-8")
+    if len(description) > DESCRIPTION_LIMIT:  # one line per creator and licence, the links moved to the pinned comment
+        description = head + "\n\nFootage (links to every picture in the pinned comment):\n" + "\n".join(_grouped(credits)) + tail
     if len(description) > DESCRIPTION_LIMIT:  # YouTube rejects longer ones; the caller's list is what the run reports
         issues.append(Issue("limits", f"description is {len(description)} characters, YouTube allows {DESCRIPTION_LIMIT}"))
     _write_json(out_dir / "script.json", script.to_dict())
     if shots is not None:  # video file name -> its shots; packages made before this existed have no shots.json
         _write_json(out_dir / "shots.json", shots)
     _write_json(out_dir / "issues.json", [asdict(i) for i in issues])
+    models = calllog.LOG.write(out_dir)  # model_calls.json: every model attempt of this run (nothing when no model was called)
     _write_json(out_dir / "metadata.json", {
         "title": script.title,
         "description": description,
@@ -95,6 +106,7 @@ def write_package(
         **({"picture_fallbacks": picture_fallbacks} if picture_fallbacks is not None else {}),
         **({"relevance": relevance} if relevance is not None else {}),
         **({"voice": voice} if voice is not None else {}),  # engine, voice name and how many TTS calls were made
+        **({"models": models} if models else {}),  # per role and model: calls ok/failed, average and longest seconds
         **(extra or {}),  # e.g. "reels": every reel's hook variants for manual A/B tests
         "outputs": outputs or [],  # every video file made, with its role: the engine reads this, never guesses names
     })

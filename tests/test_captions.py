@@ -58,3 +58,14 @@ def test_no_two_lines_are_on_screen_at_once():
     ends = [e[1] for e in ev]
     starts = [e[0] for e in ev]
     assert all(e <= st for e, st in zip(ends, starts[1:]))
+
+
+def test_low_spans_move_a_vertical_group_to_the_bottom_style():
+    s = [sentence("one two three", 0.0), sentence("four five six", 5.0)]
+    tall = karaoke_ass(s, 0.0, 10.0, vertical=True, low=[(4.0, 8.0)])
+    styles = [l.split(",")[3] for l in tall.splitlines() if l.startswith("Dialogue")]
+    assert styles == ["Karaoke"] * 3 + ["KaraokeLow"] * 3
+    assert ",60,60,115,1" in tall  # 6% of 1920 from the bottom
+    plain = karaoke_ass(s, 0.0, 10.0, vertical=True)
+    assert "KaraokeLow" not in plain and plain == karaoke_ass(s, 0.0, 10.0, vertical=True, low=[])
+    assert "KaraokeLow" not in karaoke_ass(s, 0.0, 10.0, low=[(0.0, 10.0)])  # 16:9 is already low

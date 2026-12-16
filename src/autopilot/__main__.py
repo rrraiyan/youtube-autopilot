@@ -8,12 +8,14 @@ from pathlib import Path
 import httpx
 
 from autopilot.footage import pexels_candidates, pick_clip, pixabay_candidates
-from autopilot import aiimage, archives, nasa
+from autopilot import aiimage, archives, calllog, nasa
 from autopilot.images import STILL_SECONDS, _words, pick_image
 from autopilot.images import search as search_images
 from autopilot.maps import map_clip
 from autopilot.models import Clip
-from autopilot.llm import Fallback, GeminiLLM
+from autopilot.judge import PictureJudge
+from autopilot.providers import build_models, check_models
+from autopilot.llm import GeminiLLM, tiny_jpeg
 from autopilot.package import slugify
 from autopilot.pipeline import load_package, make_video, music_track, render_package
 from autopilot.profile import Profile, load_profile
@@ -31,18 +33,19 @@ def load_settings(profile: str | None) -> dict:
 def choose_finder(env, cache_dir: Path, client: httpx.Client):
     """find(query, section_words, used_clip_names) -> a new matching clip, or None."""
     if env.get("PIXABAY_API_KEY"):
-        def search(query):
+        def search(query, tall=None):
             return pixabay_candidates(query, cache_dir, env["PIXABAY_API_KEY"], client)
     elif env.get("PEXELS_API_KEY"):
-        def search(query):
-            return pexels_candidates(query, cache_dir, env["PEXELS_API_KEY"], client)
+        def search(query, tall=None):
+            return pexels_candidates(query, cache_dir, env["PEXELS_API_KEY"], client, *([] if tall is None else [tall]))
     else:
         print("No stock video key set: sections will use plain title cards.")
         return lambda query, words=frozenset(), used=frozenset(): None
     archive = archives.archive_video_finder(cache_dir, client)  # public-domain and CC video, for the shots stock sites have nothing for
 
-    def find(query, words=frozenset(), used=frozenset()):
-        return pick_clip(search(query), set(words), set(used), cache_dir, client, min_overlap=1, describe=query) or archive(query, words, used)
+    def find(query, words=frozenset(), used=frozenset(), tall=None, avoid=()):
+        return (pick_clip(search(query, tall), set(words), set(used), cache_dir, client, min_overlap=1, describe=query, tall=tall, avoid=tuple(avoid))
+                or archive(query, words, used, tall, *([avoid] if avoid else [])))
 
     return find
 
@@ -74,9 +77,9 @@ def image_finder(cache_dir: Path, client: httpx.Client, profile: Profile | None 
     names = [s for s in (profile.extra_image_sources if profile else []) if s in extra] + ["commons", "openverse"]
     names += [n for n, key in (("pixabay", "PIXABAY_API_KEY"), ("pexels", "PEXELS_API_KEY")) if env.get(key)] + ["met"]
 
-    def find(query, words=frozenset(), used=frozenset()):
+    def find(query, words=frozenset(), used=frozenset(), tall=None, avoid=()):
         for search in sources:
-            clip = pick_image(search(query, cache_dir, client), set(words), set(used), cache_dir, client, describe=query)
+            clip = pick_image(search(query, cache_dir, client), set(words), set(used), cache_dir, client, describe=query, tall=tall, avoid=tuple(avoid))
             if clip is not None:
                 return clip
         return None
@@ -130,6 +133,29 @@ def _music(profile: str | None, slug: str) -> Path | None:
     return music_track(folder / profile, slug) if profile else None
 
 
+DEFAULT_WRITERS = "gemini-3.8-flash,gemini-3.7-flash,gemini-3.6-flash,gemini-3-flash-preview"
+DEFAULT_CHEAP = "gemini-3.5-flash-lite,gemini-flash-lite-latest"
+
+
+def _names(env, var: str, default: str, *old: str) -> list[str]:
+    """A comma list of model names from `var`; when it is unset, the older single-name settings in `old` (if any are set), else `default`."""
+    text = env.get(var)
+    if not text:
+        text = ",".join(env[o] for o in old if env.get(o)) or default
+    return [n.strip() for n in text.split(",") if n.strip()]
+
+
+def _make_judge(key: str, cheap_names: list[str]) -> PictureJudge | None:
+    """A picture judge on the first cheap model that answers a tiny picture; None (the normal picture check only) when none does."""
+    models = [GeminiLLM(key, m, role="judge", timeout=60) for m in cheap_names]
+    answered = check_models(models, jpeg=tiny_jpeg())
+    for m, ok in zip(models, answered):
+        if ok:
+            return PictureJudge(m)
+    print("Pictures use the normal check only: no model answered a picture check")
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="autopilot", description="Turn a topic into a YouTube video package.")
     parser.add_argument("topic")
@@ -158,13 +184,24 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     started = time.monotonic()
-    key, cheap_model = os.environ["GEMINI_API_KEY"], os.environ.get("GEMINI_MODEL", "gemini-flash-lite-latest")
-    llm = GeminiLLM(key, cheap_model)
-    # the stronger model writes and edits; waits=() means one try, so an empty quota costs one call, then the cheap model takes over
-    writer = Fallback(
-        GeminiLLM(key, os.environ.get("GEMINI_WRITER_MODEL", "gemini-3-flash-preview"), waits=()),
-        GeminiLLM(key, cheap_model),
-    )
+    key = os.environ["GEMINI_API_KEY"]
+    calllog.LOG.clear()
+    calllog.capture()  # every printed line also goes to run_log.txt in the package
+    calllog.step("Checking which AI models answer")
+    # Which Gemini models, best first: the first of each list that answers the preflight below writes (or checks); the later ones
+    # back it up. GEMINI_WRITER_MODEL / GEMINI_WRITER_BACKUP / GEMINI_MODEL, when set and the new lists are not, still work.
+    writer_names = _names(os.environ, "GEMINI_WRITER_MODELS", DEFAULT_WRITERS, "GEMINI_WRITER_MODEL", "GEMINI_WRITER_BACKUP")
+    cheap_names = _names(os.environ, "GEMINI_CHEAP_MODELS", DEFAULT_CHEAP, "GEMINI_MODEL")
+    # waits=() for the writer: one try, so a slow or empty model costs one call, then the next model takes over. Timeouts: the writer
+    # thinks before it answers (180 s); checks and the picture judge get 60 s; a timeout is not retried on the same model.
+    gemini_writer = [GeminiLLM(key, m, role="writer", timeout=180, waits=()) for m in writer_names]
+    gemini_cheap = [GeminiLLM(key, m, role="checks", timeout=60) for m in cheap_names]
+    # other providers from .env (Nemotron on NVIDIA, Groq, OpenRouter, any OpenAI-style API): see providers.py.
+    # The preflight sends each model one tiny call at the start (about 8 calls in all, plus 1-2 with a picture for the judge).
+    llm, writer, extra = build_models(os.environ, gemini_cheap, gemini_writer, preflight=True)
+    if extra:
+        print(f"Other AI providers: {', '.join(extra)}")
+    judge = _make_judge(key, cheap_names)
     voice = make_voice(profile)
     try:
         with httpx.Client(timeout=60, follow_redirects=True) as client:
@@ -176,24 +213,30 @@ def main(argv: list[str] | None = None) -> int:
                 music=_music(args.profile, slugify(args.topic)),
                 reels=True, find_ai_reels=ai_finder(os.environ, args.cache, client, profile.max_ai_reel_images, profile.ai_style or None),
                 long_pacing=profile.long_pacing, reel_pacing=profile.reel_pacing, concept=profile.concept,
-                reel_count=profile.reel_count,
+                reel_count=profile.reel_count, text_overlays=profile.text_overlays,
+                judge=judge, director=True,  # the cheap model only: better descriptions, then a look at the chosen pictures
             )
     except Exception as e:
         detail = f"{type(e).__name__}: {e}"
+        print(calllog.LOG.table())
         print(f"Run failed: {detail}", file=sys.stderr)
         folder = args.out / slugify(args.topic)
         if folder.is_dir():
             (folder / "issues.json").write_text(
                 json.dumps([{"check": "run", "detail": detail}], indent=2), encoding="utf-8"
             )
+            calllog.LOG.write(folder)
+            calllog.save_run_log(folder)
         return 1
     print(f"Package: {out_dir}")
     print(f"AI calls: {llm.calls + writer.calls}")
+    print(calllog.LOG.table())
     print(f"Minutes: {(time.monotonic() - started) / 60:.1f}")
     _print_fallbacks(out_dir)
     _print_qa(out_dir)
     for issue in issues:
         print(f"Issue ({issue.check}): {issue.detail}")
+    calllog.save_run_log(out_dir)
     return 1 if issues else 0
 
 
@@ -239,6 +282,7 @@ def _rerender(args) -> int:
             music=_music(args.profile, slugify(args.topic)),
             find_ai_reels=ai_finder(os.environ, args.cache, client, profile.max_ai_reel_images, profile.ai_style or None),
             long_pacing=profile.long_pacing, reel_pacing=profile.reel_pacing, cache_dir=args.cache,
+            text_overlays=profile.text_overlays,
         )
     print(f"Package: {out_dir}")
     print(f"Minutes: {(time.monotonic() - started) / 60:.1f}")

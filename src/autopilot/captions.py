@@ -74,12 +74,17 @@ def groups(sentences: list[Spoken], vertical: bool) -> list[list[Word]]:
     return out
 
 
-def karaoke_ass(sentences: list[Spoken], start: float, end: float, vertical: bool = False) -> str:
-    """The captions for the window [start, end) of the timeline; times in the file count from `start`."""
+def karaoke_ass(sentences: list[Spoken], start: float, end: float, vertical: bool = False,
+                low: list[tuple[float, float]] = ()) -> str:
+    """The captions for the window [start, end) of the timeline; times in the file count from `start`.
+
+    `low` are timeline spans (same clock as `start`/`end`), such as data scenes, where a vertical video's captions drop to the
+    bottom of the frame; a group whose first word starts inside a span is drawn there. 16:9 captions already sit low."""
     width, height = (1080, 1920) if vertical else (1920, 1080)
     name, _ = font(" ".join(s.text for s in sentences if s.end > start and s.start < end))
     size, outline = (88, 8) if vertical else (74, 7)
     margin_v = round(height * (0.27 if vertical else 0.10))  # bottom edge: lower third for 16:9, about 70% down for 9:16
+    low_style = f"Style: KaraokeLow,{name},{size},{WHITE},{WHITE},{BLACK},{BLACK},-1,0,0,0,100,100,0,0,1,{outline},0,2,60,60,{round(height * 0.06)},1"
     lines = [
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}", "WrapStyle: 0", "",
         "[V4+ Styles]",
@@ -87,10 +92,12 @@ def karaoke_ass(sentences: list[Spoken], start: float, end: float, vertical: boo
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
         "MarginR, MarginV, Encoding",
         f"Style: Karaoke,{name},{size},{WHITE},{WHITE},{BLACK},{BLACK},-1,0,0,0,100,100,0,0,1,{outline},0,2,60,60,{margin_v},1",
+        *([low_style] if low and vertical else []),
         "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     every = groups([s for s in sentences if s.end > start and s.start < end], vertical)
     for g, group in enumerate(every):
+        style = "KaraokeLow" if vertical and any(a <= group[0].start < b for a, b in low) else "Karaoke"
         # the last word is held a moment, but never into the next group: overlapping lines would be stacked by the renderer
         hold = min(group[-1].end + 0.05, every[g + 1][0].start) if g + 1 < len(every) else group[-1].end + 0.05
         for k, word in enumerate(group):
@@ -102,5 +109,5 @@ def karaoke_ass(sentences: list[Spoken], start: float, end: float, vertical: boo
             text = " ".join(
                 f"{{\\c{YELLOW}}}{_clean(w.text)}{{\\c{WHITE}}}" if i == k else _clean(w.text) for i, w in enumerate(group)
             )
-            lines.append(f"Dialogue: 0,{_time(a - start)},{_time(b - start)},Karaoke,,0,0,0,,{text}")
+            lines.append(f"Dialogue: 0,{_time(a - start)},{_time(b - start)},{style},,0,0,0,,{text}")
     return "\n".join(lines) + "\n"

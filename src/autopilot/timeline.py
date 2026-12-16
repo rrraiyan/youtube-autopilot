@@ -91,6 +91,87 @@ def gaps_after(lengths_per_section: list[list[float]]) -> list[list[float]]:
     return [[GAP_SECTION if i == len(s) - 1 else GAP_SENTENCE for i in range(len(s))] for s in lengths_per_section]
 
 
+PHRASE_MAX, PHRASE_MIN = 12, 4  # words in one phrase picture: about 4 s at most, never a scrap
+LEAD = 0.12  # a phrase's picture comes this much before its first word, as an editor cuts
+_JOINS = {"and", "but", "while", "which", "because", "so", "then", "where", "when", "until", "after", "before", "as", "yet",
+          "or", "whose", "who", "that", "with", "using", "leaving", "making"}
+_BEFORE = {"over", "in", "to", "of", "for", "at", "on", "from", "across", "into", "under", "through", "by", "during", "inside"}
+
+
+def _spoken_words(sentence: str) -> tuple[list[str], set[int]]:
+    """The sentence's words that are said (as the aligner counts them) and the indexes a dash or similar stands before."""
+    words, breaks = [], set()
+    for token in sentence.split():
+        if re.search(r"[A-Za-z0-9]", token):
+            words.append(token)
+        elif words:
+            breaks.add(len(words))  # a lone "-" or "—" between words: a natural place to cut
+    return words, breaks
+
+
+def phrases(sentence: str, max_words: int = PHRASE_MAX, min_words: int = PHRASE_MIN) -> list[tuple[int, str]]:
+    """The sentence cut into phrases of at most `max_words` words (none under `min_words`), each as (index of its first spoken
+    word, text). Cuts go after a comma, semicolon or colon, before a dash, else before a joining word ("and", "which"),
+    else at max_words. 16 Dec: one picture per sentence lagged behind the narration in long sentences."""
+    words, breaks = _spoken_words(sentence)
+    starts = [0]
+    while len(words) - starts[-1] > max_words:
+        a = starts[-1]
+        cands = range(a + min_words, min(a + max_words, len(words) - min_words) + 1)
+        punct = [j for j in cands if words[j - 1][-1:] in ",;:" or j in breaks]
+        joins = [j for j in cands if words[j].lower().strip("\"'(") in _JOINS]
+        before = [j for j in cands if words[j].lower() in _BEFORE]
+        rest = len(words) - a
+        # the latest cut of the best kind keeps phrases long; with none, a full phrase or two halves
+        best = (punct or joins or before or [a + (max_words if rest >= max_words + min_words else rest // 2)])[-1]
+        starts.append(best)
+    if len(starts) > 1 and len(words) - starts[-1] < min_words:
+        starts.pop()
+    return [(a, " ".join(words[a:b])) for a, b in zip(starts, starts[1:] + [len(words)])]
+
+
+def phrase_starts(sentence: "Spoken") -> list[tuple[float, str]]:
+    """(time its first word is said, text) of every phrase of a spoken sentence; word times when the aligner gave one per word,
+    else shared out by letters over the sentence."""
+    found = phrases(sentence.text)
+    words, _ = _spoken_words(sentence.text)
+    out = []
+    for first, text in found:
+        if len(sentence.words) == len(words):
+            t = sentence.words[first].start
+        else:
+            total = sum(len(w) for w in words) or 1
+            t = sentence.start + (sentence.end - sentence.start) * sum(len(w) for w in words[:first]) / total
+        out.append((t, text))
+    return out
+
+
+def plan_phrase_shots(sentences: list["Spoken"], start: float, end: float, min_shot: float) -> list[tuple[float, float, int]]:
+    """[start, end) cut where each phrase begins (LEAD early): (from, to, index of the phrase in the section's phrase list).
+    A phrase shorter than `min_shot` joins the shot before it (the first one joins the next)."""
+    marks = []  # (cut time, phrase index)
+    k = 0
+    for s in sentences:
+        for t, _ in phrase_starts(s):
+            marks.append((max(start, t - LEAD), k))
+            k += 1
+    if not marks:
+        return [(snap(start), snap(end), 0)] if end > start else []
+    marks[0] = (start, marks[0][1])
+    shots = []
+    for n, (t, idx) in enumerate(marks):
+        b = marks[n + 1][0] if n + 1 < len(marks) else end
+        if shots and b - t < min_shot:
+            a, _, keep = shots[-1]
+            shots[-1] = (a, b, keep)
+        elif shots and shots[-1][1] - shots[-1][0] < min_shot and len(shots) == 1:
+            shots[-1] = (shots[-1][0], b, idx)  # the section's first phrase was too short: it joins this one
+        else:
+            shots.append((t, b, idx))
+    out = [(snap(a), snap(b), idx) for a, b, idx in shots]
+    return [(a, b, idx) for a, b, idx in out if b > a]
+
+
 def plan_shots(sentences: list[Spoken], start: float, end: float, pacing: Pacing = LONG) -> list[tuple[float, float]]:
     """Cut [start, end) into shots of about pacing.min_shot to pacing.max_shot seconds, cutting where a sentence begins."""
     min_shot, max_shot = pacing

@@ -25,7 +25,7 @@ FONT_CANDIDATES = (
     Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
 )
 # shortcut: veryfast trades file size for speed, revisit if uploads get too large
-VIDEO_OUT = ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-r", "30", "-c:a", "aac"]
+VIDEO_OUT = ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-r", "30", "-c:a", "aac", "-b:a", "192k"]
 
 
 def _timestamp(seconds: float) -> str:
@@ -86,10 +86,20 @@ def render_section(
     )
 
 
-def concat(parts: list[Path], out_path: Path) -> None:
+def concat(parts: list[Path], out_path: Path, audio: Path | None = None) -> None:
+    """The parts joined without re-encoding. With `audio` (the whole narration the parts were cut from), the joined sound is
+    replaced by one encode of it: each part's own AAC encode starts and ends with a small overshoot, and joined they put peaks
+    near 0 dBFS into the finished video (16 Dec: -0.3 dBTP measured where the narration itself peaked under -3)."""
     listing = out_path.with_suffix(".txt")
     listing.write_text("".join(f"file '{p.resolve().as_posix()}'\n" for p in parts), encoding="utf-8")
-    _run(["-f", "concat", "-safe", "0", "-i", listing.name, "-c", "copy", out_path.name], cwd=out_path.parent)
+    if audio is None:
+        _run(["-f", "concat", "-safe", "0", "-i", listing.name, "-c", "copy", out_path.name], cwd=out_path.parent)
+        return
+    joined = out_path.with_name(out_path.stem + ".joined.mp4")
+    _run(["-f", "concat", "-safe", "0", "-i", listing.name, "-c", "copy", joined.name], cwd=out_path.parent)
+    _run(["-i", joined.name, "-i", str(audio.resolve()), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+          "-shortest", out_path.name], cwd=out_path.parent)
+    joined.unlink(missing_ok=True)
 
 
 

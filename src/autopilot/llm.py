@@ -1,10 +1,15 @@
+import base64
 import time
-from typing import Protocol
+from typing import Callable, Protocol
 
 import httpx
 
+from autopilot import calllog
+
 URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-WAITS = (5, 20, 60)
+WAITS = (5, 15)  # at most two retries of a busy (429 per minute) or failing (5xx) model
+CONNECT = 10  # seconds to open a connection
+PREFLIGHT_TIMEOUT = 20
 
 
 def _daily_quota_used_up(r: httpx.Response) -> bool:
@@ -19,6 +24,64 @@ def _daily_quota_used_up(r: httpx.Response) -> bool:
     return daily and not minute
 
 
+def ask_model(*, name: str, provider: str, model: str, role: str, send: Callable[[], httpx.Response],
+              parse: Callable[[httpx.Response], str], waits: tuple[float, ...], sleep, on_call: Callable[[], None] | None = None) -> str:
+    """One model request with every attempt written to the call log.
+
+    A timeout or a network error raises at once (waiting on the same model would only stall the run; a Fallback moves on to the
+    next one). A 429 for the per-minute limit and a 5xx are retried after each of `waits`; a daily-quota 429 is not."""
+    for attempt, wait in enumerate((*waits, None), 1):
+        if on_call:
+            on_call()
+        started, since = calllog.timed()
+
+        def rec(outcome, detail="", retry_in=None):
+            calllog.LOG.record(role, provider, model, started, since(), outcome, attempt, detail, retry_in)
+
+        try:
+            r = send()
+        except httpx.TimeoutException:
+            reason = f"timeout after {since():.0f} s"
+            rec("timeout", reason)
+            raise TimeoutError(reason) from None
+        except httpx.RequestError as e:
+            rec(f"network: {type(e).__name__}")
+            raise
+        code = r.status_code
+        if code == 429 and _daily_quota_used_up(r):
+            rec("429 daily quota")
+            raise RuntimeError(f"{name} request failed with status 429: the daily quota is used up")
+        if code == 429 or code >= 500:
+            outcome = "429 per-minute" if code == 429 else f"5xx {code}"
+            if wait is None:
+                rec(outcome)
+                raise RuntimeError(f"{name} request failed with status {code}")
+            rec(outcome, str(code) if code >= 500 else outcome, retry_in=wait)
+            sleep(wait)
+            continue
+        if code >= 300:
+            rec(f"http {code}")
+            r.raise_for_status()
+        try:
+            text = parse(r)
+        except ValueError:
+            rec("bad reply")
+            raise
+        rec("ok")
+        return text
+
+
+def tiny_jpeg() -> bytes:
+    """A 32x32 JPEG for checking that a model accepts pictures."""
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 32), (120, 160, 200)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
 class LLM(Protocol):
     calls: int
 
@@ -26,42 +89,78 @@ class LLM(Protocol):
 
 
 class GeminiLLM:
+    """One Gemini model. `role` names the job in the call log (default: the model name); `timeout` is the seconds one request may
+    take (connect: 10 s). Without `timeout` the client's own timeout applies (120 s for the default client)."""
+
+    provider = "gemini"
+
     def __init__(
         self, api_key: str, model: str, client: httpx.Client | None = None, sleep=time.sleep,
-        waits: tuple[int, ...] = WAITS,
+        waits: tuple[int, ...] = WAITS, role: str = "", timeout: float | None = None,
     ):
         self._api_key = api_key
+        self.model = model
         self._model = model
-        self._client = client or httpx.Client(timeout=120)
+        self.role = role or model
+        self._client = client or httpx.Client(timeout=timeout or 120)
+        self._timeout = httpx.Timeout(timeout, connect=CONNECT) if timeout else None
         self._sleep = sleep
         self._waits = waits
         self.calls = 0
 
+    def _count(self) -> None:
+        self.calls += 1
+
     def complete(self, prompt: str) -> str:
+        return self._ask([{"text": prompt}])
+
+    def complete_images(self, prompt: str, jpegs: list[bytes]) -> str:
+        """The prompt followed by the pictures (JPEG bytes, in order), answered as JSON; the same retries and quota rules as complete()."""
+        pictures = [{"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(j).decode("ascii")}} for j in jpegs]
+        return self._ask([{"text": prompt}, *pictures])
+
+    def ping(self, timeout: float = PREFLIGHT_TIMEOUT, jpeg: bytes | None = None) -> None:
+        """One tiny call (with a picture when `jpeg` is given): no retries, not counted in `calls`. Raises when the model fails."""
+        parts = [{"text": 'Reply with the JSON {"ok": true}.'}]
+        if jpeg:
+            parts.append({"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(jpeg).decode("ascii")}})
+        self._ask(parts, preflight=timeout)
+
+    def _ask(self, parts: list[dict], preflight: float | None = None) -> str:
         body = {
-            "contents": [{"parts": [{"text": prompt}]}],
+            "contents": [{"parts": parts}],
             "generationConfig": {"responseMimeType": "application/json"},
         }
-        for wait in (*self._waits, None):
-            self.calls += 1
-            r = self._client.post(
-                URL.format(model=self._model), json=body, headers={"x-goog-api-key": self._api_key}
-            )
-            if r.status_code != 429 and r.status_code < 500:
-                r.raise_for_status()
-                try:
-                    return r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                except (KeyError, IndexError, TypeError):
-                    raise ValueError("Gemini returned no text") from None
-            if r.status_code == 429 and _daily_quota_used_up(r):
-                raise RuntimeError("Gemini request failed with status 429: the daily quota is used up")
-            if wait is None:
-                raise RuntimeError(f"Gemini request failed with status {r.status_code}")
-            self._sleep(wait)
+        timeout = httpx.Timeout(preflight, connect=CONNECT) if preflight else self._timeout
+        extra = {"timeout": timeout} if timeout else {}
+
+        def send():
+            return self._client.post(URL.format(model=self._model), json=body, headers={"x-goog-api-key": self._api_key}, **extra)
+
+        def parse(r):
+            try:
+                return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+            except (KeyError, IndexError, TypeError):
+                raise ValueError("Gemini returned no text") from None
+
+        return ask_model(
+            name="Gemini", provider=self.provider, model=self.model, role="preflight" if preflight else self.role, send=send,
+            parse=parse, waits=() if preflight else self._waits, sleep=self._sleep, on_call=None if preflight else self._count,
+        )
+
+
+def _leaf(m):
+    while isinstance(m, Fallback):
+        m = m.backup if m._failed else m.primary
+    return m
+
+
+def _why(e: Exception) -> str:
+    return " ".join(str(e).split())[:120] or type(e).__name__
 
 
 class Fallback:
-    """Asks the primary model; after its first failure, asks only the backup for the rest of the run."""
+    """Asks the primary model; after its first failure, asks only the backup for the rest of the run (and says so)."""
 
     def __init__(self, primary: LLM, backup: LLM):
         self.primary, self.backup = primary, backup
@@ -75,6 +174,11 @@ class Fallback:
         if not self._failed:
             try:
                 return self.primary.complete(prompt)
-            except Exception:  # any failure, quota included: the backup always works
+            except Exception as e:  # any failure, quota included: the backup always works
                 self._failed = True
+                old, new = _leaf(self.primary), _leaf(self.backup)
+                calllog.LOG.note(
+                    f"{getattr(old, 'role', '') or 'model'}: {getattr(old, 'model', type(old).__name__)} failed ({_why(e)}); "
+                    f"using {getattr(new, 'model', type(new).__name__)} for the rest of the run"
+                )
         return self.backup.complete(prompt)

@@ -48,16 +48,16 @@ def test_retries_429_then_succeeds():
 
     waits = []
     assert make(handler, waits).complete("hi") == "hello"
-    assert waits == [5, 20]
+    assert waits == [5, 15]
 
 
-def test_gives_up_after_three_retries():
+def test_gives_up_after_two_retries():
     waits = []
     llm = make(lambda r: httpx.Response(503), waits)
     with pytest.raises(RuntimeError, match="503"):
         llm.complete("hi")
-    assert waits == [5, 20, 60]
-    assert llm.calls == 4
+    assert waits == [5, 15]
+    assert llm.calls == 3
 
 
 def test_counts_calls():
@@ -115,4 +115,4 @@ def test_per_minute_429_is_still_retried():
         return httpx.Response(429, json=body) if body else httpx.Response(200, json=OK)
 
     assert make(handler, waits).complete("hi") == "hello"
-    assert waits == [5, 20]
+    assert waits == [5, 15]

@@ -203,9 +203,9 @@ def _without_text_pictures(text: str, passing: list[tuple[int, float]], previews
 def shows_text(text: str, image: Path) -> bool:
     """True when the picture looks more like written words than like `text` (the check found pictures get). False when unsure."""
     try:
-        picture = _open(image)
-        own = score(text, [picture])
-        return own is not None and not _without_text_pictures(text, [(0, own[0])], [picture])
+        _open(image)  # an unreadable picture is "unsure"
+        own = score(text, [image])  # score takes a file or bytes, not an opened picture
+        return own is not None and not _without_text_pictures(text, [(0, own[0])], [image])
     except Exception:
         return False
 

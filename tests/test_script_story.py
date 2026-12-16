@@ -93,3 +93,14 @@ def test_a_beat_with_no_values_is_dropped():
     s = Script.from_dict(script_dict())
     s.sections[0].beats = [{"type": "compare_bars", "items": []}]
     assert clean_beats(s, []) == 1 and s.sections[0].beats == []
+
+
+def test_a_near_exact_quote_counts_when_the_number_is_in_the_source_and_a_bad_bar_is_dropped_alone():
+    src = Source("u", "t", "Roman harbour walls have stood in seawater for about 2,000 years. Modern concrete lasts 50 years at sea.")
+    s = Script.from_dict(script_dict())
+    s.sections[0].beats = [{"type": "compare_bars", "title": "t", "items": [
+        {"label": "Roman", "value": 2000, "quote": "Roman harbour walls have lasted in seawater for about 2,000 years"},  # one word changed
+        {"label": "Modern", "value": 50, "quote": "Modern concrete lasts 50 years at sea"},
+        {"label": "Made up", "value": 900, "quote": "Modern concrete lasts 900 years at sea"}]}]  # the number is not in the source
+    assert clean_beats(s, [src]) == 0
+    assert [i["label"] for i in s.sections[0].beats[0]["items"]] == ["Roman", "Modern"]

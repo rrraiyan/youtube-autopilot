@@ -597,3 +597,14 @@ def test_an_ai_picture_with_text_in_it_is_not_used_and_a_clean_one_is(monkeypatc
         footage = _Footage(lambda *a: None, None, None, lambda q, w, used, n=name: _clip(n, w), bank=[])
         shot = footage.shot(0, 4, "stone aqueduct arches", "", _words("stone aqueduct arches"), ai_ok=True)
         assert (shot.clip.name if shot.clip else None) == expect
+
+
+def test_shows_text_scores_the_file_itself(tmp_path, monkeypatch):
+    from PIL import Image
+    from autopilot import relevance
+    picture = tmp_path / "p.jpg"
+    Image.new("RGB", (32, 32), (10, 120, 200)).save(picture)
+    seen = []
+    monkeypatch.setattr(relevance, "score", lambda text, images: seen.extend(images) or [0.3] * len(images))
+    relevance.shows_text("a dome", picture)
+    assert seen and all(isinstance(i, (str, bytes)) or hasattr(i, "read_bytes") for i in seen)  # paths or bytes, never an opened picture

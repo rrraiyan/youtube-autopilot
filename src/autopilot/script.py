@@ -1,4 +1,5 @@
 import json
+import re
 
 from autopilot.checks import MIN_WORDS, _normalise, check_claims, check_limits
 from autopilot.llm import LLM
@@ -219,25 +220,66 @@ def _values(beat: dict) -> list[dict]:
     return [beat]  # a counter holds its one value itself
 
 
+QUOTE_MATCH = 0.85  # share of a quote's words one source sentence must hold when the writer did not copy it exactly
+MIN_ENTRIES = {"compare_bars": 2, "timeline": 2, "process": 2, "map_route": 2}  # fewer and the graphic says nothing
+
+
+def _sentences(text: str) -> list[tuple[str, str]]:
+    """Each sentence of a source, raw (for its numbers) and normalised (for its words)."""
+    return [(raw, _norm(raw)) for raw in re.split(r"(?<=[.!?])\s+|\n+", text) if raw.strip()]
+
+
+def _quote_ok(v: dict, sources: list[list[tuple[str, str]]]) -> bool:
+    """A value's quote is in a source word for word, or one source sentence holds QUOTE_MATCH of its words and also
+    has the value's number: the writer may change a word of a quote, never the number it shows."""
+    quote = v.get("quote")
+    if not (isinstance(quote, str) and quote.strip()) or not _number_ok(v):
+        return False
+    q = _norm(quote)
+    words = set(q.split())
+    want = _value_numbers(v)
+    for sentences in sources:
+        for raw, norm in sentences:
+            if q in norm:
+                return True
+            if len(words) >= 4 and len(words & set(norm.split())) >= QUOTE_MATCH * len(words) and want <= _numbers(raw):
+                return True
+    return False
+
+
+def _value_numbers(v: dict) -> set[str]:
+    have = set()
+    for key in ("value", "year"):
+        x = v.get(key)
+        if isinstance(x, float) and x.is_integer():
+            x = int(x)
+        if isinstance(x, (int, float, str)) and not isinstance(x, bool):
+            have |= _numbers(str(x))
+    return have
+
+
 def clean_beats(script: Script, sources: list[Source]) -> int:
-    """Drops every beat with a value whose quote is not found word for word in a source, or whose number is not in its quote; returns how many were dropped."""
-    texts = {s.url: _norm(s.text) for s in sources}
+    """Keeps only the values whose quote is found in a source (see _quote_ok) and whose number is in that quote; drops a beat
+    left with too few values to draw. Returns how many beats were dropped."""
+    split = [_sentences(s.text) for s in sources]
     dropped = 0
     for section in script.sections:
         kept = []
         for beat in section.beats:
-            urls = [beat["source_url"]] if beat.get("source_url") in texts else list(texts)  # a wrong URL still passes if any source has the quote
-            values = list(_values(beat))
-            ok = bool(values) and all(
-                isinstance(v, dict) and isinstance(v.get("quote"), str) and v["quote"].strip()
-                and any(_norm(v["quote"]) in texts[u] for u in urls) and _number_ok(v)
-                for v in values
-            )
-            if ok:
+            values = _values(beat)
+            good = [v for v in values if isinstance(v, dict) and _quote_ok(v, split)]
+            bad = [v for v in values if not (isinstance(v, dict) and _quote_ok(v, split))]
+            for v in bad:
+                print(f"Graphic value without a source: {beat.get('type')} {beat.get('title', '')}: "
+                      f"{str(v.get('quote', '') if isinstance(v, dict) else v)[:90]!r}")
+            enough = len(good) >= MIN_ENTRIES.get(beat.get("type"), 1)
+            if values and enough:
+                if bad:
+                    values[:] = good  # keep the graphic with the values that have a source
                 kept.append(beat)
             else:
                 dropped += 1
-                print(f"Beat dropped, a value has no quote found in the sources: {beat.get('type')} {beat.get('title', '')}")
+                print(f"Graphic dropped: {beat.get('type')} {beat.get('title', '')} ({len(good)} of {len(values)} values have a source)")
         section.beats = kept
     return dropped
 

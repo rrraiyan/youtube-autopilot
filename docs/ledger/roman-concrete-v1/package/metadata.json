@@ -1,0 +1,129 @@
+{
+  "title": "The Secret Ingredient in Rome’s 2,000-Year-Old Concrete",
+  "description": "While our modern bridges and buildings crumble in decades, Roman structures have survived for two millennia. We dive into recent 2023 scientific breakthroughs to uncover the hidden chemistry of ancient Rome's 'self-healing' concrete.\n\nSources:\nhttps://en.wikipedia.org/wiki/Roman_concrete\n\nFootage:\nMike McBey (CC BY 2.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=99893965\nisawnyu (CC BY 2.0, Openverse) - https://www.flickr.com/photos/34561917@N04/6761957211\nSteve Jurvetson from Los Altos, USA (CC BY 2.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=105132622\nAlkan de Beaumont Chaglar (CC BY-SA 2.0, Openverse) - https://www.flickr.com/photos/7605418@N07/3395017231\nAI illustration (FLUX.1 schnell) - https://developers.cloudflare.com/workers-ai/models/flux-1-schnell/\nLibuše (CC BY-SA 3.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=7774242\nJan Kranendonk ( https://www.jankranendonk.nl ) (CC BY-SA 4.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=203152951\nunknown (CC0, Openverse) - https://www.rawpixel.com/image/9494099/panthei-fidelissime-dimensi-exterior-interior\nGlobetrotter19 (CC BY-SA 4.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=178950489\nTobias Spitaler (CC BY 3.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=75815654\ntrishhartmann (CC BY 2.0, Openverse) - https://www.flickr.com/photos/21078769@N00/12225605415\nseier+seier (CC BY 2.0, Openverse) - https://www.flickr.com/photos/94852245@N00/1472376000\nWarren LeMay from Chicago, IL, United States (CC BY-SA 2.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=145535755\nSonse (CC BY 2.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=76176741\nDark Rome Tours & Walks (CC BY 2.0, Openverse) - https://www.flickr.com/photos/77056584@N03/7348787176\nisawnyu (CC BY 2.0, Openverse) - https://www.flickr.com/photos/34561917@N04/6761920877\nAnk Kumar (CC BY-SA 4.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=104500996\nLivioandronico2013 (CC BY-SA 4.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=59082953\nReneman (CC BY-SA 3.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=27519667\nReneman (CC BY-SA 3.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=27519666\nIbrahimkash (CC BY-SA 4.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=162754342\nHiltibold (CC BY 2.0, Openverse) - https://www.flickr.com/photos/74491792@N08/9003278383\nisawnyu (CC BY 2.0, Openverse) - https://www.flickr.com/photos/34561917@N04/7591112678\nJames St. John (CC BY 2.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=126816907\nJames St. John (CC BY 2.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=128455814\nThe Portable Antiquities Scheme, Edwin Wood, 2016-02-03 14:27:17 (CC BY 2.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=76537955\nNeedhi Singh (CC0, Openverse) - https://wordpress.org/photos/photo/untitled-post-submission-387/\nSasivarnan k c (CC BY 4.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=64715297\nAnwar2 (CC BY-SA 3.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=32436103\nEmmanuel Berrod (CC BY-SA 4.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=108210016\nEmmanuel Berrod (CC BY-SA 4.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=108209902\nMike McBey (CC BY 2.0, Wikimedia Commons) - https://commons.wikimedia.org/?curid=99897336\nmikecogh (CC BY-SA 2.0, Openverse) - https://www.flickr.com/photos/89165847@N00/9181543665\nStock media: Pixabay\nPublic domain images: Wikimedia Commons",
+  "tags": [
+    "ancient rome",
+    "roman concrete",
+    "archaeology",
+    "history mystery",
+    "engineering",
+    "pantheon"
+  ],
+  "thumbnail_text": "HEALS ITSELF",
+  "altered_or_synthetic": true,
+  "llm_calls": 0,
+  "picture_fallbacks": {
+    "reused": 9,
+    "any_earlier": 1,
+    "card": 0
+  },
+  "relevance": {
+    "scored": 1938,
+    "rejected": 1066,
+    "unjudged": 92,
+    "available": true
+  },
+  "voice": {
+    "engine": "gemini-3.8-flash-tts",
+    "voice": "Charon",
+    "calls": 2,
+    "reel_calls": 1,
+    "reel_engine": "gemini-3.8-flash-tts",
+    "reel_voice": "Charon"
+  },
+  "reels": {
+    "made": [
+      {
+        "file": "reel_1.mp4",
+        "title": "The Mystery of the Pantheon",
+        "hook": "Why is this two thousand year old dome still standing?",
+        "hook_variants": [
+          "This ancient dome survives while modern buildings fail in decades.",
+          "Modern engineers were confused by the Pantheon until very recently."
+        ],
+        "cliffhanger": "Part two reveals the secret ingredient hiding in the chemistry.",
+        "hook_check": "ok"
+      },
+      {
+        "file": "reel_2.mp4",
+        "title": "The Self Healing Secret",
+        "hook": "Ancient Roman walls can actually heal their own cracks.",
+        "hook_variants": [
+          "Why did the Romans put white chunks in their concrete?",
+          "Scientists thought the Romans were lazy until they found this."
+        ],
+        "cliffhanger": "Part three shows how the ocean makes it stronger.",
+        "hook_check": "failed the hook check (kept)"
+      },
+      {
+        "file": "reel_3.mp4",
+        "title": "The Oceans Secret Armor",
+        "hook": "Salt water destroys modern buildings but makes Roman concrete stronger.",
+        "hook_variants": [
+          "How can a harbor wall last two thousand years in the sea?",
+          "The ocean is actually helping these ancient ruins survive."
+        ],
+        "cliffhanger": "Part four explores the engineering behind the world's largest dome.",
+        "hook_check": "ok"
+      },
+      {
+        "file": "reel_4.mp4",
+        "title": "Built To Move",
+        "hook": "How did Roman towers survive two thousand years of earthquakes?",
+        "hook_variants": [
+          "This ancient tomb uses potassium to survive massive earthquakes.",
+          "Roman builders knew a secret about movement that we forgot."
+        ],
+        "cliffhanger": "Part five reveals how this lost secret could save our cities.",
+        "hook_check": "ok"
+      },
+      {
+        "file": "reel_5.mp4",
+        "title": "The Forgotten Future",
+        "hook": "The secret to modern green building was lost for centuries.",
+        "hook_variants": [
+          "Why is modern concrete so much worse than the Roman version?",
+          "Ancient ruins are hiding the solution to our climate crisis."
+        ],
+        "cliffhanger": "The full story is on the channel.",
+        "hook_check": "ok"
+      }
+    ]
+  },
+  "outputs": [
+    {
+      "file": "video.mp4",
+      "role": "long"
+    },
+    {
+      "file": "reel_1.mp4",
+      "role": "reel",
+      "part": 1,
+      "of": 5
+    },
+    {
+      "file": "reel_2.mp4",
+      "role": "reel",
+      "part": 2,
+      "of": 5
+    },
+    {
+      "file": "reel_3.mp4",
+      "role": "reel",
+      "part": 3,
+      "of": 5
+    },
+    {
+      "file": "reel_4.mp4",
+      "role": "reel",
+      "part": 4,
+      "of": 5
+    },
+    {
+      "file": "reel_5.mp4",
+      "role": "reel",
+      "part": 5,
+      "of": 5
+    }
+  ]
+}

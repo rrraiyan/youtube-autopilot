@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import re
@@ -200,6 +201,11 @@ def _fades(shots: list[Shot], vertical: bool) -> set[int]:
             if shots[i].end - shots[i].start >= 1.0 and shots[i + 1].end - shots[i + 1].start >= 2 * FADE}
 
 
+def moves_file(video: Path) -> Path:
+    """Where render_window saves the camera move of each shot of `video` (a list, None for a card or a video clip)."""
+    return video.with_name(f"{video.stem}.moves.json")
+
+
 def render_window(
     narration: Path, start: float, end: float, shots: list[Shot], overlays: list[Overlay], srt_text: str,
     out_path: Path, vertical: bool = False, tail: float = 0.0,
@@ -213,10 +219,12 @@ def render_window(
     total = end - start + tail
     work = out_path.parent
     inputs, chains, last_move = [], [], None
+    moves: list[str | None] = []  # the camera move of each shot, saved beside the video for the quality checks
     fades = _fades(shots, vertical)
     for i, shot in enumerate(shots):
         length = shot.end - shot.start + (FADE if i in fades else 0.0)  # a fading shot runs on under the next one
         timing = f"trim=duration={length:.4f},setpts=PTS-STARTPTS"
+        moves.append(None)
         if shot.clip is None:
             inputs += ["-f", "lavfi", "-i", f"color=c={BACKGROUND}:s={width}x{height}:r=30"]
         elif shot.clip.suffix.lower() in STILLS:
@@ -224,8 +232,9 @@ def render_window(
             if moving is None:  # no depth model, an error, or a map: the plain zoom below
                 inputs += ["-loop", "1", "-framerate", "30", "-i", shot.clip.resolve()]
                 chains.append(_still(i, width, height, length, 1 if i % 2 == 0 else -1, shot.crop))
+                moves[i] = "zoom_in" if i % 2 == 0 else "zoom_out"
                 continue
-            last_move = moving[1]
+            last_move = moves[i] = moving[1]
             inputs += ["-i", moving[0].resolve()]
         else:
             inputs += ["-ss", f"{shot.offset:.3f}", "-i", shot.clip.resolve()]
@@ -281,3 +290,4 @@ def render_window(
          "-t", f"{total:.3f}", *VIDEO_OUT, out_path.name],
         cwd=work,
     )
+    moves_file(out_path).write_text(json.dumps(moves), encoding="utf-8")

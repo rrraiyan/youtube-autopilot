@@ -42,11 +42,25 @@ def _write_json(path: Path, data) -> None:
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def shots_json(shots: list, card_from: float | None = None) -> list[dict]:
+    """A video's shots for shots.json: start, end, picture file name (None for a card), move, kind, crop.
+    The move is chosen while rendering and is not kept, so it is None unless a Shot carries one. Shots that start at or
+    after `card_from` (seconds) are the deliberate end card."""
+    return [
+        {
+            "start": round(s.start, 3), "end": round(s.end, 3), "picture": s.clip.name if s.clip else None,
+            "move": getattr(s, "move", None), "kind": s.kind, "crop": list(s.crop) if s.crop else None,
+            **({"end_card": True} if card_from is not None and s.start >= card_from - 1e-6 else {}),
+        }
+        for s in shots
+    ]
+
+
 def write_package(
     out_dir: Path, script: Script, sources: list[Source], clips: list[Clip | None], issues: list[Issue],
     llm_calls: int = 0, outputs: list[dict] | None = None, music: str | None = None,
     picture_fallbacks: dict | None = None, relevance: dict | None = None, voice: dict | None = None,
-    extra: dict | None = None,
+    extra: dict | None = None, shots: dict[str, list[dict]] | None = None,
 ) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(out_dir / "sources", ignore_errors=True)
@@ -67,6 +81,8 @@ def write_package(
     if len(description) > DESCRIPTION_LIMIT:  # YouTube rejects longer ones; the caller's list is what the run reports
         issues.append(Issue("limits", f"description is {len(description)} characters, YouTube allows {DESCRIPTION_LIMIT}"))
     _write_json(out_dir / "script.json", script.to_dict())
+    if shots is not None:  # video file name -> its shots; packages made before this existed have no shots.json
+        _write_json(out_dir / "shots.json", shots)
     _write_json(out_dir / "issues.json", [asdict(i) for i in issues])
     _write_json(out_dir / "metadata.json", {
         "title": script.title,

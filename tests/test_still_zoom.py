@@ -24,3 +24,6 @@ def test_still_zooms_and_keeps_length(tmp_path):
     render_window(audio, 0, 3.0, [Shot(0, 3.0, photo)], [], "", out)
     seconds, w, h = _info(out)
     assert seconds == pytest.approx(3.0, abs=0.1) and (w, h) == (1920, 1080)
+    import json
+    from autopilot.render import moves_file
+    assert len(json.loads(moves_file(out).read_text(encoding="utf-8"))) == 1  # the shot's camera move is saved for the checks

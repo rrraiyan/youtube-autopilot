@@ -19,7 +19,7 @@ from autopilot.pipeline import load_package, make_video, music_track, render_pac
 from autopilot.profile import Profile, load_profile
 from autopilot.voice import GeminiVoice, KokoroVoice, VoiceSlot
 
-MUSIC = Path(__file__).resolve().parents[2] / "music"  # the owner's tracks, one folder per niche
+MUSIC = Path(__file__).resolve().parents[2] / "music"  # the owner's tracks, one folder per niche; AUTOPILOT_MUSIC names another folder (the cloud's)
 
 
 def load_settings(profile: str | None) -> dict:
@@ -126,7 +126,8 @@ def ai_finder(env, cache_dir: Path, client: httpx.Client, limit: int | None = No
 
 def _music(profile: str | None, slug: str) -> Path | None:
     """The track in music/<profile>/ for this video, if the owner has put any there."""
-    return music_track(MUSIC / profile, slug) if profile else None
+    folder = Path(os.environ["AUTOPILOT_MUSIC"]) if os.environ.get("AUTOPILOT_MUSIC") else MUSIC
+    return music_track(folder / profile, slug) if profile else None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -189,6 +190,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"AI calls: {llm.calls + writer.calls}")
     print(f"Minutes: {(time.monotonic() - started) / 60:.1f}")
     _print_fallbacks(out_dir)
+    _print_qa(out_dir)
     for issue in issues:
         print(f"Issue ({issue.check}): {issue.detail}")
     return 1 if issues else 0
@@ -205,6 +207,22 @@ def _print_fallbacks(out_dir: Path) -> None:
     seen = meta.get("relevance")
     if seen:
         print(f"Relevance: {seen['scored']} candidates scored, {seen['rejected']} rejected")
+
+
+def _print_qa(out_dir: Path) -> None:
+    """Run the quality checks on the finished package and print what they find. Never fails or blocks the run, and never changes
+    the exit code or issues.json (the engine reads those): `python -m autopilot.qa <folder>` writes the list into issues.json."""
+    if not (out_dir / "video.mp4").is_file():
+        return  # the script stopped at its checks: nothing was rendered
+    try:
+        from autopilot import qa
+        found = qa.check_package(out_dir)
+    except Exception as e:
+        print(f"QA checks skipped: {type(e).__name__}: {e}")
+        return
+    print(f"QA: {len(found)} note(s)")
+    for issue in found:
+        print(f"QA ({issue.check}): {issue.detail}")
 
 
 def _rerender(args) -> int:
@@ -224,6 +242,7 @@ def _rerender(args) -> int:
     print(f"Package: {out_dir}")
     print(f"Minutes: {(time.monotonic() - started) / 60:.1f}")
     _print_fallbacks(out_dir)
+    _print_qa(out_dir)
     for issue in issues:
         print(f"Issue ({issue.check}): {issue.detail}")
     return 1 if issues else 0

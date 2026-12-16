@@ -1,0 +1,46 @@
+# Starts a cloud run on Modal from GitHub.
+# GitHub only offers a manual ("Run workflow") button for a workflow that is on the default branch, so this becomes
+# runnable once main has it. Until then it runs the code of feat/engine-refine (the ref below).
+name: Modal run
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Profile folder under profiles/ (for example history)
+        required: true
+      topic:
+        description: Video topic
+        required: true
+      from_package:
+        description: Re-render a saved package folder in the repo (optional, no research or AI script calls)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  modal-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/engine-refine
+      - uses: astral-sh/setup-uv@v5
+      - name: Start the run on Modal
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          PROFILE: ${{ inputs.profile }}
+          TOPIC: ${{ inputs.topic }}
+          FROM_PACKAGE: ${{ inputs.from_package }}
+        run: |
+          args=(--profile "$PROFILE" --topic "$TOPIC")
+          if [ -n "$FROM_PACKAGE" ]; then args+=(--from-package "$FROM_PACKAGE"); fi
+          uvx modal run --detach cloud/modal_app.py "${args[@]}"
+      - name: How to get the results
+        run: |
+          echo "The run has finished on Modal. The package is on the volume autopilot-out (it would also keep going there if this job were cancelled or timed out)."
+          echo "List it:   modal volume ls autopilot-out /"
+          echo "Fetch it:  modal volume get autopilot-out <job-folder> out/cloud/<name>"

@@ -20,8 +20,8 @@ from autopilot import captions, relevance, scenes, timeline as tl
 from autopilot.checks import ffmpeg_exe, check_claims, check_facts, check_limits, check_media, check_policy, check_similarity
 from autopilot.llm import LLM
 from autopilot.models import Clip, Issue, Reel, Script, Source
-from autopilot.package import slugify, write_package
-from autopilot.render import STILLS, Overlay, Shot, concat, render_window
+from autopilot.package import shots_json, slugify, write_package
+from autopilot.render import STILLS, Overlay, Shot, concat, moves_file, render_window
 from autopilot.reels import hook_note, write_reels
 from autopilot.research import STOPWORDS, content_words as _words, fetch_sources, passages, research_plan
 from autopilot.script import edit_script, plan_concept, write_script
@@ -57,7 +57,7 @@ def _earlier_narrations(out_root: Path, out_dir: Path) -> list[str]:
 
 def _clear_outputs(out_dir: Path) -> None:
     shutil.rmtree(out_dir / "work", ignore_errors=True)
-    for stale in (out_dir / "video.mp4", out_dir / "issues.json", out_dir / "metadata.json", *out_dir.glob("short_*.mp4"), *out_dir.glob("reel_*.mp4")):
+    for stale in (out_dir / "video.mp4", out_dir / "issues.json", out_dir / "metadata.json", out_dir / "shots.json", *out_dir.glob("short_*.mp4"), *out_dir.glob("reel_*.mp4"), *out_dir.glob("*.moves.json")):
         stale.unlink(missing_ok=True)
 
 
@@ -509,6 +509,14 @@ def _without_data(shots: list[Shot]) -> list[Shot]:
     return out
 
 
+def _move_out(src: Path, name: str, dst: Path) -> None:
+    """Move a finished video, and the camera moves saved beside it, into the package."""
+    shutil.move(src / name, dst / name)
+    moves = moves_file(src / name)
+    if moves.exists():
+        shutil.move(moves, moves_file(dst / name))
+
+
 def _window(items, start: float, end: float):
     """Shots or overlays overlapping [start, end), moved so the window starts at 0."""
     out = []
@@ -630,6 +638,7 @@ class MadeReels:
     engine: str = ""
     voice: str = ""
     issues: list[Issue] = field(default_factory=list)  # sentences the reels' recording lacks
+    shots: dict = field(default_factory=dict)  # reel file name -> its shots, for shots.json
 
 
 CLIFFHANGER_SECONDS = 2.0
@@ -673,7 +682,7 @@ def _render_reels(
     spoken, bounds = tl.layout(narrated.lengths, texts, narrated.words)
     bounds = [(tl.snap(a), tl.snap(b)) for a, b in bounds]
     footage = _Footage(find, find_image, find_map, find_ai, bank, vertical=True)
-    outputs, jobs = [], []
+    outputs, jobs, shot_log = [], [], {}
     for n, (reel, (a, b)) in enumerate(zip(reels, bounds)):
         mine = [s for s in spoken if s.section == n]
         picked = shots_for(
@@ -688,14 +697,15 @@ def _render_reels(
             Overlay(max(0.0, length - CLIFFHANGER_SECONDS), length, reel.cliffhanger, "card"),
         ]
         name = f"reel_{n + 1}.mp4"
+        shot_log[name] = shots_json(shots)
         jobs.append(((narration, a, b, shots, overlays, captions.karaoke_ass(spoken, a, b, vertical=True), folder / name), {"vertical": True}))
         outputs.append({"file": name, "role": "reel", "part": reel.part, "of": reel.of})
     _check(stop)
     render_jobs(jobs)
     _check(stop)
     for o in outputs:
-        shutil.move(folder / o["file"], out_dir / o["file"])
-    return MadeReels(outputs, footage.clips, footage.fallbacks, narrated.calls, narrated.engine, narrated.voice, voice_issues)
+        _move_out(folder, o["file"], out_dir)
+    return MadeReels(outputs, footage.clips, footage.fallbacks, narrated.calls, narrated.engine, narrated.voice, voice_issues, shot_log)
 
 
 def render_package(
@@ -804,8 +814,12 @@ def render_package(
             parts.append(part)
         render_jobs(jobs)
         concat(parts, work / "video.mp4")
-        shutil.move(work / "video.mp4", out_dir / "video.mp4")
+        moves = [m for part in parts if moves_file(part).exists() for m in json.loads(moves_file(part).read_text(encoding="utf-8"))]
+        if len(moves) == len(_tile(shots)):  # the sections' camera moves, in order, for the whole video's pan check
+            moves_file(work / "video.mp4").write_text(json.dumps(moves), encoding="utf-8")
+        _move_out(work, "video.mp4", out_dir)
         outputs = [{"file": "video.mp4", "role": "long"}]
+        shot_log = {"video.mp4": shots_json(_tile(shots))}
     except BaseException:
         stop.set()
         long_voiced.set()
@@ -829,6 +843,7 @@ def render_package(
             voice_info["reel_calls"] = made.calls
             voice_info["reel_engine"], voice_info["reel_voice"] = made.engine, made.voice
             voice_issues += made.issues
+            shot_log.update(made.shots)
             reel_meta = {"made": [
                 {"file": o["file"], "title": r.title, "hook": r.hook, "hook_variants": r.hook_variants,
                  "cliffhanger": r.cliffhanger, "hook_check": hook_note(r)}
@@ -852,6 +867,7 @@ def render_package(
             inside = _window(portrait, span.start, span.end)
             closing = inside[-1]  # the end text sits over the last picture running on
             short_shots = _tile(inside + [replace(closing, start=speech, end=speech + tl.END_CARD, offset=closing.offset + closing.end - closing.start)])
+            shot_log[name] = shots_json(short_shots, speech)
             short_overlays = [
                 Overlay(0.0, TITLE_SECONDS, span.hook or hook, "title"),
                 *[o for o in _window(overlays, span.start, span.end) if o.style == "callout" and o.start >= TITLE_SECONDS],
@@ -865,7 +881,7 @@ def render_package(
             outputs.append({"file": name, "role": "short", "starts_at_section": span.section})
         render_jobs(short_jobs)
         for name in short_files:
-            shutil.move(work / name, out_dir / name)
+            _move_out(work, name, out_dir)
 
     issues = [*voice_issues, *(i for o in outputs for i in check_media(out_dir / o["file"]))]
     defects = list(issues)  # a plain-card note alone leaves nothing to inspect in the work folder
@@ -877,7 +893,7 @@ def render_package(
         issues.append(Issue("media", f"{fell_back} shots fell back to a picture from the topic bank (at most {MAX_FALLBACKS} is fine): the searches found too few fitting pictures"))
     write_package(
         out_dir, script, sources, clips, issues, count_calls() if count_calls else llm_calls, outputs, used_music, fallbacks, {**relevance.STATS, **relevance.status()},
-        voice=voice_info, extra={"reels": reel_meta},
+        voice=voice_info, extra={"reels": reel_meta}, shots=shot_log,
     )
     if not defects:
         shutil.rmtree(work)

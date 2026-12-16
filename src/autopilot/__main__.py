@@ -192,9 +192,10 @@ def main(argv: list[str] | None = None) -> int:
     # back it up. GEMINI_WRITER_MODEL / GEMINI_WRITER_BACKUP / GEMINI_MODEL, when set and the new lists are not, still work.
     writer_names = _names(os.environ, "GEMINI_WRITER_MODELS", DEFAULT_WRITERS, "GEMINI_WRITER_MODEL", "GEMINI_WRITER_BACKUP")
     cheap_names = _names(os.environ, "GEMINI_CHEAP_MODELS", DEFAULT_CHEAP, "GEMINI_MODEL")
-    # waits=() for the writer: one try, so a slow or empty model costs one call, then the next model takes over. Timeouts: the writer
-    # thinks before it answers (180 s); checks and the picture judge get 60 s; a timeout is not retried on the same model.
-    gemini_writer = [GeminiLLM(key, m, role="writer", timeout=180, waits=()) for m in writer_names]
+    # waits=(10,) for the writer: a 503 ("high demand", often gone in seconds) or a per-minute 429 gets one more try, then the next
+    # model takes over. Timeouts: the writer thinks before it answers and is slow when Gemini is busy (16 Dec: 66 s for a tiny
+    # question), so 300 s; checks and the picture judge get 60 s; a timeout is not retried on the same model.
+    gemini_writer = [GeminiLLM(key, m, role="writer", timeout=300, waits=(10,)) for m in writer_names]
     gemini_cheap = [GeminiLLM(key, m, role="checks", timeout=60) for m in cheap_names]
     # other providers from .env (Nemotron on NVIDIA, Groq, OpenRouter, any OpenAI-style API): see providers.py.
     # The preflight sends each model one tiny call at the start (about 8 calls in all, plus 1-2 with a picture for the judge).

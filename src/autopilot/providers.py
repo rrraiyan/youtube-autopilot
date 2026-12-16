@@ -108,6 +108,10 @@ class OpenAIStyleLLM:
         )
 
 
+WRITER_PREFLIGHT = 120.0  # seconds a writer model gets to answer the model check (it thinks first, and is slow when busy)
+BUSY_RETRY = 10.0  # seconds before a model that said 503 / high demand is asked once more
+
+
 def _model_name(m) -> str:
     return getattr(m, "model", None) or type(m).__name__
 
@@ -116,18 +120,28 @@ def check_models(models: list, say=print, jpeg: bytes | None = None, timeout: fl
     """Ask each model one tiny question at the same time (with a picture when `jpeg` is given); one "Model check" line each.
 
     True for a model that answered. A model with no ping() (a test fake) is asked with complete()."""
-    def one(m):
+    def once(m):
         t0 = time.monotonic()
+        # 16 Dec: a busy Gemini writer took 66 s for this tiny question and still wrote fine; 20 s dropped it
+        limit = max(timeout, WRITER_PREFLIGHT) if getattr(m, "role", "") == "writer" else timeout
         try:
             if hasattr(m, "ping"):
-                m.ping(timeout, jpeg)
+                m.ping(limit, jpeg)
             else:
                 m.complete('Reply with the JSON {"ok": true}.')
             return True, f"ok {time.monotonic() - t0:.1f} s"
         except TimeoutError:
-            return False, "timeout"
+            return False, f"timeout after {limit:g} s"
         except Exception as e:
             return False, f"failed ({' '.join(str(e).split())[:100] or type(e).__name__})"
+
+    def one(m):
+        ok, text = once(m)
+        if not ok and ("503" in text or "high demand" in text.lower()):  # a moment of high demand often passes in seconds
+            time.sleep(BUSY_RETRY)
+            ok, again = once(m)
+            text = f"{again} (on the second try; first: {text})" if ok else f"{again} (also on a second try)"
+        return ok, text
 
     if not models:
         return []

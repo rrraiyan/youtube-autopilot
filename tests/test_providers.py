@@ -87,3 +87,24 @@ def test_nemotron_checks_first_when_its_key_is_set_and_gemini_writes():
     assert writer.complete("x") == '{"g": "writer"}'  # Gemini still writes
     cheap, _, _ = build_models({"NVIDIA_API_KEY": "a", "LLM_CHECKER": "gemini"}, gem_cheap, gem_writer, client)
     assert cheap.complete("x") == '{"g": "cheap"}'
+
+
+def test_the_model_check_gives_writers_more_time_and_asks_a_busy_model_twice(monkeypatch):
+    import autopilot.providers as pv
+    monkeypatch.setattr(pv, "BUSY_RETRY", 0)
+
+    class M:
+        def __init__(self, role, answers):
+            self.role, self.answers, self.limits, self.model = role, list(answers), [], role
+
+        def ping(self, limit, jpeg=None):
+            self.limits.append(limit)
+            a = self.answers.pop(0)
+            if a:
+                raise RuntimeError(a)
+
+    busy, writer, dead = M("checks", ["Gemini request failed with status 503", None]), M("writer", [None]), M("x", ["status 503", "status 503"])
+    lines = []
+    assert pv.check_models([busy, writer, dead], lines.append) == [True, True, False]
+    assert writer.limits == [pv.WRITER_PREFLIGHT] and busy.limits == [pv.PREFLIGHT_TIMEOUT] * 2
+    assert "second try" in lines[0] and "also on a second try" in lines[2]

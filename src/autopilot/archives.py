@@ -227,7 +227,8 @@ MAX_VIDEO_BYTES = 60_000_000  # a larger file is never downloaded: Internet Arch
 IA_LOOKUPS = 6  # items whose file list is read per search
 VIDEO_ITEMS = 12  # Commons files asked for per search
 _IA_LICENCE = re.compile(
-    r"creativecommons\.org/(?:publicdomain/(mark|zero)|licenses/(by|by-sa|publicdomain))(?:/([\d.]+))?/?$", re.IGNORECASE,
+    r"creativecommons\.org/(?:publicdomain/(mark|zero)|licenses/(by|by-sa|publicdomain))(?:/([\d.]+))?(?:/[a-z]{2})?"
+    r"(?:/(?:deed\.[a-z]{2}(?:[-_][a-z]+)?|legalcode))?/?$", re.IGNORECASE,
 )
 
 
@@ -268,6 +269,17 @@ def _ia_fetch(client: httpx.Client, query: str) -> list[dict]:
     return items
 
 
+def _seconds(value) -> float:
+    """Internet Archive lengths come as seconds ("42.5") or clock text ("01:02:03", "02:03"); ValueError when unreadable."""
+    parts = str(value or 0).strip().split(":")
+    if len(parts) > 3:
+        raise ValueError(f"unreadable length {value!r}")
+    total = 0.0
+    for part in parts:
+        total = total * 60 + float(part)
+    return total
+
+
 def internet_archive_video_search(query: str, cache_dir: Path, client: httpx.Client) -> list[Candidate]:
     """Internet Archive films with a commercial licence and an mp4 under MAX_VIDEO_BYTES, as video candidates."""
     query = query.strip()[:120]
@@ -281,9 +293,13 @@ def internet_archive_video_search(query: str, cache_dir: Path, client: httpx.Cli
             if not licence or not small:
                 continue
             best = max(small, key=lambda f: int(f["size"]))  # the sharpest copy that is still small enough
+            try:
+                seconds = _seconds(best.get("length"))
+            except ValueError:
+                continue  # this item's length cannot be read: skip it, keep the others
             found.append(Candidate(
                 f"archive_{hashlib.sha1(item['id'].encode('utf-8')).hexdigest()[:16]}.mp4",
-                _words(f"{item['title']} {item['subject']} {item['description']}"), float(best.get("length") or 0),
+                _words(f"{item['title']} {item['subject']} {item['description']}"), seconds,
                 f"https://archive.org/download/{quote(item['id'])}/{quote(best['name'])}",
                 f"https://archive.org/details/{quote(item['id'])}",
                 f"{item['creator'] or 'unknown'} ({licence}, Internet Archive)",
@@ -312,7 +328,7 @@ def commons_video_search(query: str, cache_dir: Path, client: httpx.Client) -> l
     def fetch():
         r = research_get(client, COMMONS_API, params={
             "action": "query", "format": "json", "generator": "search", "gsrsearch": f"{query} filetype:video",
-            "gsrnamespace": 6, "gsrlimit": VIDEO_ITEMS, "prop": "videoinfo", "viprop": "url|size|mime|extmetadata|derivatives",
+            "gsrnamespace": 6, "gsrlimit": VIDEO_ITEMS, "prop": "videoinfo", "viprop": "url|size|mime|extmetadata|derivatives", "viurlwidth": 320,
         })
         return sorted(r.json().get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 0))
 
@@ -338,7 +354,7 @@ def commons_video_search(query: str, cache_dir: Path, client: httpx.Client) -> l
                 f"https://commons.wikimedia.org/?curid={page['pageid']}" if "pageid" in page else info.get("descriptionurl", ""),
                 f"{_text(meta.get('Artist', {}).get('value', '')) or 'unknown'} "
                 f"({meta.get('LicenseShortName', {}).get('value', licence)}, Wikimedia Commons)",
-                "",
+                info.get("thumburl") or "",  # a still of the video, so the picture check can judge it
             ))
         return found
     except ERRORS:
@@ -355,16 +371,16 @@ def archive_video_finder(cache_dir: Path, client: httpx.Client, searches: int = 
     At most `searches` different queries and `clips` clips per finder.
     """
     asked: set[str] = set()
-    taken: set[str] = set()
+    returned: set[str] = set()
 
     def find(query, words=frozenset(), used=frozenset()) -> Clip | None:
-        if len(taken) >= clips or (query not in asked and len(asked) >= searches):
+        if len(returned & set(used)) >= clips or (query not in asked and len(asked) >= searches):
             return None
         asked.add(query)
         found = [*internet_archive_video_search(query, cache_dir, client), *commons_video_search(query, cache_dir, client)]
         clip = pick_clip(found, set(words), set(used), cache_dir, client, min_overlap=1, describe=query)
         if clip is not None:
-            taken.add(clip.path.name)
+            returned.add(clip.path.name)
         return clip
 
     return find

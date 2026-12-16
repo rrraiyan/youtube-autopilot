@@ -71,6 +71,8 @@ def image_finder(cache_dir: Path, client: httpx.Client, profile: Profile | None 
     if env.get("PEXELS_API_KEY"):
         sources.append(lambda q, cache, client: archives.pexels_photo_search(q, cache, env["PEXELS_API_KEY"], client))
     sources.append(archives.met_search)
+    names = [s for s in (profile.extra_image_sources if profile else []) if s in extra] + ["commons", "openverse"]
+    names += [n for n, key in (("pixabay", "PIXABAY_API_KEY"), ("pexels", "PEXELS_API_KEY")) if env.get(key)] + ["met"]
 
     def find(query, words=frozenset(), used=frozenset()):
         for search in sources:
@@ -79,6 +81,7 @@ def image_finder(cache_dir: Path, client: httpx.Client, profile: Profile | None 
                 return clip
         return None
 
+    find.sources = tuple(names)  # the bank's cache key includes them
     return find
 
 

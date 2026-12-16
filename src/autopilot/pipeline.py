@@ -36,6 +36,7 @@ MAX_FALLBACKS = 5  # more shots than this that fall back to a picture already sh
 BANK_MIN_QUERIES, BANK_MAX_QUERIES, BANK_MAX = 6, 10, 60
 BANK_PADDING = ("history", "photo", "illustration", "museum", "ruins", "diagram")
 BANK_CACHE_SECONDS = 7 * 24 * 3600
+MAX_OVERSHOOT = 1.0  # a data scene may end this many seconds after its own length; a longer span is split
 BEAT_COVER = 0.6  # a data scene needs at least this share of its length in the shots it takes over, else the beat is skipped
 TITLE_SECONDS = 3.0
 CALLOUT_SECONDS = 3.5
@@ -387,8 +388,9 @@ def bank_queries(topic: str, script: Script | None = None) -> list[str]:
     return queries[:BANK_MAX_QUERIES]
 
 
-def _bank_file(cache_dir: Path, queries: list[str]) -> Path:
-    return cache_dir / f"bank_{hashlib.sha1(chr(10).join(queries).encode('utf-8')).hexdigest()}.json"
+def _bank_file(cache_dir: Path, queries: list[str], sources: tuple[str, ...] = ()) -> Path:
+    """One file per set of searches and picture sources: another profile (other sources) never reuses this bank."""
+    return cache_dir / f"bank_{hashlib.sha1(chr(10).join([*queries, '|', *sources]).encode('utf-8')).hexdigest()}.json"
 
 
 def build_bank(topic: str, script: Script | None, find_image: Finder | None, cache_dir: Path | None = None) -> list[Clip]:
@@ -397,7 +399,7 @@ def build_bank(topic: str, script: Script | None, find_image: Finder | None, cac
     if find_image is None:
         return []
     queries = bank_queries(topic, script)
-    saved = _bank_file(cache_dir, queries) if cache_dir else None
+    saved = _bank_file(cache_dir, queries, tuple(getattr(find_image, "sources", ()))) if cache_dir else None  # image_finder names its sources
     if saved is not None and saved.exists() and time.time() - saved.stat().st_mtime < BANK_CACHE_SECONDS:
         try:
             bank = [Clip(Path(c["path"]), c["page_url"], c["author"], c["seconds"], frozenset(c["tags"])) for c in json.loads(saved.read_text(encoding="utf-8"))]
@@ -444,10 +446,10 @@ def cap_spans(spans: list[tuple[float, float]], cap: float) -> list[tuple[float,
 
 
 def beat_slots(slots: int, beats: int) -> list[int]:
-    """The slot each beat starts at: spread evenly, never the first slot of a section with room to spare."""
-    if slots <= 0:
+    """The slot each beat starts at: spread evenly, never slot 0 (the heading or hook text sits there), so a beat with no slot after 0 is dropped."""
+    if slots < 2:
         return []
-    return sorted({min(slots - 1, int((j + 1) * slots / (beats + 1))) for j in range(beats)})
+    return sorted({max(1, min(slots - 1, int((j + 1) * slots / (beats + 1)))) for j in range(beats)})
 
 
 def shots_for(
@@ -456,7 +458,7 @@ def shots_for(
 ) -> list[Shot]:
     """The shots of one section or reel: `spans` cut so no picture is held longer than `hold`, each beat's data scene taking
     the slot it starts at and the following slots until it is covered. A beat that cannot be drawn leaves a normal picture shot."""
-    spans = cap_spans(spans, hold)
+    spans = cap_spans(spans, hold)  # a new list: shots_for may split a span in it
     slots = beat_slots(len(spans), len(beats)) if beats else []
     shots, i, b = [], 0, 0
     while i < len(spans):
@@ -468,11 +470,21 @@ def shots_for(
                 need = scenes.duration(beat)
             except (KeyError, TypeError, ValueError):
                 need = None  # a beat the scene code cannot read
-            while need and spans[j][1] - start < need - 0.5 and j + 1 < len(spans):
-                j += 1
+            if need:  # the span end nearest to the scene's own length, so it is not stretched over a frozen last frame
+                for k in range(i, len(spans)):
+                    if abs(spans[k][1] - start - need) < abs(spans[j][1] - start - need):
+                        j = k
+                    if spans[k][1] - start >= need:
+                        break
+            end = spans[j][1]
+            cut = tl.snap(start + need) if need and end - start - need > MAX_OVERSHOOT else None
+            if cut is not None and cut <= spans[j][0]:
+                cut = None
             shot = None
-            if need and spans[j][1] - start >= BEAT_COVER * need:
-                shot = footage.data(start, spans[j][1], beat, size, folder / f"{tag}_beat{b}.mp4")
+            if need and (cut or end) - start >= BEAT_COVER * need:
+                shot = footage.data(start, cut or end, beat, size, folder / f"{tag}_beat{b}.mp4")
+            if shot is not None and cut is not None:
+                spans[j:j + 1] = [(spans[j][0], cut), (cut, end)]  # the rest of that span becomes a normal picture shot
             b += 1
             if shot is not None:
                 shots.append(shot)
@@ -481,6 +493,20 @@ def shots_for(
         shots.append(picture(*spans[i]))
         i += 1
     return shots
+
+
+def _without_data(shots: list[Shot]) -> list[Shot]:
+    """The shots with every data scene replaced by the picture of the nearest other shot (the one before first); a plain background when there is none."""
+    plain = [i for i, s in enumerate(shots) if s.kind != "data" and s.clip is not None]
+    out = []
+    for i, s in enumerate(shots):
+        if s.kind == "data" and plain:
+            n = shots[min(plain, key=lambda k: (abs(k - i), k > i))]
+            s = replace(s, clip=n.clip, offset=n.offset, crop=n.crop, kind=n.kind, description=n.description)
+        elif s.kind == "data":
+            s = replace(s, clip=None, offset=0.0, kind="")
+        out.append(s)
+    return out
 
 
 def _window(items, start: float, end: float):
@@ -817,12 +843,13 @@ def render_package(
         hook = script.thumbnail_text.strip() or script.title
         starts: dict[int, int] = {}
         short_jobs, short_files = [], []
+        portrait = _without_data(shots)  # a 16:9 chart centre-cropped to 9:16 loses most of the chart
         for span in tl.short_spans(spoken, bounds, script.shorts):
             starts[span.section] = starts.get(span.section, 0) + 1
             suffix = "" if starts[span.section] == 1 else f"_{chr(96 + starts[span.section])}"  # a second Short in a section: _b
             name = f"short_{span.section}{suffix}.mp4"
             speech = span.end - span.start
-            inside = _window(shots, span.start, span.end)
+            inside = _window(portrait, span.start, span.end)
             closing = inside[-1]  # the end text sits over the last picture running on
             short_shots = _tile(inside + [replace(closing, start=speech, end=speech + tl.END_CARD, offset=closing.offset + closing.end - closing.start)])
             short_overlays = [
@@ -844,7 +871,7 @@ def render_package(
     defects = list(issues)  # a plain-card note alone leaves nothing to inspect in the work folder
     if fallbacks["card"]:
         cards = fallbacks["card"]
-        issues.append(Issue("media", f"{cards} shot(s) are plain cards: the video has no picture at all yet"))
+        issues.append(Issue("media", f"{cards} shot(s) are plain cards: no fitting picture was left"))
     fell_back = fallbacks["reused"] + fallbacks["any_earlier"]
     if fell_back > MAX_FALLBACKS:
         issues.append(Issue("media", f"{fell_back} shots fell back to a picture from the topic bank (at most {MAX_FALLBACKS} is fine): the searches found too few fitting pictures"))

@@ -88,6 +88,22 @@ def test_a_rerender_reads_the_saved_bank_and_searches_nothing(tmp_path):
     assert pool.calls
 
 
+def test_another_set_of_picture_sources_does_not_reuse_a_bank(tmp_path):
+    cache = tmp_path / "cache"
+    pool = Pool(tmp_path / "pics", 20)
+    pool.sources = ("commons", "openverse")
+    build_bank("Black holes", None, pool, cache)
+    same = Pool(tmp_path / "pics", 20)
+    same.sources = ("commons", "openverse")
+    build_bank("Black holes", None, same, cache)
+    assert same.calls == []  # same sources: the saved bank
+    other = Pool(tmp_path / "pics", 20)
+    other.sources = ("nasa", "commons", "openverse")
+    build_bank("Black holes", None, other, cache)
+    assert other.calls  # another profile's sources: searched again
+    assert len(list(cache.glob("bank_*.json"))) == 2
+
+
 def test_a_failing_search_does_not_lose_the_bank(tmp_path):
     pool = Pool(tmp_path / "pics", 5)
 
@@ -246,8 +262,9 @@ def _fake_render(calls, give_back=False):
 
 
 def test_beats_are_spread_over_a_section():
-    assert beat_slots(10, 2) == [3, 6] and beat_slots(1, 1) == [0] and beat_slots(0, 2) == [] and beat_slots(3, 3) == [0, 1, 2]
-    assert beat_slots(4, 1) == [2]
+    assert beat_slots(10, 2) == [3, 6] and beat_slots(0, 2) == [] and beat_slots(4, 1) == [2]
+    # slot 0 holds the heading or hook text: never a beat there; with no slot after it the beat is dropped
+    assert beat_slots(1, 1) == [] and beat_slots(3, 3) == [1, 2] and all(0 not in beat_slots(n, m) for n in range(6) for m in range(1, 5))
 
 
 def _footage_with_bank(tmp_path, n=6):
@@ -281,7 +298,20 @@ def test_a_long_scene_takes_several_slots(tmp_path, monkeypatch):
     shots = pipeline.shots_for(footage, spans, [beat], WIDE, tmp_path / "scenes", "s0",
                                lambda x, y: footage.shot(x, y, "volcano", "", _words("volcano")), HOLD_LONG)
     data = [s for s in shots if s.kind == "data"]
-    assert len(data) == 1 and data[0].end - data[0].start == 6.0 and shots[-1].end == 24.0
+    # the scene ends near its own length (4.7 s), not at the 6 s span end: the rest of that span is a normal picture shot
+    assert len(data) == 1 and data[0].start == 12.0 and data[0].end == pytest.approx(16.7, abs=0.05)
+    after = shots[shots.index(data[0]) + 1]
+    assert after.kind != "data" and after.start == data[0].end and after.end == 18.0 and shots[-1].end == 24.0
+    assert all(a.end == b.start for a, b in zip(shots, shots[1:]))
+
+
+def test_a_scene_takes_the_nearest_span_end_without_a_split_when_close(tmp_path, monkeypatch):
+    monkeypatch.setattr(scenes, "render", _fake_render([]))
+    footage = _footage_with_bank(tmp_path)
+    spans = [(i * 4.0, i * 4.0 + 4.0) for i in range(4)]  # a 5 s scene (compare_bars, 4 bars: 4.8 s) ends at 4 s: nearest, 0.8 s short
+    beat = {"type": "compare_bars", "bars": [{"label": str(n), "value": n + 1} for n in range(4)], "source": "s"}
+    n = len(pipeline.shots_for(footage, spans, [beat], WIDE, tmp_path / "scenes", "s0", lambda x, y: footage.shot(x, y, "volcano", "", _words("volcano")), HOLD_LONG))
+    assert n == 4
 
 
 def test_an_unusable_beat_leaves_a_normal_shot(tmp_path, monkeypatch):
@@ -363,10 +393,17 @@ def test_archive_licences_allow_commercial_use_only():
         "http://creativecommons.org/licenses/by/4.0/": "CC BY 4.0", "https://creativecommons.org/licenses/by-sa/3.0": "CC BY-SA 3.0",
         "http://creativecommons.org/licenses/publicdomain/": "Public domain",
     }
+    ok.update({
+        "https://creativecommons.org/licenses/by/3.0/us/": "CC BY 3.0", "http://creativecommons.org/licenses/by-sa/4.0/deed.en": "CC BY-SA 4.0",
+        "https://creativecommons.org/licenses/by/4.0/legalcode": "CC BY 4.0", "https://creativecommons.org/licenses/by-sa/2.0/uk/legalcode": "CC BY-SA 2.0",
+        "http://creativecommons.org/licenses/by/3.0/de/deed.de": "CC BY 3.0",
+    })
     for url, name in ok.items():
         assert archives.archive_licence(url) == name
     for url in ("http://creativecommons.org/licenses/by-nc/4.0/", "https://creativecommons.org/licenses/by-nd/2.0/",
-                "https://creativecommons.org/licenses/by-nc-sa/3.0/", "http://example.com/licence", "", None):
+                "https://creativecommons.org/licenses/by-nc-sa/3.0/", "http://example.com/licence", "", None,
+                "https://creativecommons.org/licenses/by-nc/3.0/us/", "https://creativecommons.org/licenses/by-nd/4.0/deed.en",
+                "https://creativecommons.org/licenses/by-nc-nd/4.0/legalcode", "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.en"):
         assert archives.archive_licence(url) is None
 
 
@@ -384,6 +421,23 @@ def test_internet_archive_video_keeps_licensed_small_mp4s_with_a_credit(tmp_path
     assert len(seen) == again  # cached
 
 
+def test_internet_archive_clock_lengths_are_read_and_a_bad_one_skips_only_its_item(tmp_path):
+    lengths = {"roman-aqueduct": "01:02:03", "big-film": "oops"}
+    docs = [IA_SEARCH["response"]["docs"][0], {**IA_SEARCH["response"]["docs"][2], "identifier": "odd-film"},
+            {**IA_SEARCH["response"]["docs"][0], "identifier": "short-film"}]
+    lengths.update({"odd-film": "not a time", "short-film": "02:03"})
+
+    def handler(request):
+        if request.url.path == "/advancedsearch.php":
+            return httpx.Response(200, json={"response": {"docs": docs}})
+        ident = request.url.path.rsplit("/", 1)[1]
+        return httpx.Response(200, json=_ia_meta(f"{ident}.mp4", 1_000_000, lengths[ident]))
+
+    found = archives.internet_archive_video_search("roman film", tmp_path, httpx.Client(transport=httpx.MockTransport(handler)))
+    assert [c.seconds for c in found] == [3723.0, 123.0]  # H:M:S and M:S; the unreadable item alone is skipped
+    assert [archives._seconds(v) for v in ("42.5", "7", "1:30", None)] == [42.5, 7.0, 90.0, 0.0]
+
+
 def test_internet_archive_errors_give_nothing(tmp_path):
     assert archives.internet_archive_video_search("x", tmp_path, httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(500)))) == []
     assert archives.internet_archive_video_search("  ", tmp_path, httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(500)))) == []
@@ -393,6 +447,7 @@ def _commons_page(n, title, licence, short, mime="video/webm", duration=30.0, si
     return {
         "pageid": n, "title": f"File:{title}.webm", "index": n,
         "videoinfo": [{
+            "thumburl": f"https://upload.wikimedia.org/thumb/{title}.webm/320px--{title}.webm.jpg",
             "url": f"https://upload.wikimedia.org/wikipedia/commons/a/ab/{title}.webm", "size": size, "width": 3840, "height": 2160,
             "duration": duration, "mime": mime,
             "derivatives": derivatives if derivatives is not None else [
@@ -428,6 +483,8 @@ def test_commons_video_licences_and_credit(tmp_path):
     assert first.author == "Quahadi (CC BY-SA 4.0, Wikimedia Commons)" and first.seconds == 30.0
     assert first.url.endswith("Colosseum flight.480p.webm")  # the 720p copy reports no size (-1), the original is 4K: the 480p copy it is
     assert {"colosseum", "flight"} <= first.tags
+    assert first.preview == "https://upload.wikimedia.org/thumb/Colosseum flight.webm/320px--Colosseum flight.webm.jpg"  # the picture check can judge it
+    assert "viurlwidth=320" in str(seen[0])
     assert "filetype%3Avideo" in str(seen[0]) and "derivatives" in str(seen[0])
     archives.commons_video_search("colosseum", tmp_path, httpx.Client(transport=httpx.MockTransport(handler)))
     assert len(seen) == 1  # cached
@@ -444,6 +501,17 @@ def test_archive_video_finder_picks_a_clip_credited_like_the_others(tmp_path):
     write_package(out, Script("t", "T", "Desc", [], "TH", [], []), [], [clip], [])
     description = json.loads((out / "metadata.json").read_text(encoding="utf-8"))["description"]
     assert "Ann Archive (Public domain, Internet Archive) - https://archive.org/details/roman-aqueduct" in description
+
+
+def test_archive_video_finder_counts_only_clips_the_video_kept(tmp_path):
+    client = httpx.Client(transport=httpx.MockTransport(_ia_handler([])))
+    find = archives.archive_video_finder(tmp_path, client, clips=1)
+    first = find("Roman aqueduct", {"roman", "aqueduct"}, set())
+    assert first is not None
+    # the first clip was rejected by the shot (not in used): it does not use up the cap
+    assert find("Roman aqueduct", {"roman", "aqueduct"}, set()) is not None
+    # once the video keeps it (it is in used), the cap of one is reached
+    assert find("Roman aqueduct", {"roman", "aqueduct"}, {first.path.name}) is None
 
 
 def test_archive_video_finder_limits_searches_and_clips(tmp_path):
@@ -481,6 +549,33 @@ def test_stock_search_is_tried_before_archive_video(tmp_path, monkeypatch):
 
 
 # --- 6. fallbacks are counted and reported ---
+
+def test_data_shots_become_pictures_in_the_shorts_cut_from_the_long_video():
+    pic = lambda n, a, b, **kw: pipeline.Shot(a, b, Path(n), **{"kind": "photo", **kw})
+    shots = [pic("a.jpg", 0, 4), pipeline.Shot(4, 8, Path("chart.mp4"), kind="data"), pic("b.jpg", 8, 12), pipeline.Shot(12, 16, Path("c2.mp4"), kind="data")]
+    out = pipeline._without_data(shots)
+    assert [s.clip.name for s in out] == ["a.jpg", "a.jpg", "b.jpg", "b.jpg"] and all(s.kind == "photo" for s in out)
+    assert [(s.start, s.end) for s in out] == [(0, 4), (4, 8), (8, 12), (12, 16)]
+    alone = pipeline._without_data([pipeline.Shot(0, 4, Path("chart.mp4"), kind="data")])
+    assert alone[0].clip is None
+
+
+def test_shorts_fallback_never_uses_the_landscape_chart(tmp_path, monkeypatch):
+    seen, calls = [], []
+    _stub_render(monkeypatch, seen)
+    monkeypatch.setattr(scenes, "render", _fake_render(calls))
+    script = _script()
+    script.sections[2].beats = [_beat()]
+    render_package(tmp_path / "out", script, [], FakeVoice(), lambda *a: None, find_image=Pool(tmp_path / "pics", 60), cache_dir=tmp_path / "cache")
+    assert any(s.kind == "data" for v, ss in seen if not v for s in ss)
+    assert all(s.kind != "data" for v, ss in seen if v for s in ss) and any(v for v, _ in seen)
+
+
+def test_plain_cards_issue_says_no_fitting_picture_was_left(tmp_path, monkeypatch):
+    _stub_render(monkeypatch, [])
+    issues = render_package(tmp_path / "out", _script(), [], FakeVoice(), lambda *a: None)
+    assert any("plain cards: no fitting picture was left" in i.detail and "no picture at all" not in i.detail for i in issues)
+
 
 def test_more_than_five_fallbacks_is_an_issue_and_five_is_not(tmp_path, monkeypatch):
     seen = []

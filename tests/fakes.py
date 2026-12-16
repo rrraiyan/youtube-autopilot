@@ -12,4 +12,4 @@ class FakeLLM:
 
 def NOPIC(issues):
     """The issues without the plain-card note (a run with no stock finder has only cards)."""
-    return [i for i in issues if not i.detail.endswith("no picture at all yet")]
+    return [i for i in issues if not i.detail.endswith("no fitting picture was left")]

@@ -1,8 +1,9 @@
 import json
 
-from autopilot.checks import MIN_WORDS, check_claims, check_limits
+from autopilot.checks import MIN_WORDS, _normalise, check_claims, check_limits
 from autopilot.llm import LLM
 from autopilot.models import BEAT_TYPES, Concept, Script, Source
+from autopilot.reels import _numbers
 from autopilot.research import passages
 
 PROMPT = """You write scripts for a YouTube channel. Follow the channel playbook.
@@ -194,8 +195,20 @@ def _concept_text(concept: Concept, plan: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _norm(text: str) -> str:
-    return " ".join(text.split()).casefold()
+_norm = _normalise  # the same comparison the claim check uses: an en dash or a comma is not a different quote
+
+
+def _number_ok(v: dict) -> bool:
+    """A value's number (or a timeline year) must be in its own quote, digits or spelled out ("two thousand" is 2000)."""
+    for key in ("value", "year"):
+        x = v.get(key)
+        if isinstance(x, float) and x.is_integer():
+            x = int(x)
+        if isinstance(x, (int, float, str)) and not isinstance(x, bool):
+            have = _numbers(str(x))
+            if have and not have <= _numbers(v["quote"]):
+                return False
+    return True
 
 
 def _values(beat: dict) -> list[dict]:
@@ -207,7 +220,7 @@ def _values(beat: dict) -> list[dict]:
 
 
 def clean_beats(script: Script, sources: list[Source]) -> int:
-    """Drops every beat with a value whose quote is not found word for word in a source; returns how many were dropped."""
+    """Drops every beat with a value whose quote is not found word for word in a source, or whose number is not in its quote; returns how many were dropped."""
     texts = {s.url: _norm(s.text) for s in sources}
     dropped = 0
     for section in script.sections:
@@ -217,7 +230,7 @@ def clean_beats(script: Script, sources: list[Source]) -> int:
             values = list(_values(beat))
             ok = bool(values) and all(
                 isinstance(v, dict) and isinstance(v.get("quote"), str) and v["quote"].strip()
-                and any(_norm(v["quote"]) in texts[u] for u in urls)
+                and any(_norm(v["quote"]) in texts[u] for u in urls) and _number_ok(v)
                 for v in values
             )
             if ok:
@@ -254,7 +267,8 @@ def write_script(topic: str, sources: list[Source], playbook: str, llm: LLM, que
     script.topic = topic
     if concept:
         script.concept = concept
-    clean_beats(script, sources)
+    dropped = clean_beats(script, sources)
+    print(f"Graphics: {sum(len(x.beats) for x in script.sections)} kept, {dropped} dropped (no word-for-word source quote or number not in its quote)")
     return script
 
 

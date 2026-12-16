@@ -117,6 +117,13 @@ def check_holds(folder: Path, shots: dict | None, scans: dict) -> list[Issue]:
     return out
 
 
+def check_data_scenes(folder: Path, shots: dict | None) -> list[Issue]:
+    """How many shots of each video are data scenes (graphics), from shots.json. Information only."""
+    if shots is None:
+        return []
+    return [Issue("qa:info", f"{video}: {sum(s.get('kind') == 'data' for s in ss)} data scene(s) among {len(ss)} shots.") for video, ss in shots.items()]
+
+
 def check_repeats(folder: Path, shots: dict | None) -> list[Issue]:
     if shots is None:
         return [Issue("qa:skipped", "Repeated pictures were not checked: this package has no shots.json (it was made before shots.json existed).")]
@@ -246,6 +253,7 @@ def check_package(folder: Path) -> list[Issue]:
             scans[video.name] = scan
     for fn, label, args in (
         (check_holds, "hold length", (folder, shots, scans)), (check_repeats, "repeated pictures", (folder, shots)),
+        (check_data_scenes, "data scenes", (folder, shots)),
         (check_pans, "pan speed", (folder, shots)), (check_frames, "black and frozen frames", (folder, scans)),
         (check_loudness, "loudness", (folder,)),
     ):

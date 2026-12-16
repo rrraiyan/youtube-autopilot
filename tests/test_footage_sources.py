@@ -198,3 +198,17 @@ def test_music_folder_is_anchored_to_the_repo():
     from autopilot.__main__ import MUSIC
 
     assert MUSIC.is_absolute() and MUSIC.name == "music" and (MUSIC.parent / "playbook.md").is_file()
+
+
+def test_ai_picture_uses_the_profile_style_and_its_own_cache_file(tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content)["prompt"])
+        return httpx.Response(200, json={"result": {"image": _jpeg()}, "success": True})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    style = "documentary photo, photo-real, natural light, no text, no watermark"
+    photo = aiimage.generate("a calm sea", tmp_path, client, "a", "t", style)
+    plain = aiimage.generate("a calm sea", tmp_path, client, "a", "t")
+    assert photo != plain and seen[0] == f"a calm sea, {style}" and "painterly" in seen[1]

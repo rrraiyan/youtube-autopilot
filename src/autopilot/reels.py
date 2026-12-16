@@ -24,7 +24,7 @@ REEL_PROMPT = """You write vertical reels (YouTube Shorts) for a YouTube channel
 PLAYBOOK:
 {playbook}
 
-The long video below has already been written and fact-checked. Turn it into {low} to {high} reels. Each reel is a
+The long video below has already been written and fact-checked. Turn it into {count} reels. Each reel is a
 standalone mini-story that a stranger can enjoy without having seen the video.
 
 TOPIC: {topic}
@@ -34,6 +34,9 @@ THE CHECKED SCRIPT (the only place your facts may come from):
 
 CHECKED CLAIMS:
 {claims}
+
+GRAPHICS (data scenes already checked against the sources; numbered):
+{beats}
 
 Rules:
 - Use only facts, names, numbers and dates that appear in the checked script above. Add no new fact and no new number.
@@ -48,6 +51,7 @@ Rules:
 - "cliffhanger": one line that leaves the question for the next part ("Part 2 shows what they found.") or, in the last
   reel, points to the full video ("The full story is on the channel.").
 - "title": 3 to 7 words naming the reel.
+- "beats": the numbers (from the GRAPHICS list above, if it has any) of 0 to 2 graphics that fit what this reel says; use no other numbers. [] when none fits.
 - "shots" has exactly one picture description per spoken sentence, in order (the hook first, the cliffhanger last): 2 to 5 plain words
   naming what could be shown while that sentence is spoken. When the sentence is about a specific named place,
   object, event or person, start with its proper name, capitalised (e.g. "Gatun Lake from above", "Omar Torrijos"):
@@ -67,6 +71,7 @@ SHAPE = {
             "lines": ["..."],
             "shots": ["..."],
             "cliffhanger": "...",
+            "beats": [1],
         }
     ]
 }
@@ -148,11 +153,11 @@ def _numbers(text: str) -> set[str]:
     return found
 
 
-def reel_problems(script: Script, reels: list[Reel]) -> list[str]:
+def reel_problems(script: Script, reels: list[Reel], low: int = MIN_REELS, high: int = MAX_REELS) -> list[str]:
     """The free checks on reel text: how many, how long, readable parts, and no number the long script does not have."""
     problems = []
-    if not MIN_REELS <= len(reels) <= MAX_REELS:
-        problems.append(f"there were {len(reels)} reels; write {MIN_REELS} to {MAX_REELS}")
+    if not low <= len(reels) <= high:
+        problems.append(f"there were {len(reels)} reels; write {_count_text(low, high)}")
     known = _numbers(script.narration() + " " + " ".join(c.text + " " + c.quote for s in script.sections for c in s.claims))
     for n, r in enumerate(reels, 1):
         words = len(r.spoken().split())
@@ -166,40 +171,59 @@ def reel_problems(script: Script, reels: list[Reel]) -> list[str]:
     return problems
 
 
-def _parse(answer: str) -> list[Reel]:
+def _count_text(low: int, high: int) -> str:
+    return f"exactly {low}" if low == high else f"{low} to {high}"
+
+
+def _graphics(script: Script) -> list[dict]:
+    """The script's kept beats in order: the list the reel prompt numbers."""
+    return [b for s in script.sections for b in s.beats]
+
+
+def _graphic_line(n: int, beat: dict) -> str:
+    return f"{n}. {beat.get('type')}: {beat.get('title', '')}"
+
+
+def _parse(answer: str, graphics: list[dict] = ()) -> list[Reel]:
     data = parse_json(answer)
     items = data.get("reels") if isinstance(data, dict) else data
     if not isinstance(items, list):
         raise ValueError('the answer must be {"reels": [...]}')
-    reels = [Reel.from_dict(x) for x in items]
-    for n, r in enumerate(reels, 1):
+    picked = [x.get("beats") if isinstance(x, dict) else None for x in items]
+    reels = [Reel.from_dict({k: v for k, v in x.items() if k != "beats"} if isinstance(x, dict) else x) for x in items]
+    for n, (r, want) in enumerate(zip(reels, picked), 1):
         r.part, r.of = n, len(reels)
+        numbers = [w for w in want if isinstance(w, int) and not isinstance(w, bool) and 1 <= w <= len(graphics)] if isinstance(want, list) else []
+        r.beats = [dict(graphics[w - 1]) for w in dict.fromkeys(numbers)][:2]  # invalid or repeated numbers are ignored
     return reels
 
 
-def _prompt(script: Script, playbook: str, failed: str = "") -> str:
+def _prompt(script: Script, playbook: str, low: int = MIN_REELS, high: int = MAX_REELS, failed: str = "") -> str:
     sections = "\n\n".join(f"[{s.heading or n}] {s.narration}" for n, s in enumerate(script.sections, 1))
     claims = "\n".join(f"- {c.text}" for s in script.sections for c in s.claims)
+    beats = "\n".join(_graphic_line(n, b) for n, b in enumerate(_graphics(script), 1)) or "(none: use \"beats\": [])"
     return REEL_PROMPT.format(
-        playbook=playbook, topic=script.topic, script=f"TITLE: {script.title}\n\n{sections}", claims=claims,
-        low=MIN_REELS, high=MAX_REELS, min_words=MIN_REEL_WORDS, max_words=MAX_REEL_WORDS,
+        playbook=playbook, topic=script.topic, script=f"TITLE: {script.title}\n\n{sections}", claims=claims, beats=beats,
+        count=_count_text(low, high), min_words=MIN_REEL_WORDS, max_words=MAX_REEL_WORDS,
         failed=failed, shape=json.dumps(SHAPE, indent=2),
     )
 
 
-def write_reels(script: Script, playbook: str, llm: LLM) -> list[Reel]:
+def write_reels(script: Script, playbook: str, llm: LLM, count: int | None = None) -> list[Reel]:
     """One writer call (a second only if the answer was invalid, a third only if a hook failed the hook check).
 
     Raises ValueError when two answers in a row were invalid: the caller falls back to Shorts cut from the long video.
     A reel whose hook still fails the free hook check after its one regeneration is kept; render_package notes it.
     """
-    prompt = _prompt(script, playbook)
+    low, high = (count, count) if count else (MIN_REELS, MAX_REELS)  # the profile may fix the number of reels
+    prompt = _prompt(script, playbook, low, high)
+    graphics = _graphics(script)
     reels, problem = None, ""
     for _ in range(2):
         retry = f"\nYour previous answer was rejected because {problem}.\nWrite the full answer again.\n" if problem else ""
         try:
-            reels = _parse(llm.complete(prompt + retry))
-            found = reel_problems(script, reels)
+            reels = _parse(llm.complete(prompt + retry), graphics)
+            found = reel_problems(script, reels, low, high)
             if found:
                 raise ValueError("; ".join(found[:3]))
             break
@@ -212,9 +236,9 @@ def write_reels(script: Script, playbook: str, llm: LLM) -> list[Reel]:
         named = "; ".join(f'reel {n + 1}: "{reels[n].hook}"' for n in bad)
         again = f"\nThese hooks were rejected (12 words or fewer; a question, a surprising number, or an open loop such as \"but\", \"until\", \"nobody\"): {named}.\nWrite the full answer again with better hooks.\n"
         try:
-            better = _parse(llm.complete(prompt + again))
+            better = _parse(llm.complete(prompt + again), graphics)
             # whole list or nothing: the cliffhangers ("Part 2 shows...") belong to the answer they were written in
-            if not reel_problems(script, better) and sum(not hook_ok(b.hook) for b in better) < len(bad):
+            if not reel_problems(script, better, low, high) and sum(not hook_ok(b.hook) for b in better) < len(bad):
                 reels = better
         except ValueError:
             pass  # the first answer stands, hooks and all

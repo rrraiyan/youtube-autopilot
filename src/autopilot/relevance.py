@@ -200,6 +200,16 @@ def _without_text_pictures(text: str, passing: list[tuple[int, float]], previews
     return kept
 
 
+def shows_text(text: str, image: Path) -> bool:
+    """True when the picture looks more like written words than like `text` (the check found pictures get). False when unsure."""
+    try:
+        picture = _open(image)
+        own = score(text, [picture])
+        return own is not None and not _without_text_pictures(text, [(0, own[0])], [picture])
+    except Exception:
+        return False
+
+
 def _look(text: str, items: list, preview_of, cache_dir: Path, client: httpx.Client) -> tuple[list[tuple], list]:
     """Fetch and score one batch: (the (item, score) pairs that passed, the items with no usable preview or score)."""
     with ThreadPoolExecutor(PREVIEW_WORKERS) as pool:

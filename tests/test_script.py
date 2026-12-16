@@ -155,3 +155,35 @@ def test_shots_rule_tells_the_writer_to_name_the_place():
     llm = FakeLLM([json.dumps(script_dict())])
     write_script("black holes", SOURCES, "playbook", llm)
     assert "Pantheon Rome dome" in llm.prompts[0]
+
+
+def _beat_script(beats, quote_text):
+    section = Section("word " * 900, "q", [Claim("a fact", "http://a", "a quote")], beats=beats)
+    return Script("t", "T", "D", ["tag"], "TH", [section], [Short("w w", "")]), [Source("http://a", "A", quote_text)]
+
+
+def test_beat_quote_with_hyphen_matches_en_dash_source():
+    from autopilot.script import clean_beats
+    beat = {"type": "counter", "title": "x", "value": 1851, "quote": "dug in 1851 - a long, hard job"}
+    script, sources = _beat_script([beat], "It was dug in 1851 \u2013 a long hard job by miners.")
+    assert clean_beats(script, sources) == 0 and script.sections[0].beats == [beat]
+
+
+def test_beat_number_must_be_in_its_quote_digits_or_spelled():
+    from autopilot.script import clean_beats
+    text = "The mortar lasted about two thousand years. Pliny wrote of 1,500 ships."
+    ok_spelled = {"type": "counter", "title": "a", "value": 2000, "quote": "about two thousand years"}
+    ok_comma = {"type": "counter", "title": "b", "value": 1500, "quote": "of 1,500 ships"}
+    wrong = {"type": "counter", "title": "c", "value": 9000, "quote": "about two thousand years"}
+    bars = {"type": "compare_bars", "title": "d", "items": [{"label": "x", "value": 2000.0, "quote": "about two thousand years"},
+                                                         {"label": "y", "value": 7, "quote": "of 1,500 ships"}]}
+    script, sources = _beat_script([ok_spelled, ok_comma, wrong, bars], text)
+    assert clean_beats(script, sources) == 2
+    assert script.sections[0].beats == [ok_spelled, ok_comma]
+
+
+def test_write_script_reports_kept_and_dropped_graphics(capsys):
+    s, sources = _beat_script([{"type": "counter", "title": "a", "value": 5, "quote": "not in any source at all"}], "alpha text")
+    llm = FakeLLM([json.dumps(s.to_dict())])
+    write_script("t", sources, "p", llm)
+    assert "Graphics: 0 kept, 1 dropped (no word-for-word source quote or number not in its quote)" in capsys.readouterr().out

@@ -173,3 +173,12 @@ def test_hold_summary_names_the_longest_hold_and_video_clips_are_not_repeats(tmp
     assert not [i for i in qa.check_repeats(tmp_path, shots) if "v.mp4" in i.detail]  # a clip's later parts are new footage
     found = qa.check_pans(tmp_path, json.loads(json.dumps(shots)))
     assert found[0].check == "qa:skipped" and "video.mp4" in found[0].detail  # a missing moves file is said, not hidden
+
+
+def test_data_scenes_are_counted_per_video_from_shots_json(tmp_path):
+    shots = {"video.mp4": [_shot(0, 4), _shot(4, 8, kind="data"), _shot(8, 12, kind="data")], "reel_1.mp4": [_shot(0, 3)]}
+    folder = _package(tmp_path, shots, ("video.mp4", "reel_1.mp4"))
+    found = qa.check_data_scenes(folder, shots)
+    assert [(i.check, i.detail) for i in found] == [
+        ("qa:info", "video.mp4: 2 data scene(s) among 3 shots."), ("qa:info", "reel_1.mp4: 0 data scene(s) among 1 shots.")]
+    assert qa.check_data_scenes(folder, None) == []

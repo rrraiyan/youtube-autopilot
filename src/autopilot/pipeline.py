@@ -73,6 +73,7 @@ def make_video(
     writer: LLM | None = None, find_map: Finder | None = None, find_ai: Finder | None = None, music: Path | None = None,
     reels: bool = False, find_ai_reels: Finder | None = None,
     long_pacing: tl.Pacing = tl.LONG, reel_pacing: tl.Pacing = tl.REEL, concept: bool = False,
+    reel_count: int | None = None,
 ) -> tuple[Path, list[Issue]]:
     out_dir = out_root / slugify(topic)
     _clear_outputs(out_dir)
@@ -102,7 +103,7 @@ def make_video(
         return out_dir, issues
     pool, future = ThreadPoolExecutor(max_workers=1), None
     if reels:  # one more writer call, only for a script that passed every check; it runs beside the long video's voice and pictures
-        future = pool.submit(write_reels, script, playbook, writer)
+        future = pool.submit(write_reels, script, playbook, writer, reel_count)
     try:
         return out_dir, render_package(
             out_dir, script, sources, voice, find, calls(), cache_dir / "voice", find_image, find_map=find_map, find_ai=find_ai, music=music,
@@ -255,6 +256,8 @@ class _Footage:
         clip = (finder or (self.find_image if photo else self.find))(query, (words - WEAK) or words, self.used)
         if clip is not None and finder is None and not self._fits(clip, words, names):
             return None  # the best the site had is about something else: better a map, AI picture or card
+        if clip is not None and finder is not None and finder is self.find_ai and relevance.shows_text(query, clip.path):
+            return None  # an AI picture with writing or a watermark in it is simply not used
         if clip is not None and not self._may_show(clip):
             return None  # a map that is on screen now, or already shown twice
         if clip is not None:

@@ -23,18 +23,20 @@ CREDIT = "AI illustration (FLUX.1 schnell)"
 TRIM = 0.07  # share of the height cut from the bottom
 
 
-def path_for(prompt: str, cache_dir: Path) -> Path:
-    return cache_dir / "ai" / f"{hashlib.sha1(prompt.encode('utf-8')).hexdigest()}.jpg"
+def path_for(prompt: str, cache_dir: Path, style: str | None = None) -> Path:
+    """The cache file for a prompt; a profile's own style gets its own file (the default style keeps the old names)."""
+    key = prompt if not style else f"{prompt}\n{style}"
+    return cache_dir / "ai" / f"{hashlib.sha1(key.encode('utf-8')).hexdigest()}.jpg"
 
 
-def generate(prompt: str, cache_dir: Path, client: httpx.Client, account_id: str, token: str) -> Path | None:
-    """The picture for a prompt, reused from the cache when present; None on any error."""
-    path = path_for(prompt, cache_dir)
+def generate(prompt: str, cache_dir: Path, client: httpx.Client, account_id: str, token: str, style: str | None = None) -> Path | None:
+    """The picture for a prompt, reused from the cache when present; None on any error. `style` (the profile's ai_style) replaces the default."""
+    path = path_for(prompt, cache_dir, style)
     if path.exists():
         return path
     try:
         r = client.post(
-            URL.format(account=account_id), json={"prompt": (prompt + STYLE)[:2000]},
+            URL.format(account=account_id), json={"prompt": (prompt + (f", {style}" if style else STYLE))[:2000]},
             headers={"Authorization": f"Bearer {token}"},
         )
         r.raise_for_status()

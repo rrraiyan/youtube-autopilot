@@ -589,3 +589,11 @@ def test_more_than_five_fallbacks_is_an_issue_and_five_is_not(tmp_path, monkeypa
     n = meta["reused"] + meta["any_earlier"]
     assert n > MAX_FALLBACKS
     assert any(i.check == "media" and i.detail.startswith(f"{n} shots fell back") for i in issues)
+
+
+def test_an_ai_picture_with_text_in_it_is_not_used_and_a_clean_one_is(monkeypatch):
+    monkeypatch.setattr(relevance, "shows_text", lambda text, path: path.name == "texty.jpg")
+    for name, expect in (("texty.jpg", None), ("clean.jpg", "clean.jpg")):
+        footage = _Footage(lambda *a: None, None, None, lambda q, w, used, n=name: _clip(n, w), bank=[])
+        shot = footage.shot(0, 4, "stone aqueduct arches", "", _words("stone aqueduct arches"), ai_ok=True)
+        assert (shot.clip.name if shot.clip else None) == expect

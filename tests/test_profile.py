@@ -74,3 +74,10 @@ def test_teach_appends(folder):
     lines = (folder / "plain" / "lessons.md").read_text(encoding="utf-8").splitlines()
     assert len(lines) == 2 and lines[0].startswith("- 20") and lines[0].endswith(": first") and lines[1].endswith(": second")
     assert "second" in load_profile("plain").brief()
+
+
+def test_history_profile_fixes_three_reels_and_photographic_ai_pictures():
+    p = load_profile("history")
+    assert p.reel_count == 3 and p.max_ai_images == 50 and p.max_ai_reel_images == 30
+    assert "photo" in p.ai_style and "no text" in p.ai_style and "painterly" not in p.ai_style
+    assert load_profile("geography").reel_count is None

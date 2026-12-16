@@ -507,3 +507,34 @@ def test_the_reel_writer_call_is_counted_and_timings_are_printed(tmp_path, capsy
     out, issues, llm, voice, meta = run_reels(tmp_path, [*ANSWERS, pipeline_reels(3)])
     assert meta["llm_calls"] == llm.calls == 6
     assert "reels branch:" in capsys.readouterr().out
+
+
+def _graphic_script():
+    s = script()
+    s.sections[0] = Section(s.sections[0].narration, "city", s.sections[0].claims, "Fall", ["a city wall"],
+                            [{"type": "counter", "title": "Days of siege", "value": 53, "quote": "the siege ended after 53 days"},
+                             {"type": "timeline", "title": "Fall dates", "events": []}])
+    return s
+
+
+def test_reel_prompt_numbers_the_beats_and_chosen_beats_are_copied_to_the_reel():
+    first = [{**reel_dict(1), "beats": [2, 1, 1, 9, "x", True]}, {**reel_dict(2), "beats": [1]}, {**reel_dict(3), "beats": "bad"}]
+    llm = FakeLLM([json.dumps({"reels": first})])
+    reels = write_reels(_graphic_script(), "p", llm)
+    assert "1. counter: Days of siege" in llm.prompts[0] and "2. timeline: Fall dates" in llm.prompts[0]
+    assert [b["title"] for b in reels[0].beats] == ["Fall dates", "Days of siege"]  # 9, "x", True and the repeat are ignored
+    assert [b["title"] for b in reels[1].beats] == ["Days of siege"] and reels[2].beats == []
+    assert reels[0].label() == "Part 1/3" and reels[0].cliffhanger.startswith("Part 2")
+
+
+def test_reels_without_beats_in_the_answer_get_none():
+    reels = write_reels(_graphic_script(), "p", FakeLLM([answer(3)]))
+    assert all(r.beats == [] for r in reels)
+
+
+def test_a_fixed_reel_count_is_asked_for_and_enforced():
+    llm = FakeLLM([answer(4), answer(3)])
+    reels = write_reels(script(), "p", llm, count=3)
+    assert len(reels) == 3 and "exactly 3 reels" in llm.prompts[0] and "there were 4 reels" in llm.prompts[1]
+    plain = FakeLLM([answer(4)])
+    assert len(write_reels(script(), "p", plain)) == 4 and "3 to 5 reels" in plain.prompts[0]

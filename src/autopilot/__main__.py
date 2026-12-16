@@ -93,7 +93,7 @@ def map_finder(cache_dir: Path, client: httpx.Client):
 MAX_AI_IMAGES = 30  # new pictures per run for the long video when the profile sets no limit, to stay inside the free daily allowance
 
 
-def ai_finder(env, cache_dir: Path, client: httpx.Client, limit: int | None = None):
+def ai_finder(env, cache_dir: Path, client: httpx.Client, limit: int | None = None, style: str | None = None):
     """find(description) -> an AI illustration, or None. None itself (with a note) unless both Cloudflare variables are set.
 
     At most `limit` new pictures per finder (the profile's max_ai_images; default MAX_AI_IMAGES).
@@ -107,12 +107,12 @@ def ai_finder(env, cache_dir: Path, client: httpx.Client, limit: int | None = No
     failures = []  # a run of failures in a row means Cloudflare is down: stop asking
 
     def find(query, words=frozenset(), used=frozenset()):
-        fresh = not aiimage.path_for(query, cache_dir).exists()
+        fresh = not aiimage.path_for(query, cache_dir, style).exists()
         if fresh and len(made) >= limit:
             return None
         if len(failures) >= 2:
             return None
-        path = aiimage.generate(query, cache_dir, client, account, token)
+        path = aiimage.generate(query, cache_dir, client, account, token, style)
         if path is None:
             failures.append(query)
             return None
@@ -172,10 +172,11 @@ def main(argv: list[str] | None = None) -> int:
                 args.topic, args.url, args.out, args.cache, playbook_text, llm, voice,
                 choose_finder(os.environ, args.cache, client), client, image_finder(args.cache, client, profile, os.environ),
                 writer=writer, find_map=map_finder(args.cache, client),
-                find_ai=ai_finder(os.environ, args.cache, client, profile.max_ai_images),
+                find_ai=ai_finder(os.environ, args.cache, client, profile.max_ai_images, profile.ai_style or None),
                 music=_music(args.profile, slugify(args.topic)),
-                reels=True, find_ai_reels=ai_finder(os.environ, args.cache, client, profile.max_ai_reel_images),
+                reels=True, find_ai_reels=ai_finder(os.environ, args.cache, client, profile.max_ai_reel_images, profile.ai_style or None),
                 long_pacing=profile.long_pacing, reel_pacing=profile.reel_pacing, concept=profile.concept,
+                reel_count=profile.reel_count,
             )
     except Exception as e:
         detail = f"{type(e).__name__}: {e}"
@@ -234,9 +235,9 @@ def _rerender(args) -> int:
         issues = render_package(
             out_dir, script, sources, make_voice(profile), choose_finder(os.environ, args.cache, client),
             voice_cache=args.cache / "voice", find_image=image_finder(args.cache, client, profile, os.environ),
-            find_map=map_finder(args.cache, client), find_ai=ai_finder(os.environ, args.cache, client, profile.max_ai_images),
+            find_map=map_finder(args.cache, client), find_ai=ai_finder(os.environ, args.cache, client, profile.max_ai_images, profile.ai_style or None),
             music=_music(args.profile, slugify(args.topic)),
-            find_ai_reels=ai_finder(os.environ, args.cache, client, profile.max_ai_reel_images),
+            find_ai_reels=ai_finder(os.environ, args.cache, client, profile.max_ai_reel_images, profile.ai_style or None),
             long_pacing=profile.long_pacing, reel_pacing=profile.reel_pacing, cache_dir=args.cache,
         )
     print(f"Package: {out_dir}")

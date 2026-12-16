@@ -14,7 +14,7 @@ from autopilot.images import search as search_images
 from autopilot.maps import map_clip
 from autopilot.models import Clip
 from autopilot.judge import PictureJudge
-from autopilot.providers import build_models, check_models
+from autopilot.providers import build_models, check_models, openrouter_vision
 from autopilot.llm import GeminiLLM, tiny_jpeg
 from autopilot.package import slugify
 from autopilot.pipeline import load_package, make_video, music_track, render_package
@@ -93,6 +93,7 @@ def map_finder(cache_dir: Path, client: httpx.Client):
     return lambda query, words=frozenset(), used=frozenset(): map_clip(query, cache_dir, client)
 
 
+OPENROUTER_JUDGE_CALLS = 30  # judge calls on the OpenRouter backup, inside its 50 free calls a day
 MAX_AI_IMAGES = 30  # new pictures per run for the long video when the profile sets no limit, to stay inside the free daily allowance
 
 
@@ -145,13 +146,17 @@ def _names(env, var: str, default: str, *old: str) -> list[str]:
     return [n.strip() for n in text.split(",") if n.strip()]
 
 
-def _make_judge(key: str, cheap_names: list[str]) -> PictureJudge | None:
-    """A picture judge on the first cheap model that answers a tiny picture; None (the normal picture check only) when none does."""
+def _make_judge(key: str, cheap_names: list[str], env=os.environ) -> PictureJudge | None:
+    """A picture judge on the first cheap model that answers a tiny picture; None (the normal picture check only) when none does.
+    The OpenRouter vision model is asked only when no Gemini model answers (its free tier allows 50 calls a day in all)."""
     models = [GeminiLLM(key, m, role="judge", timeout=60) for m in cheap_names]
     answered = check_models(models, jpeg=tiny_jpeg())
     for m, ok in zip(models, answered):
         if ok:
             return PictureJudge(m)
+    backup = openrouter_vision(env)
+    if backup is not None and check_models([backup], jpeg=tiny_jpeg())[0]:
+        return PictureJudge(backup, max_calls=OPENROUTER_JUDGE_CALLS)
     print("Pictures use the normal check only: no model answered a picture check")
     return None
 
@@ -202,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     llm, writer, extra = build_models(os.environ, gemini_cheap, gemini_writer, preflight=True)
     if extra:
         print(f"Other AI providers: {', '.join(extra)}")
-    judge = _make_judge(key, cheap_names)
+    judge = _make_judge(key, cheap_names, os.environ)
     voice = make_voice(profile)
     try:
         with httpx.Client(timeout=60, follow_redirects=True) as client:

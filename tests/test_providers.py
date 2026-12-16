@@ -108,3 +108,53 @@ def test_the_model_check_gives_writers_more_time_and_asks_a_busy_model_twice(mon
     assert pv.check_models([busy, writer, dead], lines.append) == [True, True, False]
     assert writer.limits == [pv.WRITER_PREFLIGHT] and busy.limits == [pv.PREFLIGHT_TIMEOUT] * 2
     assert "second try" in lines[0] and "also on a second try" in lines[2]
+
+
+def test_openrouter_defaults_to_nemotron_ultra_free_and_comes_before_groq():
+    from autopilot.providers import known_providers
+    names = [(p.name, p.model) for p in known_providers({"OPENROUTER_API_KEY": "k", "GROQ_API_KEY": "g"})]
+    assert names == [("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"), ("groq", "openai/gpt-oss-120b")]
+    p = known_providers({"OPENROUTER_API_KEY": "k"})[0]
+    assert p.timeout == 300 and p.preflight == 60
+
+
+def test_openrouter_vision_sends_pictures_and_waits_longer_on_the_check():
+    import json as _json
+    import httpx
+    from autopilot.providers import openrouter_vision
+    sent = []
+
+    def handler(request):
+        sent.append((_json.loads(request.content), request.extensions.get("timeout")))
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": true}'}}]})
+
+    m = openrouter_vision({"OPENROUTER_API_KEY": "k"})
+    assert m.model == "nvidia/nemotron-3.5-super-vl:free" and openrouter_vision({}) is None
+    m._client = httpx.Client(transport=httpx.MockTransport(handler))
+    m.ping(20, b"\xff\xd8jpeg")
+    assert m.complete_images("judge these", [b"a", b"b"]) == '{"ok": true}'
+    ping, (body, _) = sent[0], sent[1]
+    content = body["messages"][0]["content"]
+    assert [c["type"] for c in content] == ["text", "image_url", "image_url"]
+    assert content[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert ping[1]["read"] == 60  # the provider's 60 s, not the usual 20 s
+
+
+def test_an_openrouter_per_day_429_counts_as_the_daily_quota():
+    import httpx
+    from autopilot.llm import _daily_quota_used_up
+    r = httpx.Response(429, json={"error": {"message": "Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day"}})
+    assert _daily_quota_used_up(r)
+
+
+def test_llm_writer_puts_a_provider_before_the_gemini_writers():
+    from autopilot.providers import build_models
+
+    class G:
+        def __init__(self, n): self.model = n
+
+    _, writer, _ = build_models({"OPENROUTER_API_KEY": "k", "LLM_WRITER": "openrouter"}, [G("lite")], [G("flash")])
+    first = writer
+    while hasattr(first, "primary"):
+        first = first.primary
+    assert first.model == "nvidia/nemotron-3-ultra-550b-a55b:free"

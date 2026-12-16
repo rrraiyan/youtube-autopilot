@@ -19,7 +19,7 @@ def _daily_quota_used_up(r: httpx.Response) -> bool:
         text = r.text.lower()
     except Exception:
         return False
-    daily = "perday" in text or "per day" in text or "daily" in text
+    daily = "perday" in text or "per day" in text or "per-day" in text or "daily" in text  # OpenRouter: "free-models-per-day"
     minute = "perminute" in text or "per minute" in text
     return daily and not minute
 

@@ -6,12 +6,16 @@ are used comes from .env: a provider whose key is missing is simply left out, so
     NVIDIA_API_KEY      free key from build.nvidia.com (Nemotron). Trial terms: testing and evaluation; inputs may be recorded
     NVIDIA_MODEL        default nvidia/nemotron-3-ultra-550b-a55b (switch to Nemotron 4 here when it ships)
     GROQ_API_KEY        already used for word timing; GROQ_MODEL default openai/gpt-oss-120b
-    OPENROUTER_API_KEY  with OPENROUTER_MODEL (e.g. a ":free" model)
+    OPENROUTER_API_KEY  OPENROUTER_MODEL default nvidia/nemotron-3-ultra-550b-a55b:free (Nemotron 3 Ultra, free variant).
+                        Free variants: 20 calls a minute, 50 a day (1000 a day once 10 credits were ever bought). Used after the
+                        Gemini writers and before Groq; OPENROUTER_VISION_MODEL (default nvidia/nemotron-3.5-super-vl:free) is
+                        the picture judge's last fallback
     ALT_LLM_BASE_URL, ALT_LLM_API_KEY, ALT_LLM_MODEL   any other OpenAI-style provider (a paid key later, a local server)
     LLM_CHECKER         which provider runs the cheap calls first: "nvidia", "groq", "openrouter", "alt" or "gemini" (default:
                         nvidia when its key is set, else gemini)
+    LLM_WRITER          a provider to write before the Gemini writers, e.g. "openrouter" when Gemini is overloaded (default: none)
 
-Text only: voices, the picture judge and Bangla stay on Gemini.
+Voices and Bangla stay on Gemini; the picture judge is Gemini first, an OpenRouter vision model only when no Gemini model answers.
 """
 import json
 import re
@@ -24,6 +28,18 @@ import httpx
 from autopilot.llm import CONNECT, PREFLIGHT_TIMEOUT, WAITS, Fallback, ask_model
 
 THINKING = re.compile(r"<think>.*?</think>", re.S)
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_TEXT = "nvidia/nemotron-3-ultra-550b-a55b:free"
+OPENROUTER_VISION = "nvidia/nemotron-3.5-super-vl:free"
+
+
+def openrouter_vision(env, role: str = "judge") -> "OpenAIStyleLLM | None":
+    """The OpenRouter picture model for the judge's last fallback; None without OPENROUTER_API_KEY."""
+    if not env.get("OPENROUTER_API_KEY"):
+        return None
+    p = Provider("openrouter", OPENROUTER_URL, env.get("OPENROUTER_VISION_MODEL") or OPENROUTER_VISION, "OPENROUTER_API_KEY",
+                 timeout=60.0, preflight=60.0)
+    return OpenAIStyleLLM(p, env["OPENROUTER_API_KEY"], role=role, timeout=p.timeout)
 
 
 @dataclass
@@ -33,18 +49,22 @@ class Provider:
     model: str
     key_var: str
     extra: dict = field(default_factory=dict)  # added to the request body, e.g. switching a model's "thinking" off
+    timeout: float = 120.0  # seconds for one call in the run
+    preflight: float = 0.0  # seconds for the model check, when it needs more than the usual (a big model that thinks first)
 
 
 def known_providers(env) -> list[Provider]:
-    """The providers whose keys are set, in the order: nvidia, groq, openrouter, alt."""
+    """The providers whose keys are set, strongest first: nvidia, openrouter (Nemotron 3 Ultra free), groq, alt."""
     found = []
     if env.get("NVIDIA_API_KEY"):
         found.append(Provider("nvidia", "https://integrate.api.nvidia.com/v1", env.get("NVIDIA_MODEL") or "nvidia/nemotron-3-ultra-550b-a55b",
                               "NVIDIA_API_KEY", {"chat_template_kwargs": {"enable_thinking": False}}))
+    if env.get("OPENROUTER_API_KEY"):
+        # 16 Dec: 19 s for a tiny question, so a 60 s model check; a whole script can take minutes, so 300 s a call
+        found.append(Provider("openrouter", OPENROUTER_URL, env.get("OPENROUTER_MODEL") or OPENROUTER_TEXT, "OPENROUTER_API_KEY",
+                              timeout=300.0, preflight=60.0))
     if env.get("GROQ_API_KEY"):
         found.append(Provider("groq", "https://api.groq.com/openai/v1", env.get("GROQ_MODEL") or "openai/gpt-oss-120b", "GROQ_API_KEY"))
-    if env.get("OPENROUTER_API_KEY") and env.get("OPENROUTER_MODEL"):
-        found.append(Provider("openrouter", "https://openrouter.ai/api/v1", env["OPENROUTER_MODEL"], "OPENROUTER_API_KEY"))
     if env.get("ALT_LLM_BASE_URL") and env.get("ALT_LLM_MODEL"):
         found.append(Provider("alt", env["ALT_LLM_BASE_URL"].rstrip("/"), env["ALT_LLM_MODEL"], "ALT_LLM_API_KEY"))
     return found
@@ -59,6 +79,13 @@ def _json_text(text: str) -> str:
         if start >= 0:
             text = text[start:]
     return text
+
+
+def _with_pictures(prompt: str, jpegs: list[bytes]) -> list[dict]:
+    """OpenAI-style message content: the text, then each picture as a data URL."""
+    import base64
+    return [{"type": "text", "text": prompt},
+            *({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(j).decode("ascii")}} for j in jpegs)]
 
 
 class OpenAIStyleLLM:
@@ -80,11 +107,16 @@ class OpenAIStyleLLM:
     def complete(self, prompt: str) -> str:
         return self._ask(prompt)
 
-    def ping(self, timeout: float = PREFLIGHT_TIMEOUT, jpeg: bytes | None = None) -> None:
-        """One tiny call: no retries, not counted in `calls`. Raises when the model fails."""
-        self._ask('Reply with the JSON {"ok": true}.', preflight=timeout)
+    def complete_images(self, prompt: str, jpegs: list[bytes]) -> str:
+        """The prompt with pictures (a vision model only)."""
+        return self._ask(_with_pictures(prompt, jpegs))
 
-    def _ask(self, prompt: str, preflight: float | None = None) -> str:
+    def ping(self, timeout: float = PREFLIGHT_TIMEOUT, jpeg: bytes | None = None) -> None:
+        """One tiny call (with a picture when `jpeg` is given): no retries, not counted in `calls`. Raises when the model fails."""
+        prompt = 'Reply with the JSON {"ok": true}.'
+        self._ask(_with_pictures(prompt, [jpeg]) if jpeg else prompt, preflight=max(timeout, self.provider.preflight))
+
+    def _ask(self, prompt, preflight: float | None = None) -> str:
         p = self.provider
         body = {"model": p.model, "messages": [{"role": "user", "content": prompt}],
                 "response_format": {"type": "json_object"}, "temperature": 0.6, **p.extra}
@@ -182,12 +214,13 @@ def build_models(env, gemini_cheap, gemini_writer, client: httpx.Client | None =
     not answer is left out of both chains, unless that would empty a chain."""
     cheap_list = list(gemini_cheap) if isinstance(gemini_cheap, (list, tuple)) else [gemini_cheap]
     writer_list = list(gemini_writer) if isinstance(gemini_writer, (list, tuple)) else [gemini_writer]
-    others = {p.name: OpenAIStyleLLM(p, env.get(p.key_var, ""), client, timeout=120) for p in known_providers(env)}
+    others = {p.name: OpenAIStyleLLM(p, env.get(p.key_var, ""), client, timeout=p.timeout) for p in known_providers(env)}
     first = env.get("LLM_CHECKER") or ("nvidia" if "nvidia" in others else "gemini")
     lead = others.get(first)
     rest = [m for name, m in others.items() if m is not lead]
     cheap = [*([lead] if lead else []), *cheap_list, *rest]
-    writer = list({id(m): m for m in [*writer_list, *others.values(), *cheap_list]}.values())  # no model twice
+    first_writer = others.get(env.get("LLM_WRITER") or "")  # e.g. LLM_WRITER=openrouter when Gemini is overloaded
+    writer = list({id(m): m for m in [*([first_writer] if first_writer else []), *writer_list, *others.values(), *cheap_list]}.values())  # no model twice
     if preflight:
         every = list({id(m): m for m in [*writer, *cheap]}.values())
         ok = {id(m): r for m, r in zip(every, check_models(every, say))}

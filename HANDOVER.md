@@ -62,6 +62,12 @@ Branch `wip/v2d-fixes` (pushed from Raiyan's PC; built on `feat/engine-refine` a
 2. 🟢 An Opus review of the whole diff against the 9 points above; fix what it finds.
 3. 🔴 Render (the owner approved this one round): `uv run --no-sync python -m autopilot "Why Roman concrete outlasts modern concrete" --profile history --out out/v2d` (options are in `__main__.py`: topic, `--url`, `--out`, `--cache`, `--profile`, `--notes`; `.env` must hold the keys). Watch `run_log.txt` / the `==` step lines.
 4. 🟢 Check the result: frame contact sheets of the video and reels, `pictures.json` low scores, chart frames, `measure_loudness` (target -14 LUFS, peak under -1.5 dBTP), pace per section. Then send it to the owner.
+4b. **17 Dec 00:40, preview render done:** `out/v2d-kokoro/` (local), 7.3 min video and 3 reels, -14.3 LUFS, peak -2.0 dBTP, pace even (within 4%). Nemotron 3 Ultra wrote the script, because every Gemini writer's daily quota was used up. Kokoro voiced it: gemini-3.8-flash-tts was out of quota, and gemini-3.1-flash-tts-preview returns finishReason SAFETY on plain narration even with BLOCK_NONE, so it can't be the voice backup. The picture judge ran on the OpenRouter vision model, because a DNS failure at the start failed both Gemini picture checks. It hit OpenRouter's 50-a-day limit after 26 calls: 123 checked, 31 rejected, 31 weak, only 9 replaced. 37 shots came from the topic bank. Fixes before the next run:
+   (a) save script.json before voicing;
+   (b) retry a model check on a network error;
+   (c) in reels, the "Part 1/3" badge covers a chart's title;
+   (d) treat SAFETY as a known failure of 3.1 TTS.
+   Then the Gemini/Charon render after the 14:00 quota reset (owner approved).
 5. Two tests are weaker than they should be (second Opus review, not render-blocking): in `test_pictures.py` the reel-repeat crop check passes even when nothing repeats; `test_phrases_sharing_one_map_stay_one_shot` uses a map finder that returns a new file each call, so it cannot catch a map following itself. Tighten both.
 6. Still open from v2c: 42 km vs 43 km (check sources), avoid terms not saved for `_rerender`, double-counted AI calls in metadata. Owner items: real music, rotate the Modal token, NVIDIA key, Gemini limits in AI Studio, decide on `main`.
 

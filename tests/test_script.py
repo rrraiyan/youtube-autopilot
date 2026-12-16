@@ -76,8 +76,21 @@ def test_short_script_gets_one_expansion_retry():
 def test_still_short_after_retry_is_returned_for_the_checks_to_report():
     short = script_dict()
     short["sections"][0]["narration"] = "Too short."
-    llm = FakeLLM([json.dumps(short), json.dumps(short)])
+    llm = FakeLLM([json.dumps(short), json.dumps(short), json.dumps(short)])
     assert write_script("whatever", [], "playbook", llm).sections[0].narration == "Too short."
+    assert llm.calls == 3  # two chances to lengthen
+
+
+def test_a_short_script_goes_back_with_its_draft_and_a_shorter_answer_is_not_taken():
+    short = script_dict()
+    short["sections"][0]["narration"] = "Too short but a little longer."
+    shorter = script_dict()
+    shorter["sections"][0]["narration"] = "Short."
+    llm = FakeLLM([json.dumps(short), json.dumps(shorter), json.dumps(script_dict())])
+    script = write_script("whatever", [], "playbook", llm)
+    assert "PREVIOUS ANSWER" in llm.prompts[1] and "Too short but a little longer." in llm.prompts[1]
+    assert "Too short but a little longer." in llm.prompts[2]  # the shorter answer was not kept
+    assert len(script.narration().split()) >= 850
 
 
 def test_prompt_has_questions_and_passages():

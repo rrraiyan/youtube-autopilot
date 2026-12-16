@@ -288,6 +288,9 @@ def clean_beats(script: Script, sources: list[Source]) -> int:
     return dropped
 
 
+EXPANDS = 2  # times a short script goes back to its writer to be lengthened
+
+
 def write_script(topic: str, sources: list[Source], playbook: str, llm: LLM, questions: list[dict] = (),
                  concept: Concept | None = None, plan: list[dict] = ()) -> Script:
     """`concept` and `plan` come from plan_concept; without them the script is written as before, with no concept."""
@@ -299,17 +302,26 @@ def write_script(topic: str, sources: list[Source], playbook: str, llm: LLM, que
         concept=_concept_text(concept, list(plan)) if concept else "",
         shape=json.dumps(SHAPE, indent=2),
     )
-    problem = None
     try:
         script = _parse(llm.complete(prompt))
-        words = len(script.narration().split())
-        if words < MIN_WORDS:  # small models write short; one chance to expand
-            problem = f"it had only {words} words of narration; every section must be 120 to 170 words"
     except ValueError as e:  # json.JSONDecodeError is a ValueError
-        problem = f"it was invalid: {e}"
-    if problem:
-        retry = f"{prompt}\nYour previous answer was rejected because {problem}.\nWrite the full answer again."
+        retry = f"{prompt}\nYour previous answer was rejected because it was invalid: {e}.\nWrite the full answer again."
         script = _parse(llm.complete(retry))
+    for _ in range(EXPANDS):  # some models write short (16 Dec: Nemotron 3 Ultra, 798 words twice): give the draft back to lengthen
+        words = len(script.narration().split())
+        if words >= MIN_WORDS:
+            break
+        expand = (f"{prompt}\nYour previous answer was rejected because it had only {words} words of narration; the narration "
+                  f"must be at least {MIN_WORDS} words and every section 120 to 170 words. Here is that answer. Keep its story, "
+                  f"claims, quotes and beats, and lengthen every section shorter than 120 words with concrete detail stated in "
+                  f"the source passages (one \"shots\" description per new sentence). Answer with the whole script.\n"
+                  f"PREVIOUS ANSWER:\n{json.dumps(script.to_dict(), indent=2)}")
+        try:
+            longer = _parse(llm.complete(expand))
+        except ValueError:
+            break  # the draft we have stands; the checks report its length
+        if len(longer.narration().split()) > words:
+            script = longer
     script.topic = topic
     if concept:
         script.concept = concept

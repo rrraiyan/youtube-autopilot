@@ -147,7 +147,7 @@ def test_map_prefix_triggers_map():
 def test_unknown_map_is_searched_as_named_photo():
     log, f = _calls()
     _Footage(f("video"), f("photo", _clip("p.jpg", {"narnia"})), f("map")).shot(0, 3, "map: Narnia", "x", {"narnia"})
-    assert log == [("map", "Narnia"), ("photo", "Narnia")]
+    assert log == [("map", "Narnia"), ("video", "Narnia"), ("photo", "Narnia")]  # a named thing: stock video first, then the photo
 
 
 def test_science_tries_nasa_first(tmp_path, monkeypatch):

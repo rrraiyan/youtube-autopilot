@@ -124,12 +124,14 @@ def test_fallback_pictures_come_from_the_bank_not_from_earlier_shots():
     assert [c.path.name for c in footage.clips] == ["first.jpg", shot.clip.name]  # credited once it is shown
 
 
-def test_a_bank_picture_that_matches_beats_an_ai_picture():
+def test_an_ai_picture_of_the_phrase_beats_a_bank_picture_that_matches():
     bank = [_clip("dome.jpg", {"pantheon", "rome", "dome"})]
     ai = []
-    footage = _Footage(lambda *a: None, None, None, lambda q, w, used: ai.append(q), bank=bank)
+    footage = _Footage(lambda *a: None, None, None, lambda q, w, used: ai.append(q) or _clip("ai.png", w), bank=bank)
     shot = footage.shot(0, 4, "Pantheon Rome dome", "", _words("Pantheon Rome dome"), named=True)
-    assert shot.clip.name == "dome.jpg" and ai == [] and sum(footage.fallbacks.values()) == 0
+    assert shot.clip.name == "ai.png" and ai == ["pantheon rome dome"]  # the AI comes before the bank
+    no_ai = _Footage(lambda *a: None, None, None, lambda q, w, used: None, bank=bank)
+    assert no_ai.shot(0, 4, "Pantheon Rome dome", "", _words("Pantheon Rome dome"), named=True).clip.name == "dome.jpg"  # the bank is next
 
 
 # --- 2. hold and repeat caps ---
@@ -156,10 +158,12 @@ def test_the_same_picture_never_runs_on_when_nothing_new_fits():
 
 
 def test_a_repeat_gets_another_crop_than_the_first_showing():
-    footage = _Footage(lambda *a: None, bank=[_clip("a.jpg"), _clip("b.jpg")])
+    footage = _Footage(lambda *a: None, bank=[_clip("a.jpg"), _clip("b.jpg")], vertical=True)
     shots = [footage.shot(i * 4, i * 4 + 4, "volcano", "", _words("volcano")) for i in range(4)]
     first, second = {s.clip.name: s.crop for s in shots[:2]}, {s.clip.name: s.crop for s in shots[2:]}
     assert all(first[n] != second[n] and second[n] is not None for n in first)
+    long = _Footage(lambda *a: None, bank=[_clip("a.jpg"), _clip("b.jpg")])  # the long video never crops, repeats included
+    assert all(long.shot(i * 4, i * 4 + 4, "volcano", "", _words("volcano")).crop is None for i in range(4))
 
 
 def test_another_crop_overlaps_least_with_the_first():
@@ -174,7 +178,7 @@ def _stub_render(monkeypatch, seen):
         out.write_bytes(b"")
 
     monkeypatch.setattr(pipeline, "render_window", spy)
-    monkeypatch.setattr(pipeline, "concat", lambda parts, out: out.write_bytes(b""))
+    monkeypatch.setattr(pipeline, "concat", lambda parts, out, audio=None: out.write_bytes(b""))
     monkeypatch.setattr(pipeline, "check_media", lambda path: [])
 
 
@@ -201,14 +205,37 @@ def test_a_whole_video_respects_hold_and_repeat_caps(tmp_path, monkeypatch):
     runs = [long_shots] + [ss for v, ss in seen if v]  # the long video as one run, each reel on its own
     for run in runs:
         assert all(a.clip != b.clip for a, b in zip(run, run[1:]) if a.clip), "the same picture twice in a row"
+    assert all(s.crop is None for s in long_shots if s.kind == "photo")  # the long video never crops
     by_clip = {}
     for s in long_shots:
         if s.clip:
             by_clip.setdefault(s.clip, []).append(s.crop)
     assert max(len(v) for v in by_clip.values()) == 2
-    repeated = [v for v in by_clip.values() if len(v) == 2]
-    assert repeated and all(first != again and again is not None for first, again in repeated)  # a repeat has a crop of its own
+    reel_clips = {}
+    for v, ss in seen:
+        for s in ss if v else []:
+            if s.clip and s.kind == "photo":
+                reel_clips.setdefault((id(ss), s.clip), []).append(s.crop)
+    assert all(first != again and again is not None for c in reel_clips.values() if len(c) == 2 for first, again in [c])  # a reel repeat has a crop of its own
     assert any("fell back" in i.detail for i in issues)  # 25 pictures cannot cover ~55 shots
+
+
+def test_phrases_sharing_one_map_stay_one_shot(tmp_path, monkeypatch):
+    seen = []
+    _stub_render(monkeypatch, seen)
+    script = _script()
+    script.sections[1].shots = ["map: Egypt"]  # every phrase of the section is described by the same map
+    maps = []
+
+    def find_map(q, w, used, **kw):
+        maps.append(q)
+        return _clip(f"egypt{len(maps)}.png", {"egypt"})
+
+    render_package(tmp_path / "out", script, [], FakeVoice(), lambda *a: None, find_image=Pool(tmp_path / "pics", 60), find_map=find_map, cache_dir=tmp_path / "cache")
+    shots = [s for v, ss in seen if not v for s in ss]
+    assert maps and all(a.clip != b.clip for a, b in zip(shots, shots[1:]) if a.clip), "a map followed itself"
+    phrases = len(pipeline._phrase_shots(script.sections[1])[0])
+    assert len(maps) < phrases  # neighbouring phrases with the same map were merged, not one map shot per phrase
 
 
 # --- 3. crop ---
@@ -230,11 +257,13 @@ def test_focus_picks_the_window_the_picture_check_prefers(tmp_path, monkeypatch)
 def test_shot_crop_comes_from_the_picture_check_else_the_centre(monkeypatch):
     boxes = iter([(0.1, 0.0, 0.8, 1.0), None])
     monkeypatch.setattr(relevance, "focus", lambda text, path, vertical=False: next(boxes))
-    footage = _Footage(lambda *a: None, lambda q, w, used: _clip(f"{len(used)}.jpg", w) if len(used) < 2 else None)
+    footage = _Footage(lambda *a: None, lambda q, w, used: _clip(f"{len(used)}.jpg", w) if len(used) < 2 else None, vertical=True)
     first = footage.shot(0, 4, "calm sea", "", _words("calm sea"))
     second = footage.shot(4, 8, "calm sea", "", _words("calm sea"))
     assert first.crop == (0.1, 0.0, 0.8, 1.0) and second.crop is None  # None is the render's centre
     assert first.kind == "photo"
+    long = _Footage(lambda *a: None, lambda q, w, used: _clip("long.jpg", w))  # the long video's photos get no crop at all
+    assert long.shot(0, 4, "calm sea", "", _words("calm sea")).crop is None
 
 
 def test_a_video_shot_has_no_crop_and_a_map_is_never_cropped():

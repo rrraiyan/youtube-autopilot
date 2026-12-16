@@ -97,4 +97,4 @@ def test_the_judge_goes_on_after_a_failed_call_and_stops_after_three(capsys):
     assert judge.check("T", items) == [None] * 5
     assert judge.llm.calls == 3 and judge.skipped
     out = capsys.readouterr().out
-    assert out.count("a call failed") == 2 and "stopped after 3 failed calls" in out
+    assert out.count("a call failed") == 2 and "stopped (3 failed calls in a row)" in out

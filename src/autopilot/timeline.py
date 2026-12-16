@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from autopilot.align import Word
+from autopilot.align import Word, _norm
 from autopilot.checks import _normalise
 from autopilot.models import Short
 
@@ -102,7 +102,7 @@ def _spoken_words(sentence: str) -> tuple[list[str], set[int]]:
     """The sentence's words that are said (as the aligner counts them) and the indexes a dash or similar stands before."""
     words, breaks = [], set()
     for token in sentence.split():
-        if re.search(r"[A-Za-z0-9]", token):
+        if _norm(token):  # the aligner's own word test, so the counts match its word times
             words.append(token)
         elif words:
             breaks.add(len(words))  # a lone "-" or "—" between words: a natural place to cut

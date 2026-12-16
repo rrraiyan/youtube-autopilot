@@ -218,12 +218,15 @@ def even_pace(out: "Narration") -> "Narration":
             for _, tmp in temps:
                 tmp.unlink(missing_ok=True)
             continue
-        for path, tmp in temps:
+        for j, (path, tmp) in enumerate(temps):
             os.replace(tmp, path)
-        out.lengths[n] = [x / factor for x in out.lengths[n]]
-        for words in out.words[n]:
-            for w in words:
-                w.start, w.end = w.start / factor, w.end / factor
+            # the stretched file's real length (atempo misses length/factor by 10-20 ms), so the timeline matches the sound
+            new = wav_seconds(path)
+            ratio = (out.lengths[n][j] / new) if new > 0 else factor
+            out.lengths[n][j] = new
+            if j < len(out.words[n]):
+                for w in out.words[n][j]:
+                    w.start, w.end = w.start / ratio, w.end / ratio
         after[n] = pace * factor
         changed.append((n, factor))
     out.pace = {"target_wpm": round(target * 60), "before": {n: round(p * 60) for n, p in paces.items()},

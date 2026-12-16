@@ -84,7 +84,7 @@ def test_names_marks_specific_things():
     assert not _names("ship rising in canal lock") and not _names("Engineers construction")
 
 
-def test_named_thing_gets_photo_first_and_photo_shown_once():
+def test_named_thing_gets_stock_video_first_and_photo_shown_once():
     photo = Clip(Path("p.jpg"), "page", "a", 1e9, frozenset({"gatun", "lake"}))
     video = Clip(Path("v.mp4"), "page", "b", 30.0, frozenset({"gatun", "lake"}))
     footage = _Footage(lambda q, w, used: video if "v.mp4" not in used else None,
@@ -92,6 +92,6 @@ def test_named_thing_gets_photo_first_and_photo_shown_once():
     first = footage.shot(0, 5, "Gatun Lake", "lake", {"gatun", "lake"}, named=True)
     second = footage.shot(5, 10, "Gatun Lake", "lake", {"gatun", "lake"}, named=True)
     third = footage.shot(10, 15, "Gatun Lake", "lake", {"gatun", "lake"}, named=True)
-    # the video cannot run on right after itself: the photo comes back (cropped differently), the only other picture there is
-    assert [s.clip.name for s in (first, second, third)] == ["p.jpg", "v.mp4", "p.jpg"]
-    assert third.crop is not None and third.crop != first.crop
+    # stock video comes first; it cannot run on right after itself, so the photo follows, then the video again (the long video never crops)
+    assert [s.clip.name for s in (first, second, third)] == ["v.mp4", "p.jpg", "v.mp4"]
+    assert first.crop is None and second.crop is None and third.crop is None

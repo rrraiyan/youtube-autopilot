@@ -46,8 +46,8 @@ class Pool:
 class JudgeLLM:
     """A fake cheap model for pictures. Rejects every check row whose sentence says "wrong"; picks candidate `best` when choosing."""
 
-    def __init__(self, best=1, fail_at=None, reply=None):
-        self.best, self.fail_at, self.reply = best, fail_at, reply
+    def __init__(self, best=1, fail_at=None, reply=None, why="Gemini request failed with status 503: overloaded"):
+        self.best, self.fail_at, self.reply, self.why = best, fail_at, reply, why
         self.calls, self.prompts, self.sent = 0, [], []
 
     def complete_images(self, prompt, jpegs):
@@ -55,7 +55,7 @@ class JudgeLLM:
         self.prompts.append(prompt)
         self.sent.append(len(jpegs))
         if self.fail_at is not None and self.calls >= self.fail_at:
-            raise RuntimeError("Gemini request failed with status 429: the daily quota is used up")
+            raise RuntimeError(self.why)
         if self.reply is not None:
             return self.reply
         if "candidate pictures are attached" in prompt:
@@ -114,21 +114,28 @@ def test_a_map_request_is_kept_and_the_director_is_not_called_without_shots():
     assert direct_pictures("T", [], llm)[0] == [] and llm.calls == 1
 
 
-def test_make_video_helpers_replace_section_and_reel_shots_in_two_calls_at_most(monkeypatch):
+def test_make_video_helpers_replace_section_and_reel_shots_in_one_call_per_section_and_one_for_the_reels(monkeypatch):
     script = _script()
     for n, s in enumerate(script.sections):
         s.shots = [f"draft {n}"]
     sentences = [pipeline.tl.split_sentences(s.narration) for s in script.sections]
-    llm = TextLLM(json.dumps({"parts": [{"part": n, "shots": [{"search": f"better {n}", "avoid": ["x"]}]} for n in range(len(script.sections))]}))
+    phrases = [len(pipeline._phrase_shots(s)[0]) for s in script.sections]  # the director answers once per spoken phrase
+
+    class PerSection(TextLLM):  # one call per section, each about "part 0"
+        def complete(self, prompt):
+            self.calls += 1
+            return _direction(*[[(f"better {self.calls - 1}", ["x"])] * phrases[self.calls - 1]])
+
+    llm = PerSection()
     avoid: dict = {}
     pipeline._direct_sections(script, llm, avoid)
-    assert [s.shots for s in script.sections] == [[f"better {n}"] for n in range(len(script.sections))] and avoid["better 0"] == ["x"]
+    assert [s.shots for s in script.sections] == [[f"better {n}"] * phrases[n] for n in range(len(script.sections))] and avoid["better 0"] == ["x"]
     reel = Reel("T", "Hook?", [], ["Line one here."], ["draft hook", "draft line", "draft end"], "Next.", 1, 1, [])
     monkeypatch.setattr(pipeline, "write_reels", lambda *a: [reel])
     llm2 = TextLLM(_direction([("reel hook scene", ["a"]), ("reel line scene", []), ("reel end scene", [])]))
     assert pipeline._write_reels(script, "pb", None, None, llm2, avoid) == [reel]
     assert reel.shots == ["reel hook scene", "reel line scene", "reel end scene"] and avoid["reel hook scene"] == ["a"]
-    assert llm.calls + llm2.calls == 2 and sentences  # one call for the long video, one for all the reels
+    assert llm.calls == len(script.sections) and llm2.calls == 1 and sentences  # one call per section of the long video, one for all the reels
 
 
 # --- avoid terms in the relevance gate ---
@@ -210,7 +217,7 @@ def test_a_bank_picture_must_pass_the_picture_check_before_it_is_used(monkeypatc
     footage = _Footage(lambda *a: None, find_ai=ai, bank=bank)
     assert footage.shot(0, 4, "quicklime powder pile", "", _words("quicklime powder pile")).clip == made[0]  # the AI picture, not the bank
     monkeypatch.setattr(relevance, "clears", lambda *a, **k: True)
-    footage = _Footage(lambda *a: None, find_ai=ai, bank=bank)
+    footage = _Footage(lambda *a: None, bank=bank)  # no AI picture: the bank is the last resort, and it passes the check
     assert footage.shot(0, 4, "quicklime powder pile", "", _words("quicklime powder pile")).clip.name == "quicklime.jpg"
 
 
@@ -253,11 +260,11 @@ def test_the_judge_sends_back_a_rejected_shot_and_it_gets_a_new_picture(tmp_path
     out = _judge_shots(footage, shots, judge, "Roman concrete")
     assert [s.clip for s in out][0::2] == [s.clip for s in shots][0::2] and out[1].clip != shots[1].clip and out[3].clip == shots[3].clip
     assert out[1].clip.name == "q4.jpg"  # the next picture the search had
-    assert judge.stats == {"checked": 4, "rejected": 1, "replaced": 1} and judge.calls == 2 and llm.sent == [4, 2]  # four pictures to check, then two fresh candidates
+    assert judge.stats == {"checked": 4, "rejected": 1, "weak": 0, "replaced": 1} and judge.calls == 2 and llm.sent == [4, 2]  # four pictures to check, then two fresh candidates
     assert "Roman concrete" in llm.prompts[0] and "The wrong picture sentence." in llm.prompts[0]
     assert footage.uses[shots[1].clip.name] == 0 and footage.uses["q4.jpg"] == 1
     assert out[1].start == shots[1].start and out[1].end == shots[1].end
-    assert judge.line() == "Picture judge: 4 checked, 1 rejected, 1 replaced (2 calls)"
+    assert judge.line() == "Picture judge: 4 checked, 1 rejected, 0 weak, 1 replaced (2 calls)"
 
 
 def test_no_good_candidate_gives_an_ai_picture_else_a_picture_that_passed(tmp_path):
@@ -280,19 +287,49 @@ def test_a_failing_judge_keeps_every_pick_and_never_raises(tmp_path, capsys):
     footage = _Footage(Pool(tmp_path / "pics", 8))
     shots = _shots(footage, SAID)
     for llm in (JudgeLLM(fail_at=1), JudgeLLM(reply="no json here"), JudgeLLM(reply="\"just a string\"")):
-        judge = PictureJudge(llm)
+        judge = PictureJudge(llm, batch=1)  # four checks: a failed call is gone past, the third failure stops the judge
         assert _judge_shots(footage, shots, judge, "T") == shots
-        assert judge.skipped and judge.stats["replaced"] == 0
-    assert capsys.readouterr().out.count("Picture judge skipped:") == 3
+        assert judge.skipped and judge.failures == 3 and judge.calls == 3 and judge.stats["replaced"] == 0
+    out = capsys.readouterr().out
+    assert out.count("Picture judge stopped (3 failed calls in a row)") == 3 and out.count("a call failed") == 6 and "Picture judge skipped:" not in out
+    one = PictureJudge(JudgeLLM(fail_at=1))  # one failed call does not stop it
+    assert _judge_shots(footage, shots, one, "T") == shots and not one.skipped and one.failures == 1
 
 
-def test_a_failure_while_choosing_stops_the_rest_and_keeps_the_picks(tmp_path):
+def test_a_used_up_daily_quota_stops_the_judge_at_once(tmp_path, capsys):
+    footage = _Footage(Pool(tmp_path / "pics", 8))
+    shots = _shots(footage, SAID)
+    judge = PictureJudge(JudgeLLM(fail_at=1, why="Gemini request failed with status 429: the daily quota is used up"), batch=1, wait=lambda s: None)
+    assert _judge_shots(footage, shots, judge, "T") == shots
+    assert judge.calls == 1 and "daily" in judge.skipped and "Picture judge stopped (daily quota used up)" in capsys.readouterr().out
+
+
+def test_only_failures_in_a_row_stop_the_judge_and_a_per_minute_429_waits(tmp_path):
+    waits = []
+
+    class Flaky(JudgeLLM):  # fails on calls 1 and 2 (a per-minute 429), works on 3, fails on 4 and 5: never three in a row
+        def complete_images(self, prompt, jpegs):
+            if self.calls + 1 in (1, 2, 4, 5):
+                self.calls += 1
+                raise RuntimeError("Gemini request failed with status 429: too many requests per minute")
+            return super().complete_images(prompt, jpegs)
+
+    footage = _Footage(Pool(tmp_path / "pics", 12))
+    shots = _shots(footage, SAID * 2, 8)
+    judge = PictureJudge(Flaky(), batch=1, wait=waits.append)
+    _judge_shots(footage, shots, judge, "T")
+    assert not judge.skipped and judge.failures <= 2 and waits and set(waits) == {60.0} and len(waits) == 4
+
+
+def test_a_failure_while_choosing_is_gone_past_and_the_shots_stay_whole(tmp_path):
     footage = _Footage(Pool(tmp_path / "pics", 8))
     said = ["wrong one.", "wrong two.", "fine.", "fine too."]
     shots = _shots(footage, said)
-    judge = PictureJudge(JudgeLLM(fail_at=2))
-    out = _judge_shots(footage, shots, judge, "T")
-    assert out == shots and judge.stats["rejected"] == 2 and judge.stats["replaced"] == 0 and judge.calls == 2
+    judge = PictureJudge(JudgeLLM(fail_at=2), wait=lambda s: None)
+    out = _judge_shots(footage, shots, judge, "T")  # the check works, both choose calls fail: two failures, below the stop at three
+    assert judge.stats["rejected"] == 2 and judge.calls == 3 and judge.failures == 2 and not judge.skipped
+    assert [(s.start, s.end) for s in out] == [(s.start, s.end) for s in shots] and [s.clip for s in out][2:] == [s.clip for s in shots][2:]
+    assert out[0].clip != out[1].clip and judge.stats["replaced"] == 2  # no candidate chosen: the pictures that passed are shown again
 
 
 def test_the_call_limit_is_kept(tmp_path):
@@ -308,7 +345,7 @@ def test_the_call_limit_is_kept(tmp_path):
 def test_a_147_shot_video_with_three_reels_stays_inside_the_call_limit(tmp_path):
     judge = PictureJudge(JudgeLLM())
     assert -(-147 // 8) + 3 * -(-24 // 8) == 28  # check calls: 19 for the video, 3 per reel
-    assert judge.max_calls == 80
+    assert judge.max_calls == 160
 
 
 def test_render_package_judges_the_long_video_and_the_reels_and_records_it(tmp_path, monkeypatch, capsys):
@@ -338,7 +375,7 @@ def test_a_bare_list_reply_counts_and_a_reply_numbered_from_0_is_ignored(tmp_pat
             return self.text
 
     items = [{"description": "d", "said": "s", "jpeg": b"x"}] * 2
-    assert PictureJudge(Reply('[{"picture": 1, "fits": false}, {"picture": 2, "fits": true}]')).check("T", items) == [False, True]
+    assert PictureJudge(Reply('[{"picture": 1, "fits": false}, {"picture": 2, "fits": true}]')).check("T", items) == [1, 4]  # fits: true is GOOD (4), false 1
     zero = PictureJudge(Reply('{"results": [{"picture": 0, "fits": false}, {"picture": 1, "fits": false}]}'))
     assert zero.check("T", items) == [None, None] and not zero.skipped
 

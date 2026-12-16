@@ -84,7 +84,8 @@ def test_reuse_tie_goes_to_matching_shape(tmp_path):
     Image.new("RGB", (200, 100)).save(tmp_path / "wide.jpg")
     tall = Clip(tmp_path / "tall.jpg", "p", "a", 1e9, frozenset({"ship", "sea"}))
     wide = Clip(tmp_path / "wide.jpg", "p", "a", 1e9, frozenset({"ship", "sea"}))
-    for vertical, expect in ((False, "wide.jpg"), (True, "tall.jpg")):
-        f = _Footage(lambda *a: None, vertical=vertical)
-        best, _ = f._reuse({"ship", "sea"}, 3.0, set(), [tall, wide])
-        assert best.path.name == expect
+    f = _Footage(lambda *a: None, vertical=True)  # only the reels prefer the matching shape
+    assert f._reuse({"ship", "sea"}, 3.0, set(), [wide, tall])[0].path.name == "tall.jpg"
+    long = _Footage(lambda *a: None, vertical=False)  # the long video has no shape preference: a tie keeps the list order
+    assert long._reuse({"ship", "sea"}, 3.0, set(), [tall, wide])[0].path.name == "tall.jpg"
+    assert long._reuse({"ship", "sea"}, 3.0, set(), [wide, tall])[0].path.name == "wide.jpg"

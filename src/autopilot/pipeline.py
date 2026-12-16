@@ -20,7 +20,7 @@ import httpx
 from autopilot import calllog, captions, relevance, scenes, timeline as tl
 from autopilot.checks import ffmpeg_exe, check_claims, check_facts, check_limits, check_media, check_policy, check_similarity
 from autopilot.footage import shape_rank
-from autopilot.judge import GOOD, WEAK, PictureJudge, direct_pictures
+from autopilot.judge import GOOD, WEAK as WEAK_SCORE, PictureJudge, direct_pictures
 from autopilot.llm import LLM
 from autopilot.models import Clip, Issue, Reel, Script, Source
 from autopilot.package import shots_json, slugify, write_package
@@ -158,12 +158,12 @@ def _direct_sections(script: Script, llm: LLM, avoid: dict[str, list[str]]) -> N
     picture changes when the narration moves on to the next thing (16 Dec: one picture per sentence lagged behind). Replaces
     section.shots with the phrase descriptions when its reply is usable; adds what their words could wrongly bring up to `avoid`."""
     sections = [s for s in script.sections if s.narration.strip()]
-    groups = [_phrase_shots(s) for s in sections]
-    found, more = direct_pictures(script.topic, groups, llm)
-    for section, shots, (texts, _) in zip(sections, found, groups):
-        if len(shots) == len(texts):
-            section.shots = list(shots)
-    _add_avoid(avoid, more)
+    for section in sections:  # one call per section: one call for ~170 phrases could outrun the checks' 60 s timeout
+        group = _phrase_shots(section)
+        found, more = direct_pictures(script.topic, [group], llm)
+        if found and len(found[0]) == len(group[0]):
+            section.shots = list(found[0])
+        _add_avoid(avoid, more)
 
 
 def _write_reels(script: Script, playbook: str, writer: LLM, count: int | None, llm: LLM | None, avoid: dict[str, list[str]]) -> list[Reel]:
@@ -401,8 +401,10 @@ class _Footage:
             return None  # the best the site had is about something else: better a map, AI picture or card
         if clip is not None and finder is not None and finder is self.find_ai and relevance.shows_text(query, clip.path):
             return None  # an AI picture with writing or a watermark in it is simply not used
-        if clip is not None and not (allow or self._may_show)(clip):
-            return None  # a map that is on screen now, or already shown twice
+        # a map may continue right after itself (one phrase's map split by the hold limit); other pictures may not
+        continues = finder is self.find_map and clip is not None and self._is_last(clip) and clip.path.name not in self.rejected
+        if clip is not None and not continues and not (allow or self._may_show)(clip):
+            return None  # a picture that is on screen now, or already shown twice
         return clip
 
     def _new(
@@ -501,7 +503,7 @@ class _Footage:
         if name not in self.crops:  # 16 Dec: the whole picture in the long video, nothing of it cut away
             self.crops[name] = relevance.focus(text, clip.path, self.vertical) if self.vertical else None
             return self.crops[name]
-        return _another_crop(self.crops[name], self.vertical)
+        return _another_crop(self.crops[name], self.vertical) if self.vertical else None  # the long video never crops
 
     def data(self, start: float, end: float, beat: dict, size: tuple[int, int], out: Path) -> Shot | None:
         """A data scene over a bank picture as one shot, or None when the beat cannot be drawn (the caller makes a normal shot)."""
@@ -1033,8 +1035,8 @@ def _review(footage: _Footage, shots: list[Shot], judge: PictureJudge, topic: st
         pick.score, pick.reason = v, item.get("reason", "")
     judge.count(checked=sum(v is not None for v in verdicts))
     footage.passed |= {p.shot.clip.name for (_, p, _j), v in zip(rows, verdicts) if v is not None and v >= GOOD}
-    rejected = [(i, p, None) for (i, p, _j), v in zip(rows, verdicts) if v is not None and v < WEAK]
-    weak = [(i, p, j) for (i, p, j), v in zip(rows, verdicts) if v == WEAK]
+    rejected = [(i, p, None) for (i, p, _j), v in zip(rows, verdicts) if v is not None and v < WEAK_SCORE]
+    weak = [(i, p, j) for (i, p, j), v in zip(rows, verdicts) if v == WEAK_SCORE]
     judge.count(rejected=len(rejected), weak=len(weak))
     for i, pick, jpeg in rejected + weak:  # the worst first: when calls run out, the weak ones keep their pictures
         if judge.skipped:
@@ -1193,6 +1195,15 @@ def render_package(
             texts, described_all = _phrase_shots(section)
             of_sentence = [j for j, s in enumerate(mine) for _ in tl.phrases(s.text)]  # the sentence each phrase is in
             plan = tl.plan_phrase_shots(mine, a, b, MIN_PHRASE_SHOT)
+            merged = []
+            for x, y, k in plan:  # phrases sharing one map stay one shot: a map may not follow itself
+                same = merged and k < len(described_all) and merged[-1][2] < len(described_all) and \
+                    described_all[k].lower().startswith("map:") and described_all[k] == described_all[merged[-1][2]]
+                if same:
+                    merged[-1] = (merged[-1][0], y, merged[-1][2])
+                else:
+                    merged.append((x, y, k))
+            plan = merged
             marks = [(x, k) for x, _, k in plan]
 
             def picture(x: float, y: float, section=section, mine=mine, texts=texts, described_all=described_all,

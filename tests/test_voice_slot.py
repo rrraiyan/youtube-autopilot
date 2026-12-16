@@ -337,8 +337,8 @@ def test_slow_section_is_sped_up_and_word_times_shrink(tmp_path):
     old_end = out.words[2][0][-1].end
     even_pace(out)
     f = (100 / 10.0) / (100 / 11.1)
-    assert out.lengths[2][0] == pytest.approx(11.1 / f) and out.lengths[0][0] == 10.0
-    assert out.words[2][0][-1].end == pytest.approx(old_end / f)
+    assert out.lengths[2][0] == pytest.approx(11.1 / f, abs=0.05) and out.lengths[0][0] == 10.0
+    assert out.words[2][0][-1].end == pytest.approx(old_end / f, abs=0.05)
     assert wav_seconds(out.paths[2][0]) == pytest.approx(11.1 / f, abs=0.05)
     assert out.pace["target_wpm"] == 600 and out.pace["after"][2] == 600 and out.pace["before"][2] < 600
     assert "pace" in out.info()
@@ -353,7 +353,7 @@ def test_section_within_four_percent_is_untouched(tmp_path):
 def test_pace_change_is_clamped(tmp_path):
     out = pace_narration(tmp_path, [(100, 10.0), (100, 10.0), (100, 20.0)])
     even_pace(out)
-    assert out.lengths[2][0] == pytest.approx(20.0 / 1.12)
+    assert out.lengths[2][0] == pytest.approx(20.0 / 1.12, abs=0.05)
 
 
 def test_ffmpeg_failure_keeps_the_original(tmp_path, monkeypatch, capsys):

@@ -6,11 +6,14 @@ the ones that do not fit the sentence or the topic.
 """
 import json
 import threading
+import time
 from typing import Callable
 
 BATCH = 8  # pictures judged per call
 MAX_CALLS = 160  # judge calls per video, reels included (about 35 checks, the rest for re-picks)
-MAX_FAILURES = 3  # failed calls (quota, network, unreadable reply) before the judge stops asking
+MAX_FAILURES = 3  # failed calls in a row (network, unreadable reply) before the judge stops asking; a used-up daily quota stops it at once
+PER_MINUTE_WAIT = 60.0  # seconds the judge waits after a per-minute 429
+MAX_WAITS = 5  # rate-limit waits per video before the judge stops (each costs about 80 s with the client's own retries)
 GOOD, WEAK = 4, 3  # scores: GOOD and up is kept; WEAK is kept only when no candidate does better; below WEAK is replaced
 MAX_AVOID = 4
 MAX_WORDS = 10  # a rewritten description longer than this is not a description
@@ -150,11 +153,13 @@ class PictureJudge:
     unreadable reply) it asks nothing more and `skipped` says why; the caller then keeps what it has. Nothing here raises.
     """
 
-    def __init__(self, llm, max_calls: int = MAX_CALLS, batch: int = BATCH, say: Callable[[str], None] = print):
-        self.llm, self.max_calls, self.batch, self._say = llm, max_calls, batch, say
+    def __init__(self, llm, max_calls: int = MAX_CALLS, batch: int = BATCH, say: Callable[[str], None] = print,
+                 wait: Callable[[float], None] = time.sleep):
+        self.llm, self.max_calls, self.batch, self._say, self._wait = llm, max_calls, batch, say, wait
         self.calls = 0
         self.skipped = ""  # why judging stopped; "" while it works
-        self.failures = 0
+        self.failures = 0  # failed calls in a row
+        self.waits = 0  # rate-limit waits so far
         self.stats = {"checked": 0, "rejected": 0, "weak": 0, "replaced": 0}
         self.reasons: list[dict] = []  # why pictures were rejected, for metadata.json
         self._lock = threading.Lock()
@@ -185,15 +190,27 @@ class PictureJudge:
                 data = {"results": data}
             if not isinstance(data, dict):
                 raise ValueError("the reply is not a JSON object")
+            with self._lock:
+                self.failures = 0  # only failures in a row stop the judge
             return data
         except Exception as e:
             why = f"{type(e).__name__}: {e}"[:200]
+            daily = "daily" in why.lower()
+            limited = "429" in why
             with self._lock:
                 self.failures += 1
-                stop = self.failures >= MAX_FAILURES and not self.skipped
+                self.waits += limited
+                too_slow = self.waits > MAX_WAITS
+                stop = (daily or too_slow or self.failures >= MAX_FAILURES) and not self.skipped
                 if stop:
                     self.skipped = why
-            self._say(f"Picture judge stopped after {MAX_FAILURES} failed calls: {why}" if stop else f"Picture judge: a call failed ({why}); going on")
+            if stop:
+                what = "daily quota used up" if daily else f"over {MAX_WAITS} rate-limit waits" if too_slow else f"{MAX_FAILURES} failed calls in a row"
+                self._say(f"Picture judge stopped ({what}): {why}")
+            else:
+                self._say(f"Picture judge: a call failed ({why}); going on")
+                if limited:
+                    self._wait(PER_MINUTE_WAIT)  # a per-minute limit: the next minute has room again
             return None
 
     def check(self, topic: str, items: list[dict]) -> list[int | None]:

@@ -247,11 +247,21 @@ def test_free_checks_run_before_the_ai_reviews(tmp_path):
     assert json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))["llm_calls"] == 3
 
 
-def test_fact_review_issue_stops_the_run(tmp_path):
-    llm = FakeLLM(["[]", script_json(), script_json(), '[{"detail": "a theory stated as fact"}]', "[]"])
+def test_fact_review_issue_stops_the_run_when_the_repair_does_not_fix_it(tmp_path):
+    bad = '[{"detail": "a theory stated as fact"}]'
+    # plan, script, edit, facts, policy, repair, facts again, policy again
+    llm = FakeLLM(["[]", script_json(), script_json(), bad, "[]", script_json(), bad, "[]"])
     out_dir, issues = run(tmp_path, llm, FakeVoice())
     assert [(i.check, i.detail) for i in issues] == [("facts", "a theory stated as fact")]
+    assert "a theory stated as fact" in llm.prompts[5]  # the writer was asked to repair it
     assert not (out_dir / "video.mp4").exists()
+
+
+def test_a_repaired_fact_lets_the_run_go_on(tmp_path):
+    llm = FakeLLM(["[]", script_json(), script_json(), '[{"detail": "a theory stated as fact"}]', "[]", script_json(), "[]", "[]"])
+    out_dir, issues = run(tmp_path, llm, FakeVoice())
+    assert not [i for i in issues if i.check in ("facts", "policy")]
+    assert (out_dir / "video.mp4").exists()
 
 
 def test_writer_used_for_script_and_edit(tmp_path):

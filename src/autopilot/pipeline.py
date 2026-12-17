@@ -27,7 +27,7 @@ from autopilot.package import shots_json, slugify, write_package
 from autopilot.render import STILLS, Overlay, Shot, concat, moves_file, render_window
 from autopilot.reels import hook_note, write_reels
 from autopilot.research import STOPWORDS, content_words as _words, fetch_sources, passages, research_plan
-from autopilot.script import edit_script, plan_concept, write_script
+from autopilot.script import edit_script, plan_concept, repair_facts, write_script
 from autopilot.voice import Voice, join_wavs, narrate, wav_seconds
 
 # find(visual_query, words_of_the_section, clip_files_already_used) -> a new clip, or None
@@ -112,6 +112,13 @@ def make_video(
     ]
     if not issues:  # the two AI reviews run only when the free checks found nothing
         issues = [*check_facts(script, llm), *check_policy(script, llm)]
+        if issues and all(i.check == "facts" for i in issues):  # one repair by the writer, then every check again
+            print(f"Fact review found {len(issues)} problem(s); the writer repairs them once")
+            script = repair_facts(script, [i.detail for i in issues], passages(sources, questions), writer, sources)
+            issues = [*check_claims(script, sources), *check_similarity(script, _earlier_narrations(out_root, out_dir)),
+                      *check_limits(script)]
+            if not issues:
+                issues = [*check_facts(script, llm), *check_policy(script, llm)]
     if issues:
         write_package(out_dir, script, sources, [], issues, calls())
         return out_dir, issues

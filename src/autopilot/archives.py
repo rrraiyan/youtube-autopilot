@@ -79,14 +79,28 @@ def _openverse_licence(item: dict) -> str:
     return f"CC {code.upper()} {item.get('license_version') or ''}".strip()
 
 
+OPENVERSE_OFF = threading.Event()  # Openverse throttled this machine (anonymous use is limited per day): not asked again this run
+OPENVERSE_LONG_WAIT = 600  # seconds: a throttle longer than this is the daily limit, a shorter one is a burst that passes
+
+
+class _Off(Exception):
+    """Openverse is off for this run (its saved answers are still used)."""
+
+
 def openverse_search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
     query = query.strip()[:120]
     if not query:
         return []
-    try:
-        data = _cached("openverse", query, cache_dir, lambda: _get(client, "https://api.openverse.org/v1/images/", params={
+
+    def fetch():
+        if OPENVERSE_OFF.is_set():
+            raise _Off
+        return _get(client, "https://api.openverse.org/v1/images/", params={
             "q": query, "license_type": "commercial,modification", "page_size": 20,
-        }).json()["results"])
+        }).json()["results"]
+
+    try:
+        data = _cached("openverse", query, cache_dir, fetch)
         found = []
         for item in data:
             if not openverse_ok(item.get("license", "")) or item.get("mature") or not item.get("url"):
@@ -109,8 +123,16 @@ def openverse_search(query: str, cache_dir: Path, client: httpx.Client) -> list[
                 "height": item.get("height", 0),
             })
         return found
-    except ERRORS:
-        calllog.source_error("openverse")
+    except _Off:
+        return []
+    except ERRORS as e:
+        response = getattr(e, "response", None)
+        wait = re.search(r"available in (\d+) seconds", getattr(response, "text", "") or "")
+        if getattr(response, "status_code", None) == 429 and wait and int(wait.group(1)) > OPENVERSE_LONG_WAIT and not OPENVERSE_OFF.is_set():
+            OPENVERSE_OFF.set()
+            calllog.degrade("photo_search", f"Openverse throttled this machine ({response.text[:160]}); not asked again this run")
+        else:
+            calllog.source_error("openverse")
         return []
 
 

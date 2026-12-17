@@ -198,3 +198,87 @@ def test_the_end_summary_lists_degraded_and_saves_qa_notes(tmp_path, capsys, mon
     calllog.LOG.clear()
     cli._print_degraded()
     assert "Degraded: none" in capsys.readouterr().out
+
+
+def test_cloudflare_daily_allocation_stops_ai_pictures_for_the_run(tmp_path):
+    import httpx
+    from autopilot import aiimage, calllog
+
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(429, json={"errors": [{"code": 4006, "message": "AiError: you have used up your daily free allocation of 10,000 neurons"}]})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    calllog.LOG.clear()
+    try:
+        assert aiimage.generate("a stone arch", tmp_path, client, "acc", "tok") is None
+        assert aiimage.generate("a stone wall", tmp_path, client, "acc", "tok") is None
+        assert len(calls) == 1  # not asked again once the day's allocation is gone
+        assert [d["kind"] for d in calllog.LOG.degraded()] == ["ai_pictures"]
+    finally:
+        aiimage.USED_UP.clear()
+
+
+def test_openverse_throttling_turns_it_off_for_the_run(tmp_path):
+    import httpx
+    from autopilot import archives, calllog
+
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(429, json={"detail": "Request was throttled. Expected available in 76657 seconds."})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    calllog.LOG.clear()
+    try:
+        assert archives.openverse_search("roman harbor", tmp_path, client) == []
+        assert archives.openverse_search("roman arch", tmp_path, client) == []
+        assert len(calls) == 1
+        assert [d["kind"] for d in calllog.LOG.degraded()] == ["photo_search"]
+    finally:
+        archives.OPENVERSE_OFF.clear()
+
+
+def test_a_clip_that_fades_in_from_black_starts_after_the_black(tmp_path):
+    import subprocess
+    from autopilot.checks import ffmpeg_exe
+    from autopilot.pipeline import _lead_black
+
+    clip = tmp_path / "fade.mp4"
+    subprocess.run([ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=160x90:d=1.5", "-f", "lavfi",
+                    "-i", "color=red:s=160x90:d=1.5", "-filter_complex", "[0][1]concat=n=2:v=1", str(clip)], check=True)
+    assert 1.4 <= _lead_black(clip) <= 1.7
+    assert _lead_black(tmp_path / "missing.mp4") == 0.0
+
+
+def test_loudness_reaches_the_target_when_the_limiter_takes_most_of_each_raise(tmp_path, monkeypatch):
+    import types
+    import autopilot.pipeline as p
+
+    state = {"gain": 0.0}
+    monkeypatch.setattr(p, "ffmpeg_exe", lambda: "ffmpeg")
+
+    def run(cmd, **kw):  # the level chain: the gain is in the filter text
+        state["gain"] = float(cmd[cmd.index("-af") + 1].split("volume=")[1].split("dB")[0])
+        return types.SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(p.subprocess, "run", run)
+    calls = iter([(-15.1, -1.5)])
+    monkeypatch.setattr(p, "measure_loudness", lambda path: next(calls, None) or (-22.0 + 0.35 * (state["gain"] + 6), -3.6))
+    p.calllog.LOG.clear()
+    p.normalize_loudness(tmp_path / "in.wav", tmp_path / "out.wav")
+    assert abs(-22.0 + 0.35 * (state["gain"] + 6) + 14.0) <= p.LEVEL_CLOSE
+    assert p.calllog.LOG.degraded() == []
+
+
+def test_a_short_openverse_throttle_does_not_turn_it_off(tmp_path):
+    import httpx
+    from autopilot import archives
+
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(429, json={"detail": "Request was throttled. Expected available in 3 seconds."})))
+    assert archives.openverse_search("roman harbor", tmp_path, client) == []
+    assert not archives.OPENVERSE_OFF.is_set()

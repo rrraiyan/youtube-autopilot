@@ -131,6 +131,8 @@ def ai_finder(env, cache_dir: Path, client: httpx.Client, limit: int | None = No
                 return None
             failures.clear()  # the pause is over: try again
         path = aiimage.generate(query, cache_dir, client, account, token, style)
+        if path is None and aiimage.USED_UP.is_set():
+            return None  # out for the day (said once by aiimage), not an outage to wait out
         if path is None:
             failures.append(query)
             if len(failures) >= 2:

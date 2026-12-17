@@ -16,9 +16,12 @@ from pathlib import Path
 import httpx
 from PIL import Image
 
+from autopilot import calllog
+
 URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/@cf/black-forest-labs/flux-1-schnell"
 STYLE = ", digital illustration, painterly, no text"
 CREDIT_URL = "https://developers.cloudflare.com/workers-ai/models/flux-1-schnell/"
+USED_UP = threading.Event()  # Cloudflare said the daily free allocation is used up: no new pictures until 00:00 UTC
 CREDIT = "AI illustration (FLUX.1 schnell)"
 TRIM = 0.07  # share of the height cut from the bottom
 
@@ -34,6 +37,8 @@ def generate(prompt: str, cache_dir: Path, client: httpx.Client, account_id: str
     path = path_for(prompt, cache_dir, style)
     if path.exists():
         return path
+    if USED_UP.is_set():
+        return None
     try:
         r = client.post(
             URL.format(account=account_id), json={"prompt": (prompt + (f", {style}" if style else STYLE))[:2000]},
@@ -52,5 +57,9 @@ def generate(prompt: str, cache_dir: Path, client: httpx.Client, account_id: str
         image.save(part, "JPEG", quality=92)
         part.replace(path)
         return path
-    except Exception:  # never let the error text (it can echo the request) reach a log
+    except Exception as e:  # never let the error text (it can echo the request) reach a log
+        body = getattr(getattr(e, "response", None), "text", "") or ""
+        if ("daily free allocation" in body.lower() or '"code":4006' in body.replace(" ", "")) and not USED_UP.is_set():
+            USED_UP.set()
+            calllog.degrade("ai_pictures", "Cloudflare's daily free allocation is used up (it resets at 00:00 UTC): no new AI pictures for the rest of the run")
         return None

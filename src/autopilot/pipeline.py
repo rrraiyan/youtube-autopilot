@@ -521,7 +521,11 @@ class _Footage:
         length = end - start
         what = "map" if is_map else "photo" if clip.path.suffix.lower() in STILLS else "video"
         crop = self._crop(clip, query) if what == "photo" else None
-        shot = Shot(start, end, clip.path, self.shown[clip.path.name] if offset is None else offset, crop=crop, kind=what)
+        at = self.shown[clip.path.name] if offset is None else offset
+        if what == "video":
+            # many stock clips fade in from black: start after it, but never past the clip's end
+            at = max(at, min(_lead_black(clip.path), max(0.0, (clip.seconds or 10.0) - 0.5)))
+        shot = Shot(start, end, clip.path, at, crop=crop, kind=what)
         # a photo's first showing uses it up (it comes back only as a last resort, cropped differently); a video clip's next part can be shown later
         self.shown[clip.path.name] = clip.seconds if clip.path.suffix.lower() in STILLS else shot.offset + length
         self.uses[clip.path.name] = self.uses.get(clip.path.name, 0) + 1
@@ -947,6 +951,7 @@ def normalize_loudness(narration: Path, out: Path) -> None:
     target = -14.0
     loudness, _ = measure_loudness(narration)
     gain = target - loudness
+    last = None
     for _ in range(LEVEL_PASSES):
         r = subprocess.run(
             [ffmpeg_exe(), "-y", "-nostdin", "-hide_banner", "-i", str(narration), "-af", LEVEL_CHAIN.format(gain=gain),
@@ -958,7 +963,14 @@ def normalize_loudness(narration: Path, out: Path) -> None:
         loudness, _ = measure_loudness(out)
         if abs(loudness - target) <= LEVEL_CLOSE:
             return
-        gain += target - loudness
+        step = target - loudness
+        if last is not None and gain != last[0]:
+            moved = (loudness - last[1]) / (gain - last[0])  # LU per dB of gain: the limiter takes part of every raise back
+            if moved > 0.1:
+                step = max(-6.0, min(6.0, step / moved))
+        last = (gain, loudness)
+        gain += step
+    calllog.degrade("loudness", f"the narration ends at {loudness:.1f} LUFS after {LEVEL_PASSES} level passes (target {target:g})")
 
 
 def measure_loudness(path: Path) -> tuple[float, float]:
@@ -1018,6 +1030,27 @@ def _reel_shot(footage: "_Footage", reel: Reel, mine: list, x: float, y: float) 
         named = _names(described)
     said = " ".join(mine[i].text for i in inside)
     return footage.shot(x, y, described, reel.title, _words(described) or _words(said), named, bool(reel.shots) and _ai_ok(described), said)
+
+
+_BLACK: dict[str, float] = {}
+_BLACK_LOCK = threading.Lock()
+
+
+def _lead_black(path: Path) -> float:
+    """Seconds of black at the start of a video clip (a fade-in), 0.0 when none or unreadable; measured once per file."""
+    with _BLACK_LOCK:
+        if str(path) in _BLACK:
+            return _BLACK[str(path)]
+    try:
+        r = subprocess.run([ffmpeg_exe(), "-nostdin", "-hide_banner", "-t", "8", "-i", str(path), "-vf", "blackdetect=d=0.1:pix_th=0.10",
+                            "-an", "-f", "null", "-"], capture_output=True, text=True, timeout=60)
+        m = re.search(r"black_start:0(?:\.0+)?\s+black_end:([\d.]+)", r.stderr)
+        seconds = float(m.group(1)) + 0.1 if m else 0.0
+    except (OSError, subprocess.SubprocessError, ValueError):
+        seconds = 0.0
+    with _BLACK_LOCK:
+        _BLACK[str(path)] = seconds
+    return seconds
 
 
 def _thumb(path: Path, at: float) -> bytes | None:

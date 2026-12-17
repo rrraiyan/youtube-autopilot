@@ -31,16 +31,16 @@ Rules for every cloud chat:
 
 ## Cloud session, 17 December 2026 (branch `claude/project-thread-v8ww86`)
 
-A cloud Claude Code session now works on the repo from GitHub, on `claude/...` branches only. It started from `wip/v2d-fixes` at `4591d9d` (the newest push; `main` is still the 17 November version).
+A cloud Claude Code session works on the repo from GitHub, on `claude/...` branches only, merged up to `wip/v2d-fixes` at `60afe79` (18 Dec 01:28). `main` is still the 17 November version. While the laptop session is changing `wip/v2d-fixes`, the cloud session changes no code there, so the two never edit the same files at once.
 
-Plan to a finished product, in order (each step waits for the owner where marked):
-1. 🟢 Fixes (a)-(d) from "Next steps" 4b below: save `script.json` before voicing, retry a model check on a network error, keep the reels' "Part N/M" badge off a chart's title, treat a SAFETY answer from 3.1 TTS as a known failure. Then tighten the two weak tests (step 5).
-2. 🔴 The Gemini/Charon render of Roman concrete (owner approved one round), from Raiyan's PC. Owner watches and scores it with `docs/niche-test.md`.
-3. 🟢 Fix what the owner's score finds; repeat 2-3 until the owner calls a video launchable.
+Plan to a finished product, updated 18 Dec:
+1. Done on the laptop (17-18 Dec): fixes (a)-(d), the first Gemini render (`out/v2d/`), the fact-review repair, the picture judge trying every vision model, and the no-silent-skips round.
+2. 🔴 Owner watches and scores `out/v2d/` (or the next render) with `docs/niche-test.md`.
+3. 🟢 Fix what the score finds, plus the small open items (two weak tests in step 5, failed picture downloads not counted, step 6 items); repeat 2-3 until the owner calls a video launchable.
 4. 🔴 Owner decides: merge the live branch into `main` and delete the stale branches.
 5. 🔴 then 🟢: account steps (YouTube channel and sign-in, Cloudflare dashboard, GitHub secrets), then the weekly schedule, dashboard approval and comments (design doc phases 3-5).
 
-Not done in this session yet: installing the project's packages and running the tests (waiting on the owner's yes).
+Waiting on the owner: yes or no to installing the project's packages on the cloud machine, so it can run the tests.
 
 ## TAKE OVER HERE: v2d fixes in progress (16 December 2026, night)
 

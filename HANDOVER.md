@@ -29,6 +29,19 @@ Rules for every cloud chat:
 - Never print, commit or paste keys. Pipeline keys live in the Modal secret `autopilot-keys`. The owner pasted the Modal token in chat once, so suggest rotating it once things work.
 - Reports: plain, short, result first. Ask before pushing to `main`, merging, or anything else that persists.
 
+## Cloud session, 17 December 2026 (branch `claude/project-thread-v8ww86`)
+
+A cloud Claude Code session now works on the repo from GitHub, on `claude/...` branches only. It started from `wip/v2d-fixes` at `4591d9d` (the newest push; `main` is still the 17 November version).
+
+Plan to a finished product, in order (each step waits for the owner where marked):
+1. 🟢 Fixes (a)-(d) from "Next steps" 4b below: save `script.json` before voicing, retry a model check on a network error, keep the reels' "Part N/M" badge off a chart's title, treat a SAFETY answer from 3.1 TTS as a known failure. Then tighten the two weak tests (step 5).
+2. 🔴 The Gemini/Charon render of Roman concrete (owner approved one round), from Raiyan's PC. Owner watches and scores it with `docs/niche-test.md`.
+3. 🟢 Fix what the owner's score finds; repeat 2-3 until the owner calls a video launchable.
+4. 🔴 Owner decides: merge the live branch into `main` and delete the stale branches.
+5. 🔴 then 🟢: account steps (YouTube channel and sign-in, Cloudflare dashboard, GitHub secrets), then the weekly schedule, dashboard approval and comments (design doc phases 3-5).
+
+Not done in this session yet: installing the project's packages and running the tests (waiting on the owner's yes).
+
 ## TAKE OVER HERE: v2d fixes in progress (16 December 2026, night)
 
 Branch `wip/v2d-fixes` (pushed from Raiyan's PC; built on `feat/engine-refine` at `a9510d3`, which has unpushed local commits 213b9ea..a9510d3 too). Everything below is uncommitted work until this branch. Nothing here is merged to `main`.

@@ -60,7 +60,7 @@ def test_a_chain_skips_a_failed_model_for_the_rest_of_the_run():
     first, second, third = Fixed(fail=True), Fixed(fail=True), Fixed("{}")
     c = chain(first, None, second, third)
     assert c.complete("a") == "{}" and c.complete("b") == "{}"
-    assert (first.calls, second.calls, third.calls) == (1, 1, 2) and c.calls == 4
+    assert (first.calls, second.calls, third.calls) == (2, 2, 2) and c.calls == 6  # every call starts at the best model again
 
 
 def test_only_providers_with_keys_are_used_and_the_model_is_a_setting():
@@ -158,3 +158,22 @@ def test_llm_writer_puts_a_provider_before_the_gemini_writers():
     while hasattr(first, "primary"):
         first = first.primary
     assert first.model == "nvidia/nemotron-3-ultra-550b-a55b:free"
+
+
+def test_a_model_check_that_hit_a_network_error_is_asked_again(monkeypatch):
+    import autopilot.providers as pv
+    monkeypatch.setattr(pv, "BUSY_RETRY", 0)
+
+    class M:
+        role, model = "judge", "m"
+
+        def __init__(self):
+            self.n = 0
+
+        def ping(self, limit, jpeg=None):
+            self.n += 1
+            if self.n == 1:
+                raise OSError("[Errno 11001] getaddrinfo failed")
+
+    m = M()
+    assert pv.check_models([m], lambda _: None) == [True] and m.n == 2

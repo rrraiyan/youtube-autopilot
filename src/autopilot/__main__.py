@@ -3,21 +3,23 @@ import json
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 
 from autopilot.footage import pexels_candidates, pick_clip, pixabay_candidates
-from autopilot import aiimage, archives, calllog, nasa
+from autopilot import aiimage, archives, calllog, nasa, relevance
 from autopilot.images import STILL_SECONDS, _words, pick_image
 from autopilot.images import search as search_images
 from autopilot.maps import map_clip
 from autopilot.models import Clip
 from autopilot.judge import PictureJudge
-from autopilot.providers import build_models, check_models, openrouter_vision
-from autopilot.llm import GeminiLLM, tiny_jpeg
+from autopilot.providers import OPENROUTER_VISION_BACKUP, build_models, check_models, openrouter_vision
+from autopilot.llm import GeminiLLM, TryEach, tiny_jpeg
 from autopilot.package import slugify
-from autopilot.pipeline import load_package, make_video, music_track, render_package
+from autopilot.pipeline import _direct_sections, _write_reels, load_avoid, load_package, make_video, music_track, render_package, save_directed
 from autopilot.profile import Profile, load_profile
 from autopilot.voice import GeminiVoice, KokoroVoice, VoiceSlot
 
@@ -97,30 +99,48 @@ OPENROUTER_JUDGE_CALLS = 30  # judge calls on the OpenRouter backup, inside its 
 MAX_AI_IMAGES = 30  # new pictures per run for the long video when the profile sets no limit, to stay inside the free daily allowance
 
 
-def ai_finder(env, cache_dir: Path, client: httpx.Client, limit: int | None = None, style: str | None = None):
+AI_PAUSE = 60.0  # seconds the AI picture finder rests after two failures in a row, then tries again
+
+
+def ai_finder(env, cache_dir: Path, client: httpx.Client, limit: int | None = None, style: str | None = None,
+              pause: float = AI_PAUSE, clock=time.monotonic):
     """find(description) -> an AI illustration, or None. None itself (with a note) unless both Cloudflare variables are set.
 
-    At most `limit` new pictures per finder (the profile's max_ai_images; default MAX_AI_IMAGES).
+    At most `limit` new pictures per finder (the profile's max_ai_images; default MAX_AI_IMAGES). Two failures in a row mean
+    Cloudflare is down: the finder rests for `pause` seconds, then asks again (it never gives up for the whole run).
     """
     limit = MAX_AI_IMAGES if limit is None else limit
     account, token = env.get("CLOUDFLARE_ACCOUNT_ID"), env.get("CLOUDFLARE_AI_TOKEN")
     if not (account and token):
         print("No Cloudflare keys set: no AI illustrations.")
+        calllog.degrade("ai_pictures", "no Cloudflare keys set: no AI illustrations")
         return None
     made = []
-    failures = []  # a run of failures in a row means Cloudflare is down: stop asking
+    failures = []  # a run of failures in a row means Cloudflare is down: rest, then try again
+    state = {"down_since": None, "capped": False, "outage": False}
 
     def find(query, words=frozenset(), used=frozenset()):
         fresh = not aiimage.path_for(query, cache_dir, style).exists()
         if fresh and len(made) >= limit:
+            if not state["capped"]:
+                state["capped"] = True
+                calllog.degrade("ai_pictures", f"the limit of {limit} new AI pictures was reached; later shots use other sources")
             return None
         if len(failures) >= 2:
-            return None
+            if clock() - state["down_since"] < pause:
+                return None
+            failures.clear()  # the pause is over: try again
         path = aiimage.generate(query, cache_dir, client, account, token, style)
         if path is None:
             failures.append(query)
+            if len(failures) >= 2:
+                state["down_since"] = clock()
+                if not state["outage"]:  # one line per outage, not one per pause
+                    state["outage"] = True
+                    calllog.degrade("ai_pictures", f"AI pictures failed twice in a row; resting {pause:g} s between tries until they work again")
             return None
         failures.clear()
+        state["outage"] = False
         if fresh:
             made.append(path)
         return Clip(path, aiimage.CREDIT_URL, aiimage.CREDIT, STILL_SECONDS, frozenset(_words(query)))
@@ -146,19 +166,86 @@ def _names(env, var: str, default: str, *old: str) -> list[str]:
     return [n.strip() for n in text.split(",") if n.strip()]
 
 
-def _make_judge(key: str, cheap_names: list[str], env=os.environ) -> PictureJudge | None:
-    """A picture judge on the first cheap model that answers a tiny picture; None (the normal picture check only) when none does.
-    The OpenRouter vision model is asked only when no Gemini model answers (its free tier allows 50 calls a day in all)."""
+JUDGE_RETRY_WAIT = 20.0  # seconds before the picture check is tried once more when no model answered it
+
+
+class RunStopped(RuntimeError):
+    """The run must not go on: main() turns it into a failed run (issues.json and run_log.txt written)."""
+
+
+def _make_judge(key: str, cheap_names: list[str], env=os.environ, retry_wait: float = JUDGE_RETRY_WAIT, sleep=time.sleep) -> PictureJudge | None:
+    """A picture judge on every vision model that answers a tiny picture, in order: the Gemini cheap models, then the OpenRouter
+    ones (Nemotron VL, Gemma 4 31B; 50 free calls a day between them). Each judge call goes to the first; when it fails, the
+    same call goes to the next (17 Dec: a 503 used to leave a batch unjudged). When no model answers, the check is made once more
+    after `retry_wait` seconds; None when it still fails (the caller stops the run: picture quality is not optional)."""
     models = [GeminiLLM(key, m, role="judge", timeout=60) for m in cheap_names]
-    answered = check_models(models, jpeg=tiny_jpeg())
-    for m, ok in zip(models, answered):
-        if ok:
-            return PictureJudge(m)
-    backup = openrouter_vision(env)
-    if backup is not None and check_models([backup], jpeg=tiny_jpeg())[0]:
-        return PictureJudge(backup, max_calls=OPENROUTER_JUDGE_CALLS)
-    print("Pictures use the normal check only: no model answered a picture check")
-    return None
+    models += [m for m in (openrouter_vision(env), openrouter_vision(env, model=OPENROUTER_VISION_BACKUP)) if m is not None]
+    alive = []
+    for attempt in (1, 2):
+        alive = [m for m, ok in zip(models, check_models(models, jpeg=tiny_jpeg())) if ok]
+        if alive:
+            break
+        if attempt == 1:
+            print(f"No model answered a picture check; trying again in {retry_wait:g} s")
+            sleep(retry_wait)
+    if not alive:
+        print("No model answered a picture check, twice")
+        return None
+    only_openrouter = all(getattr(m, "provider", None) is not None and getattr(m.provider, "name", "") == "openrouter" for m in alive)
+    print(f"Picture judge: {' then '.join(m.model for m in alive)}")
+    return PictureJudge(TryEach(alive), **({"max_calls": OPENROUTER_JUDGE_CALLS} if only_openrouter else {}))
+
+
+@dataclass
+class Kit:
+    """What a run needs besides its folders: the model chains, the picture judge and the voice."""
+    llm: object
+    writer: object
+    judge: PictureJudge
+    voice: VoiceSlot
+
+
+def build_kit(profile: Profile, env=None) -> Kit:
+    """The setup both a new run and a re-render use: the picture-check model, the model chains (each model asked one tiny question),
+    the picture judge and the voice. Raises RunStopped when the run could not produce good pictures."""
+    env = os.environ if env is None else env
+    key = env["GEMINI_API_KEY"]
+    seen = relevance.status()  # loads the picture-check model now; without it every picture would pass unchecked
+    if not seen["available"]:
+        raise RunStopped(f"the picture-relevance model (CLIP) is not available ({seen.get('reason', 'unknown reason')}): "
+                         "without it no picture is checked against its description")
+    calllog.step("Checking which AI models answer")
+    # Which Gemini models, best first: the first of each list that answers the preflight below writes (or checks); the later ones
+    # back it up. GEMINI_WRITER_MODEL / GEMINI_WRITER_BACKUP / GEMINI_MODEL, when set and the new lists are not, still work.
+    writer_names = _names(env, "GEMINI_WRITER_MODELS", DEFAULT_WRITERS, "GEMINI_WRITER_MODEL", "GEMINI_WRITER_BACKUP")
+    cheap_names = _names(env, "GEMINI_CHEAP_MODELS", DEFAULT_CHEAP, "GEMINI_MODEL")
+    # waits=(10,) for the writer: a 503 ("high demand", often gone in seconds) or a per-minute 429 gets one more try, then the next
+    # model takes over. Timeouts: the writer thinks before it answers and is slow when Gemini is busy (16 Dec: 66 s for a tiny
+    # question), so 300 s; checks and the picture judge get 60 s; a timeout is not retried on the same model.
+    gemini_writer = [GeminiLLM(key, m, role="writer", timeout=300, waits=(10,)) for m in writer_names]
+    gemini_cheap = [GeminiLLM(key, m, role="checks", timeout=60) for m in cheap_names]
+    # other providers from .env (Nemotron on NVIDIA, Groq, OpenRouter, any OpenAI-style API): see providers.py.
+    # The preflight sends each model one tiny call at the start (about 8 calls in all, plus 1-2 with a picture for the judge).
+    llm, writer, extra = build_models(env, gemini_cheap, gemini_writer, preflight=True)
+    if extra:
+        print(f"Other AI providers: {', '.join(extra)}")
+    judge = _make_judge(key, cheap_names, env)
+    if judge is None:
+        raise RunStopped("no model could check pictures (the picture judge): the run stops rather than keep pictures unchecked")
+    return Kit(llm, writer, judge, make_voice(profile))
+
+
+def _fail(out_root: Path, topic: str, e: Exception) -> int:
+    """A failed run: the reason printed, issues.json, model_calls.json and run_log.txt written in the package folder."""
+    detail = f"{type(e).__name__}: {e}"
+    print(calllog.LOG.table())
+    print(f"Run failed: {detail}", file=sys.stderr)
+    folder = out_root / slugify(topic)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "issues.json").write_text(json.dumps([{"check": "run", "detail": detail}], indent=2), encoding="utf-8")
+    calllog.LOG.write(folder)
+    calllog.save_run_log(folder)
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -170,13 +257,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile", help="profile folder under profiles/ to follow, e.g. geography (default: playbook.md)")
     parser.add_argument(
         "--from-package", type=Path, metavar="FOLDER",
-        help="re-render a saved package's script (no research, no AI calls); the topic names the new folder",
+        help="re-render a saved package's script (no research; the models still check and re-pick pictures); the topic names the new folder",
     )
     parser.add_argument("--notes", type=Path, metavar="FILE", help="learned rules to append to the playbook")
     args = parser.parse_args(argv)
 
-    if args.from_package:
-        return _rerender(args)
     profile = load_profile(args.profile)
     playbook_text = profile.brief()
     if args.notes:
@@ -187,63 +272,69 @@ def main(argv: list[str] | None = None) -> int:
     if not os.environ.get("GEMINI_API_KEY"):
         print("Missing environment variable: GEMINI_API_KEY", file=sys.stderr)
         return 2
+    if args.from_package:
+        return _rerender(args, profile, playbook_text)
 
     started = time.monotonic()
-    key = os.environ["GEMINI_API_KEY"]
     calllog.LOG.clear()
     calllog.capture()  # every printed line also goes to run_log.txt in the package
-    calllog.step("Checking which AI models answer")
-    # Which Gemini models, best first: the first of each list that answers the preflight below writes (or checks); the later ones
-    # back it up. GEMINI_WRITER_MODEL / GEMINI_WRITER_BACKUP / GEMINI_MODEL, when set and the new lists are not, still work.
-    writer_names = _names(os.environ, "GEMINI_WRITER_MODELS", DEFAULT_WRITERS, "GEMINI_WRITER_MODEL", "GEMINI_WRITER_BACKUP")
-    cheap_names = _names(os.environ, "GEMINI_CHEAP_MODELS", DEFAULT_CHEAP, "GEMINI_MODEL")
-    # waits=(10,) for the writer: a 503 ("high demand", often gone in seconds) or a per-minute 429 gets one more try, then the next
-    # model takes over. Timeouts: the writer thinks before it answers and is slow when Gemini is busy (16 Dec: 66 s for a tiny
-    # question), so 300 s; checks and the picture judge get 60 s; a timeout is not retried on the same model.
-    gemini_writer = [GeminiLLM(key, m, role="writer", timeout=300, waits=(10,)) for m in writer_names]
-    gemini_cheap = [GeminiLLM(key, m, role="checks", timeout=60) for m in cheap_names]
-    # other providers from .env (Nemotron on NVIDIA, Groq, OpenRouter, any OpenAI-style API): see providers.py.
-    # The preflight sends each model one tiny call at the start (about 8 calls in all, plus 1-2 with a picture for the judge).
-    llm, writer, extra = build_models(os.environ, gemini_cheap, gemini_writer, preflight=True)
-    if extra:
-        print(f"Other AI providers: {', '.join(extra)}")
-    judge = _make_judge(key, cheap_names, os.environ)
-    voice = make_voice(profile)
     try:
+        kit = build_kit(profile)
         with httpx.Client(timeout=60, follow_redirects=True) as client:
             out_dir, issues = make_video(
-                args.topic, args.url, args.out, args.cache, playbook_text, llm, voice,
+                args.topic, args.url, args.out, args.cache, playbook_text, kit.llm, kit.voice,
                 choose_finder(os.environ, args.cache, client), client, image_finder(args.cache, client, profile, os.environ),
-                writer=writer, find_map=map_finder(args.cache, client),
+                writer=kit.writer, find_map=map_finder(args.cache, client),
                 find_ai=ai_finder(os.environ, args.cache, client, profile.max_ai_images, profile.ai_style or None),
                 music=_music(args.profile, slugify(args.topic)),
                 reels=True, find_ai_reels=ai_finder(os.environ, args.cache, client, profile.max_ai_reel_images, profile.ai_style or None),
                 long_pacing=profile.long_pacing, reel_pacing=profile.reel_pacing, concept=profile.concept,
                 reel_count=profile.reel_count, text_overlays=profile.text_overlays,
-                judge=judge, director=True,  # the cheap model only: better descriptions, then a look at the chosen pictures
+                judge=kit.judge, director=True,  # the cheap model only: better descriptions, then a look at the chosen pictures
             )
     except Exception as e:
-        detail = f"{type(e).__name__}: {e}"
-        print(calllog.LOG.table())
-        print(f"Run failed: {detail}", file=sys.stderr)
-        folder = args.out / slugify(args.topic)
-        if folder.is_dir():
-            (folder / "issues.json").write_text(
-                json.dumps([{"check": "run", "detail": detail}], indent=2), encoding="utf-8"
-            )
-            calllog.LOG.write(folder)
-            calllog.save_run_log(folder)
-        return 1
+        return _fail(args.out, args.topic, e)
+    return _finish(out_dir, issues, kit, started)
+
+
+def _finish(out_dir: Path, issues: list, kit: Kit, started: float) -> int:
+    """The end of a run: what was made, what went wrong or weaker than planned, and the run log saved in the package."""
     print(f"Package: {out_dir}")
-    print(f"AI calls: {llm.calls + writer.calls}")
+    print(f"AI calls: {kit.llm.calls + (kit.writer.calls if kit.writer is not kit.llm else 0)}")
     print(calllog.LOG.table())
     print(f"Minutes: {(time.monotonic() - started) / 60:.1f}")
     _print_fallbacks(out_dir)
-    _print_qa(out_dir)
+    calllog.LOG.report_source_errors()
+    qa = _print_qa(out_dir)
+    _save_late_notes(out_dir, qa)
+    _print_degraded()
     for issue in issues:
         print(f"Issue ({issue.check}): {issue.detail}")
     calllog.save_run_log(out_dir)
     return 1 if issues else 0
+
+
+def _print_degraded() -> None:
+    found = calllog.LOG.degraded()
+    if not found:
+        print("Degraded: none")
+        return
+    print(f"Degraded: {len(found)} place(s) where the run went on in a weaker way")
+    for d in found:
+        print(f"  {d['kind']}: {d['detail']}")
+
+
+def _save_late_notes(out_dir: Path, qa: list | None) -> None:
+    """metadata.json again with what happened after the package was written: the full degraded list and the QA notes."""
+    path = out_dir / "metadata.json"
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    meta["degraded"] = calllog.LOG.degraded()
+    if qa is not None:
+        meta["qa"] = [{"check": i.check, "detail": i.detail} for i in qa]
+    path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 def _print_fallbacks(out_dir: Path) -> None:
@@ -259,44 +350,61 @@ def _print_fallbacks(out_dir: Path) -> None:
         print(f"Relevance: {seen['scored']} candidates scored, {seen['rejected']} rejected")
 
 
-def _print_qa(out_dir: Path) -> None:
-    """Run the quality checks on the finished package and print what they find. Never fails or blocks the run, and never changes
-    the exit code or issues.json (the engine reads those): `python -m autopilot.qa <folder>` writes the list into issues.json."""
+def _print_qa(out_dir: Path) -> list | None:
+    """Run the quality checks on the finished package, print what they find and return the notes (None when they did not run).
+    Never fails or blocks the run, and never changes the exit code or issues.json (the engine reads those): the notes go into
+    metadata.json under "qa"; `python -m autopilot.qa <folder>` writes the list into issues.json."""
     if not (out_dir / "video.mp4").is_file():
-        return  # the script stopped at its checks: nothing was rendered
+        return None  # the script stopped at its checks: nothing was rendered
     try:
         from autopilot import qa
         found = qa.check_package(out_dir)
     except Exception as e:
         print(f"QA checks skipped: {type(e).__name__}: {e}")
-        return
+        calllog.degrade("qa", f"the quality checks could not run ({type(e).__name__}: {str(e)[:150]})")
+        return None
     print(f"QA: {len(found)} note(s)")
     for issue in found:
         print(f"QA ({issue.check}): {issue.detail}")
+    return found
 
 
-def _rerender(args) -> int:
+def _rerender(args, profile: Profile, playbook_text: str) -> int:
+    """--from-package: the same setup as a new run (model chains, picture judge, voice), the director for sections with no picture
+    descriptions, the reels when the package has none, and the same failure handling."""
     started = time.monotonic()
-    script, sources = load_package(args.from_package)
+    calllog.LOG.clear()
+    calllog.capture()
     out_dir = args.out / slugify(args.topic)
-    with httpx.Client(timeout=60, follow_redirects=True) as client:
-        profile = load_profile(args.profile)
-        issues = render_package(
-            out_dir, script, sources, make_voice(profile), choose_finder(os.environ, args.cache, client),
-            voice_cache=args.cache / "voice", find_image=image_finder(args.cache, client, profile, os.environ),
-            find_map=map_finder(args.cache, client), find_ai=ai_finder(os.environ, args.cache, client, profile.max_ai_images, profile.ai_style or None),
-            music=_music(args.profile, slugify(args.topic)),
-            find_ai_reels=ai_finder(os.environ, args.cache, client, profile.max_ai_reel_images, profile.ai_style or None),
-            long_pacing=profile.long_pacing, reel_pacing=profile.reel_pacing, cache_dir=args.cache,
-            text_overlays=profile.text_overlays,
-        )
-    print(f"Package: {out_dir}")
-    print(f"Minutes: {(time.monotonic() - started) / 60:.1f}")
-    _print_fallbacks(out_dir)
-    _print_qa(out_dir)
-    for issue in issues:
-        print(f"Issue ({issue.check}): {issue.detail}")
-    return 1 if issues else 0
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        script, sources = load_package(args.from_package)
+        avoid = load_avoid(args.from_package)
+        kit = build_kit(profile)
+        future = None
+        if any(s.narration.strip() and not s.shots for s in script.sections):  # an older package: no picture description per phrase
+            calllog.step("Pictures: the director describes a picture for every spoken phrase")
+            directed, total = _direct_sections(script, kit.llm, avoid, missing_only=True)
+            print(f"Picture director: {directed} of {total} sections described")
+            save_directed(out_dir, script, avoid)
+        if not script.reels:
+            future = pool.submit(_write_reels, script, playbook_text, kit.writer, profile.reel_count, kit.llm, avoid)
+        calls = lambda: kit.llm.calls + (kit.writer.calls if kit.writer is not kit.llm else 0)  # noqa: E731
+        with httpx.Client(timeout=60, follow_redirects=True) as client:
+            issues = render_package(
+                out_dir, script, sources, kit.voice, choose_finder(os.environ, args.cache, client), calls(),
+                voice_cache=args.cache / "voice", find_image=image_finder(args.cache, client, profile, os.environ),
+                find_map=map_finder(args.cache, client), find_ai=ai_finder(os.environ, args.cache, client, profile.max_ai_images, profile.ai_style or None),
+                music=_music(args.profile, slugify(args.topic)),
+                find_ai_reels=ai_finder(os.environ, args.cache, client, profile.max_ai_reel_images, profile.ai_style or None),
+                long_pacing=profile.long_pacing, reel_pacing=profile.reel_pacing, cache_dir=args.cache,
+                text_overlays=profile.text_overlays, reels_future=future, count_calls=calls, judge=kit.judge, avoid=avoid,
+            )
+    except Exception as e:
+        return _fail(args.out, args.topic, e)
+    finally:
+        pool.shutdown(wait=True)  # never leave the writer running against a deleted folder
+    return _finish(out_dir, issues, kit, started)
 
 
 if __name__ == "__main__":

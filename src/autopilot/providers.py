@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from autopilot import calllog
 from autopilot.llm import CONNECT, PREFLIGHT_TIMEOUT, WAITS, Fallback, ask_model
 
 THINKING = re.compile(r"<think>.*?</think>", re.S)
@@ -33,11 +34,14 @@ OPENROUTER_TEXT = "nvidia/nemotron-3-ultra-550b-a55b:free"
 OPENROUTER_VISION = "nvidia/nemotron-3.5-super-vl:free"
 
 
-def openrouter_vision(env, role: str = "judge") -> "OpenAIStyleLLM | None":
-    """The OpenRouter picture model for the judge's last fallback; None without OPENROUTER_API_KEY."""
+OPENROUTER_VISION_BACKUP = "google/gemma-4-31b-it:free"
+
+
+def openrouter_vision(env, role: str = "judge", model: str = "") -> "OpenAIStyleLLM | None":
+    """An OpenRouter picture model for the judge's fallbacks; None without OPENROUTER_API_KEY."""
     if not env.get("OPENROUTER_API_KEY"):
         return None
-    p = Provider("openrouter", OPENROUTER_URL, env.get("OPENROUTER_VISION_MODEL") or OPENROUTER_VISION, "OPENROUTER_API_KEY",
+    p = Provider("openrouter", OPENROUTER_URL, model or env.get("OPENROUTER_VISION_MODEL") or OPENROUTER_VISION, "OPENROUTER_API_KEY",
                  timeout=60.0, preflight=60.0)
     return OpenAIStyleLLM(p, env["OPENROUTER_API_KEY"], role=role, timeout=p.timeout)
 
@@ -169,7 +173,9 @@ def check_models(models: list, say=print, jpeg: bytes | None = None, timeout: fl
 
     def one(m):
         ok, text = once(m)
-        if not ok and ("503" in text or "high demand" in text.lower()):  # a moment of high demand often passes in seconds
+        low = text.lower()
+        # a moment of high demand, or of no network (17 Dec: a DNS failure knocked out both Gemini picture models), often passes in seconds
+        if not ok and ("503" in text or "high demand" in low or "errno" in low or "getaddrinfo" in low or "connect" in low):
             time.sleep(BUSY_RETRY)
             ok, again = once(m)
             text = f"{again} (on the second try; first: {text})" if ok else f"{again} (also on a second try)"
@@ -198,7 +204,11 @@ def _alive(models: list, ok: dict[int, bool], what: str, say) -> list:
     kept = [m for m in models if ok.get(id(m), True)]
     if not kept:
         say(f"Warning: no {what} model answered the check; keeping them all and trying anyway")
+        calllog.degrade("models", f"no {what} model answered the check; all of them are kept and tried anyway")
         return models
+    if models and kept[0] is not models[0]:  # the best model of the chain did not answer: the run is weaker than planned
+        calllog.degrade("models", f"the best {what} model ({_model_name(models[0])}) did not answer the check and is left out; "
+                                  f"{_model_name(kept[0])} is first now")
     return kept
 
 

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 
+from autopilot import calllog
 from autopilot.checks import parse_json
 from autopilot.llm import LLM
 from autopilot.models import Source
@@ -70,13 +71,16 @@ def research_plan(topic: str, playbook: str, llm: LLM) -> list[dict]:
     """6 to 10 questions a curious viewer would ask, each with a short Wikipedia search; [] if unreadable."""
     try:
         items = parse_json(llm.complete(PLAN_PROMPT.format(playbook=playbook, topic=topic)))
-        return [
+        found = [
             {"question": i["question"], "search": i["search"]}
             for i in items
             if isinstance(i["question"], str) and isinstance(i["search"], str) and i["search"].strip()
         ][:10]
     except (ValueError, TypeError, KeyError):
-        return []
+        found = []
+    if not found:
+        calllog.degrade("research_plan", "the research plan gave no questions; sources are searched by the topic alone")
+    return found
 
 
 class _TextExtractor(HTMLParser):

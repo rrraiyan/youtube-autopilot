@@ -107,6 +107,7 @@ def write_package(
         **({"relevance": relevance} if relevance is not None else {}),
         **({"voice": voice} if voice is not None else {}),  # engine, voice name and how many TTS calls were made
         **({"models": models} if models else {}),  # per role and model: calls ok/failed, average and longest seconds
+        "degraded": calllog.LOG.degraded(),  # every place the run went on in a weaker way (a skipped step, a fallback); [] when none
         **(extra or {}),  # e.g. "reels": every reel's hook variants for manual A/B tests
         "outputs": outputs or [],  # every video file made, with its role: the engine reads this, never guesses names
     })

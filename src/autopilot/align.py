@@ -17,6 +17,11 @@ WHISPER_MODEL = "base.en"
 _model: dict = {}
 
 
+class AlignerError(RuntimeError):
+    """Nothing could listen to a recording (Groq failed and the local Whisper model cannot load). The voice is not at fault: the
+    run stops with this error instead of blaming the voice and falling to another one."""
+
+
 @dataclass
 class Word:
     text: str
@@ -75,16 +80,24 @@ def transcribe(path: Path) -> list[Word]:
     """Every word heard in the recording, with start and end seconds. Groq when GROQ_API_KEY is set, else (or on any error) faster-whisper."""
     key = os.environ.get("GROQ_API_KEY")
     if key:
-        try:
-            words = transcribe_groq(path, key)
-            if words:
-                return words
-        except Exception as e:
-            print(f"Groq alignment failed ({type(e).__name__}); using local Whisper.")
+        for attempt in (1, 2):
+            try:
+                words = transcribe_groq(path, key)
+                if words:
+                    return words
+                break
+            except Exception as e:
+                print(f"Groq alignment failed ({type(e).__name__}){'; trying once more' if attempt == 1 else '; using local Whisper.'}")
     if "m" not in _model:
-        from faster_whisper import WhisperModel
+        try:
+            from faster_whisper import WhisperModel
 
-        _model["m"] = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
+            _model["m"] = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
+        except Exception as e:
+            raise AlignerError(
+                f"cannot find where each sentence is spoken: {'Groq failed and ' if key else 'no Groq key and '}the local Whisper model "
+                f"({WHISPER_MODEL}) could not load ({type(e).__name__}: {str(e)[:150]}). This is not the voice's fault"
+            ) from e
     segments, _ = _model["m"].transcribe(str(path), word_timestamps=True, language="en", beam_size=1)
     return [Word(w.word.strip(), float(w.start), float(w.end)) for seg in segments for w in (seg.words or []) if w.word.strip()]
 

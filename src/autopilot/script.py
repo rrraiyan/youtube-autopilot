@@ -1,6 +1,7 @@
 import json
 import re
 
+from autopilot import calllog
 from autopilot.checks import MIN_WORDS, _normalise, check_claims, check_limits
 from autopilot.llm import LLM
 from autopilot.models import BEAT_TYPES, Concept, Script, Source
@@ -338,10 +339,17 @@ def edit_script(script: Script, passages_text: str, playbook: str, writer: LLM, 
         shape=json.dumps(SHAPE, indent=2),
         failed="".join(f"- Replace this quote, it is not word for word in the sources: {i.detail}\n" for i in failed),
     )
-    try:
-        edited = _parse(writer.complete(prompt))
-    except Exception as e:  # unreadable or the writer failed: the first draft stands
-        print(f"Edit pass skipped: {type(e).__name__}")
+    edited = None
+    for attempt in (1, 2):  # an unreadable answer is asked for once more before the first draft is kept
+        try:
+            edited = _parse(writer.complete(prompt))
+            break
+        except Exception as e:  # unreadable or the writer failed
+            print(f"Edit pass: {type(e).__name__}" + ("; asking once more" if attempt == 1 else ""))
+            if attempt == 2:
+                print(f"Edit pass skipped: {type(e).__name__}")
+                calllog.degrade("edit_pass", f"the edit pass failed twice ({type(e).__name__}); the first draft stands")
+    if edited is None:
         return script
     edited.topic = script.topic
     edited.concept = script.concept  # the plan is not the editor's to change
@@ -360,3 +368,44 @@ def edit_script(script: Script, passages_text: str, playbook: str, writer: LLM, 
     changed = sum(a.narration != b.narration for a, b in zip(script.sections, edited.sections))
     print(f"Edit pass: {changed} of {len(edited.sections)} sections rewritten")
     return edited
+
+
+REPAIR_PROMPT = """You are the fact editor of a YouTube channel. A reviewer found these problems in the script below:
+{problems}
+Fix only those: reword each claim or sentence named so it says no more and no less than its source quote (or, for a
+theory or guess, say plainly that it is one). Keep every other sentence, claim, quote, beat, shot and the section
+lengths as they are. Never add a fact the passages do not state.
+
+SCRIPT (JSON):
+{script}
+
+SOURCE PASSAGES:
+{sources}
+
+Answer with JSON only, the whole script in this shape:
+{shape}
+"""
+
+
+def repair_facts(script: Script, problems: list[str], passages_text: str, writer: LLM, sources: list[Source]) -> Script:
+    """One writer call that fixes the claims the fact review named. The original script comes back when the answer is
+    unreadable or the repair adds a quote or length problem; the checks then run again on whichever script is returned."""
+    prompt = REPAIR_PROMPT.format(problems="".join(f"- {p}\n" for p in problems), script=json.dumps(script.to_dict(), indent=2),
+                                  sources=passages_text, shape=json.dumps(SHAPE, indent=2))
+    try:
+        fixed = _parse(writer.complete(prompt))
+    except Exception as e:
+        print(f"Fact repair skipped: {type(e).__name__}")
+        calllog.degrade("fact_repair", f"the fact repair failed ({type(e).__name__}); the script keeps the problems the review named")
+        return script
+    fixed.topic, fixed.concept = script.topic, script.concept
+    clean_beats(fixed, sources)
+    for old, new in zip(script.sections, fixed.sections):
+        if not new.beats:
+            new.beats = old.beats
+    if check_limits(fixed) or check_claims(fixed, sources):
+        print("Fact repair dropped: it broke a quote or the length limits")
+        return script
+    changed = sum(a.narration != b.narration for a, b in zip(script.sections, fixed.sections))
+    print(f"Fact repair: {changed} of {len(fixed.sections)} sections changed")
+    return fixed

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 
-from autopilot import relevance
+from autopilot import calllog, relevance
 from autopilot.footage import shape_rank
 from autopilot.models import Clip
 from autopilot.research import get
@@ -108,6 +108,7 @@ def search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
             })
         return found
     except (httpx.HTTPError, KeyError, ValueError, TypeError, IndexError, OSError):
+        calllog.source_error("wikimedia commons")
         return []
 
 

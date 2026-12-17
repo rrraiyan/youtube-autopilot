@@ -24,6 +24,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
+from autopilot import calllog
 from autopilot.footage import Candidate, pick_clip
 from autopilot.models import Clip
 from autopilot.images import API as COMMONS_API, CACHE_SECONDS, MIN_WIDTH, _text, _words, allowed_licence
@@ -109,6 +110,7 @@ def openverse_search(query: str, cache_dir: Path, client: httpx.Client) -> list[
             })
         return found
     except ERRORS:
+        calllog.source_error("openverse")
         return []
 
 
@@ -140,6 +142,7 @@ def pixabay_photo_search(query: str, cache_dir: Path, api_key: str, client: http
             })
         return found
     except ERRORS:
+        calllog.source_error("pixabay photos")
         return []
 
 
@@ -174,6 +177,7 @@ def pexels_photo_search(query: str, cache_dir: Path, api_key: str, client: httpx
             })
         return found
     except ERRORS:
+        calllog.source_error("pexels photos")
         return []
 
 
@@ -218,6 +222,7 @@ def met_search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
             })
         return found
     except ERRORS:
+        calllog.source_error("met museum")
         return []
 
 
@@ -307,6 +312,7 @@ def internet_archive_video_search(query: str, cache_dir: Path, client: httpx.Cli
             ))
         return found
     except ERRORS:
+        calllog.source_error("internet archive video")
         return []
 
 
@@ -359,6 +365,7 @@ def commons_video_search(query: str, cache_dir: Path, client: httpx.Client) -> l
             ))
         return found
     except ERRORS:
+        calllog.source_error("wikimedia commons video")
         return []
 
 

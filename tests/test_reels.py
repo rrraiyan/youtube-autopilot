@@ -548,3 +548,10 @@ def test_with_text_overlays_off_only_the_part_label_is_drawn():
     overlays = [Overlay(0, 1, "Hook", "title"), Overlay(0, 9, "Part 1/3", "label"), Overlay(2, 3, "2,000", "callout"), Overlay(8, 9, "Next?", "card")]
     assert _shown(overlays, True) == overlays
     assert [o.text for o in _shown(overlays, False)] == ["Part 1/3"]
+
+
+def test_the_part_tag_is_left_out_while_a_chart_is_on_screen():
+    from autopilot.pipeline import _outside
+    assert _outside([(3.0, 7.0)], 20.0) == [(0.0, 3.0), (7.0, 20.0)]
+    assert _outside([(0.0, 4.0), (19.8, 20.0)], 20.0) == [(4.0, 19.8)]
+    assert _outside([], 10.0) == [(0.0, 10.0)]

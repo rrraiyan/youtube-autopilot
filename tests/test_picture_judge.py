@@ -11,7 +11,7 @@ import pytest
 from PIL import Image
 
 import autopilot.pipeline as pipeline
-from autopilot import relevance
+from autopilot import calllog, relevance
 from autopilot.footage import pick_clip
 from autopilot.judge import PictureJudge, direct_pictures
 from autopilot.llm import GeminiLLM
@@ -292,8 +292,8 @@ def test_a_failing_judge_keeps_every_pick_and_never_raises(tmp_path, capsys):
         assert judge.skipped and judge.failures == 3 and judge.calls == 3 and judge.stats["replaced"] == 0
     out = capsys.readouterr().out
     assert out.count("Picture judge stopped (3 failed calls in a row)") == 3 and out.count("a call failed") == 6 and "Picture judge skipped:" not in out
-    one = PictureJudge(JudgeLLM(fail_at=1))  # one failed call does not stop it
-    assert _judge_shots(footage, shots, one, "T") == shots and not one.skipped and one.failures == 1
+    one = PictureJudge(JudgeLLM(fail_at=1))  # a failed call does not stop it (it is asked once more at the end)
+    assert _judge_shots(footage, shots, one, "T") == shots and not one.skipped and one.failures == 2 and one.unjudged == 4
 
 
 def test_a_used_up_daily_quota_stops_the_judge_at_once(tmp_path, capsys):
@@ -376,8 +376,11 @@ def test_a_bare_list_reply_counts_and_a_reply_numbered_from_0_is_ignored(tmp_pat
 
     items = [{"description": "d", "said": "s", "jpeg": b"x"}] * 2
     assert PictureJudge(Reply('[{"picture": 1, "fits": false}, {"picture": 2, "fits": true}]')).check("T", items) == [1, 4]  # fits: true is GOOD (4), false 1
-    zero = PictureJudge(Reply('{"results": [{"picture": 0, "fits": false}, {"picture": 1, "fits": false}]}'))
-    assert zero.check("T", items) == [None, None] and not zero.skipped
+    zero = PictureJudge(Reply('{"results": [{"picture": 0, "fits": false}, {"picture": 1, "fits": true}]}'))
+    assert zero.check("T", items) == [1, 4] and not zero.skipped  # numbered from 0: told apart and read that way
+    unclear = PictureJudge(Reply('{"results": [{"picture": 0, "fits": false}, {"picture": 2, "fits": false}]}'))
+    assert unclear.check("T", items) == [None, None]  # a 0 and the last number: could be either, nothing is guessed
+    assert unclear.unjudged == 2 and any(d["kind"] == "picture_judge" for d in calllog.LOG.degraded())
 
 
 def test_a_string_avoid_is_one_term_not_letters():

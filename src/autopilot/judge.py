@@ -9,6 +9,8 @@ import threading
 import time
 from typing import Callable
 
+from autopilot import calllog
+
 BATCH = 8  # pictures judged per call
 MAX_CALLS = 160  # judge calls per video, reels included (about 35 checks, the rest for re-picks)
 MAX_FAILURES = 3  # failed calls in a row (network, unreadable reply) before the judge stops asking; a used-up daily quota stops it at once
@@ -113,29 +115,40 @@ def _group_shots(entry, drafts: list[str]) -> tuple[list[str], dict[str, list[st
     return found, avoid
 
 
-def direct_pictures(topic: str, groups: list[tuple[list[str], list[str]]], llm) -> tuple[list[list[str]], dict[str, list[str]]]:
-    """Better descriptions for the shots of `groups` (each (spoken sentences, draft descriptions)): one model call.
+def direct_pictures(topic: str, groups: list[tuple[list[str], list[str]]], llm,
+                    failed: list[int] | None = None) -> tuple[list[list[str]], dict[str, list[str]]]:
+    """Better descriptions for the shots of `groups` (each (spoken sentences, draft descriptions)): one model call, asked once more
+    when it fails or its reply is unreadable.
 
-    Returns (descriptions for every group, avoid terms by description). A group whose reply is wrong, or every group when the call
-    fails or the reply is not JSON, keeps its drafts (with no avoid terms); a note is printed. Never raises.
+    Returns (descriptions for every group, avoid terms by description). A group whose reply is wrong, or every group when both calls
+    fail, keeps its drafts (with no avoid terms); a note is printed, the run is marked degraded, and the indexes of those groups are
+    added to `failed` when given. Never raises.
     """
     drafts = [list(d) for _, d in groups]
     if not groups:
         return drafts, {}
     parts = [{"part": n, "sentences": s, "drafts": d} for n, (s, d) in enumerate(groups)]
-    try:
-        reply = llm.complete(DIRECTOR_PROMPT.format(topic=topic, parts=json.dumps(parts, ensure_ascii=False)))
-        entries = _parts(reply, len(groups))
-    except Exception as e:
-        print(f"Picture director skipped: {type(e).__name__}: {e}"[:300])
-        return drafts, {}
+    prompt = DIRECTOR_PROMPT.format(topic=topic, parts=json.dumps(parts, ensure_ascii=False))
+    for attempt in (1, 2):
+        try:
+            entries = _parts(llm.complete(prompt), len(groups))
+            break
+        except Exception as e:
+            print(f"Picture director skipped: {type(e).__name__}: {e}"[:300] + ("; asking once more" if attempt == 1 else ""))
+            if attempt == 2:
+                calllog.degrade("director", f"the picture director failed twice ({type(e).__name__}); {len(groups)} part(s) keep their first descriptions")
+                if failed is not None:
+                    failed.extend(range(len(groups)))
+                return drafts, {}
     out, avoid, bad = [], {}, 0
-    for entry, draft in zip(entries, drafts):
+    for n, (entry, draft) in enumerate(zip(entries, drafts)):
         try:
             found, more = _group_shots(entry, draft)
         except (ValueError, KeyError, TypeError, AttributeError):
             out.append(draft)
             bad += 1
+            if failed is not None:
+                failed.append(n)
             continue
         out.append(found)
         for k, v in more.items():
@@ -143,14 +156,16 @@ def direct_pictures(topic: str, groups: list[tuple[list[str], list[str]]], llm) 
             avoid[k] += [t for t in v if t not in avoid[k]]
     if bad:
         print(f"Picture director: {bad} of {len(groups)} parts had a bad reply and keep their first descriptions")
+        calllog.degrade("director", f"{bad} of {len(groups)} parts had a bad reply and keep their first descriptions")
     return out, avoid
 
 
 class PictureJudge:
     """Asks the cheap model (with pictures) whether chosen pictures fit, and which of a few candidates fits best.
 
-    Counts its calls (at most `max_calls`), shared by the long video and the reels. After the first failed call (quota, network,
-    unreadable reply) it asks nothing more and `skipped` says why; the caller then keeps what it has. Nothing here raises.
+    Counts its calls (at most `max_calls`; the reels get their own count from `scoped`, so the long video and the reels cannot starve
+    each other). After the first failed call that cannot pass (the daily quota of every model, three failures in a row) it asks
+    nothing more and `skipped` says why; the caller then still replaces rejected pictures without the judge. Nothing here raises.
     """
 
     def __init__(self, llm, max_calls: int = MAX_CALLS, batch: int = BATCH, say: Callable[[str], None] = print,
@@ -161,29 +176,54 @@ class PictureJudge:
         self.failures = 0  # failed calls in a row
         self.waits = 0  # rate-limit waits so far
         self.stats = {"checked": 0, "rejected": 0, "weak": 0, "replaced": 0}
+        self.unjudged = 0  # pictures no call could judge, even after the second try
         self.reasons: list[dict] = []  # why pictures were rejected, for metadata.json
         self._lock = threading.Lock()
+        self._capped = False  # the call limit was announced
+        self._scopes: list["_Scoped"] = []
+
+    def scoped(self, name: str, max_calls: int | None = None) -> "_Scoped":
+        """A view of this judge with its own call count and limit (default a quarter of this judge's, at least 10), sharing its model,
+        its stopped state and its totals: the reels use one so they cannot use up the long video's calls, nor the other way round."""
+        scope = _Scoped(self, name, max(10, self.max_calls // 4) if max_calls is None else max_calls)
+        self._scopes.append(scope)
+        return scope
 
     def count(self, **deltas: int) -> None:
         with self._lock:
             for k, v in deltas.items():
-                self.stats[k] += v
+                if k == "unjudged":
+                    self.unjudged += v
+                else:
+                    self.stats[k] += v
 
     def summary(self) -> dict:
         with self._lock:
-            return {**self.stats, "calls": self.calls, "skipped": self.skipped, "rejected_because": self.reasons[:40]}
+            calls = self.calls + sum(s.calls for s in self._scopes)
+            return {**self.stats, "unjudged": self.unjudged, "calls": calls, "skipped": self.skipped, "rejected_because": self.reasons[:40],
+                    **({"calls_by_scope": {"main": self.calls, **{s.name: s.calls for s in self._scopes}}} if self._scopes else {})}
 
     def line(self) -> str:
         s = self.summary()
         return (f"Picture judge: {s['checked']} checked, {s['rejected']} rejected, {s['weak']} weak, {s['replaced']} replaced "
-                f"({s['calls']} calls{', stopped: ' + s['skipped'] if s['skipped'] else ''})")
+                f"({s['calls']} calls{', stopped: ' + s['skipped'] if s['skipped'] else ''})" + (f", {s['unjudged']} unjudged" if s["unjudged"] else ""))
 
-    def _ask(self, prompt: str, jpegs: list[bytes]) -> dict | None:
+    def _ask(self, prompt: str, jpegs: list[bytes], scope: "_Scoped | None" = None) -> dict | None:
         """The model's JSON answer; None when judging is over (failed earlier or the call limit is reached) or this call failed."""
+        owner = scope or self
         with self._lock:
-            if self.skipped or self.calls >= self.max_calls:
+            if self.skipped:
                 return None
-            self.calls += 1
+            if owner.calls >= owner.max_calls:
+                announce, owner._capped = not owner._capped, True
+            else:
+                announce = None
+                owner.calls += 1
+        if announce is not None:
+            if announce:
+                what = f"{scope.name} " if scope else ""
+                calllog.degrade("picture_judge", f"the {what}picture judge reached its limit of {owner.max_calls} calls: pictures after this are not checked")
+            return None
         try:
             data = json.loads(self.llm.complete_images(prompt, jpegs))
             if isinstance(data, list):  # a bare list of results is the same answer
@@ -195,7 +235,8 @@ class PictureJudge:
             return data
         except Exception as e:
             why = f"{type(e).__name__}: {e}"[:200]
-            daily = "daily" in why.lower()
+            # a chain of models says whether EVERY model is out for the day; a single model's own message says so itself
+            daily = e.daily if isinstance(getattr(e, "daily", None), bool) else "daily" in why.lower()
             limited = "429" in why
             with self._lock:
                 self.failures += 1
@@ -207,55 +248,97 @@ class PictureJudge:
             if stop:
                 what = "daily quota used up" if daily else f"over {MAX_WAITS} rate-limit waits" if too_slow else f"{MAX_FAILURES} failed calls in a row"
                 self._say(f"Picture judge stopped ({what}): {why}")
+                calllog.degrade("picture_judge", f"the picture judge stopped ({what}); pictures after this are not judged, rejected ones are still replaced without it")
             else:
                 self._say(f"Picture judge: a call failed ({why}); going on")
                 if limited:
                     self._wait(PER_MINUTE_WAIT)  # a per-minute limit: the next minute has room again
             return None
 
-    def check(self, topic: str, items: list[dict]) -> list[int | None]:
+    def _score(self, topic: str, chunk: list[dict], verdicts: list[int | None], base: int, scope: "_Scoped | None") -> None:
+        """One call for the items of `chunk`; their verdicts go to verdicts[base[n]] (base maps a chunk position to a result index)."""
+        rows = "\n".join(
+            f'Picture {n}: being said: "{i["said"]}"'
+            + (f' (in the sentence "{i["sentence"]}")' if i.get("sentence") and i["sentence"] != i["said"] else "")
+            + f'; searched for: "{i["description"]}"' for n, i in enumerate(chunk, 1)
+        )
+        data = self._ask(CHECK_PROMPT.format(topic=topic, rows=rows), [i["jpeg"] for i in chunk], scope)
+        if data is None:
+            return  # over, or failed: these stay unjudged (check() asks once more at the end)
+        results = [r for r in data.get("results") or [] if isinstance(r, dict)]
+        numbers = [str(r.get("picture")) for r in results]
+        shift = 0
+        if "0" in numbers:
+            if str(len(chunk)) in numbers:
+                return  # a 0 and a last number together: numbering unknown, every verdict could land on the wrong picture
+            shift = 1  # numbered from 0
+        for r in results:
+            try:
+                n = int(r["picture"]) + shift
+                score = r.get("score")
+                if isinstance(score, bool) or score is None:
+                    fits = r.get("fits", score)
+                    score = (GOOD if fits else 1) if isinstance(fits, bool) else None
+                score = None if score is None else max(1, min(5, int(round(float(score)))))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if score is not None and 1 <= n <= len(chunk) and verdicts[base[n - 1]] is None:
+                verdicts[base[n - 1]] = score
+                chunk[n - 1]["reason"] = str(r.get("reason", ""))[:160]
+                if score < GOOD:
+                    with self._lock:
+                        self.reasons.append({"description": chunk[n - 1]["description"], "score": score,
+                                             "reason": str(r.get("reason", ""))[:120]})
+
+    def check(self, topic: str, items: list[dict], scope: "_Scoped | None" = None) -> list[int | None]:
         """For each item ({"description", "said", "jpeg", optional "sentence"}): its score 1..5, None not judged. Batches of `batch`.
-        A reply with "fits" instead of a score counts as GOOD (true) or 1 (false). Each judged item gets its "reason"."""
+        A reply with "fits" instead of a score counts as GOOD (true) or 1 (false); numbering from 0 is accepted when it can be told.
+        Items a call left without a verdict are asked once more at the end; those still without one are reported as unjudged.
+        Each judged item gets its "reason"."""
         verdicts: list[int | None] = [None] * len(items)
         for start in range(0, len(items), self.batch):
             chunk = items[start:start + self.batch]
-            rows = "\n".join(
-                f'Picture {n}: being said: "{i["said"]}"'
-                + (f' (in the sentence "{i["sentence"]}")' if i.get("sentence") and i["sentence"] != i["said"] else "")
-                + f'; searched for: "{i["description"]}"' for n, i in enumerate(chunk, 1)
-            )
-            data = self._ask(CHECK_PROMPT.format(topic=topic, rows=rows), [i["jpeg"] for i in chunk])
-            if data is None:
-                continue  # over, or failed: this batch stays unjudged (a failure also ends the rest)
-            results = [r for r in data.get("results") or [] if isinstance(r, dict)]
-            if any(str(r.get("picture")) == "0" for r in results):
-                continue  # numbered from 0: every verdict would land on the wrong picture, so this batch stays unjudged
-            for r in results:
-                try:
-                    n = int(r["picture"])
-                    score = r.get("score")
-                    if isinstance(score, bool) or score is None:
-                        fits = r.get("fits", score)
-                        score = (GOOD if fits else 1) if isinstance(fits, bool) else None
-                    score = None if score is None else max(1, min(5, int(round(float(score)))))
-                except (KeyError, TypeError, ValueError):
-                    continue
-                if score is not None and 1 <= n <= len(chunk):
-                    verdicts[start + n - 1] = score
-                    chunk[n - 1]["reason"] = str(r.get("reason", ""))[:160]
-                    if score < GOOD:
-                        with self._lock:
-                            self.reasons.append({"description": chunk[n - 1]["description"], "score": score,
-                                                 "reason": str(r.get("reason", ""))[:120]})
+            self._score(topic, chunk, verdicts, list(range(start, start + len(chunk))), scope)
+        missing = [k for k, v in enumerate(verdicts) if v is None]
+        for at in range(0, len(missing), self.batch):  # one more try for what is still unjudged
+            ids = missing[at:at + self.batch]
+            self._score(topic, [items[k] for k in ids], verdicts, ids, scope)
+        left = sum(v is None for v in verdicts)
+        if left:
+            self.count(unjudged=left)
+            calllog.degrade("picture_judge", f"{left} of {len(items)} pictures unjudged" + (f" ({self.skipped})" if self.skipped else ""))
         return verdicts
 
-    def choose(self, topic: str, said: str, description: str, jpegs: list[bytes], current_first: bool = False) -> int | None:
+    def choose(self, topic: str, said: str, description: str, jpegs: list[bytes], current_first: bool = False,
+               scope: "_Scoped | None" = None) -> int | None:
         """The 0-based index of the candidate that fits best, or None (none fits, or judging is over). One call. With
         current_first, candidate 1 is the picture now on screen, to be kept unless another is clearly better."""
         if not jpegs:
             return None
         current = (" Candidate 1 is the picture chosen now: choose another only when it clearly shows what is said better."
                    if current_first else "")
-        data = self._ask(CHOOSE_PROMPT.format(topic=topic, said=said, description=description, count=len(jpegs), current=current), jpegs)
+        data = self._ask(CHOOSE_PROMPT.format(topic=topic, said=said, description=description, count=len(jpegs), current=current), jpegs, scope)
         best = None if data is None else data.get("best")
         return best - 1 if isinstance(best, int) and not isinstance(best, bool) and 1 <= best <= len(jpegs) else None
+
+
+class _Scoped:
+    """A PictureJudge's view for one caller (the reels): its own call count and limit, everything else shared with the judge."""
+
+    def __init__(self, parent: PictureJudge, name: str, max_calls: int):
+        self.parent, self.name, self.max_calls = parent, name, max_calls
+        self.calls = 0
+        self._capped = False
+
+    @property
+    def skipped(self) -> str:
+        return self.parent.skipped
+
+    def count(self, **deltas: int) -> None:
+        self.parent.count(**deltas)
+
+    def check(self, topic: str, items: list[dict]) -> list[int | None]:
+        return self.parent.check(topic, items, scope=self)
+
+    def choose(self, topic: str, said: str, description: str, jpegs: list[bytes], current_first: bool = False) -> int | None:
+        return self.parent.choose(topic, said, description, jpegs, current_first, scope=self)

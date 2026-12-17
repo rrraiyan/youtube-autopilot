@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 
-from autopilot import relevance
+from autopilot import calllog, relevance
 from autopilot.checks import ffmpeg_exe
 from autopilot.models import Clip
 from autopilot.research import get
@@ -201,6 +201,7 @@ def pixabay_candidates(query: str, cache_dir: Path, api_key: str, client: httpx.
             ))
         return found
     except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError, OSError):
+        calllog.source_error("pixabay video")
         return []
 
 
@@ -230,6 +231,7 @@ def pexels_candidates(
             ))
         return found
     except (httpx.HTTPError, KeyError, ValueError, TypeError):
+        calllog.source_error("pexels video")
         return []
 
 

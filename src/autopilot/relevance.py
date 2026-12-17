@@ -14,6 +14,7 @@ from pathlib import Path
 import httpx
 from imageio_ffmpeg import get_ffmpeg_exe
 
+from autopilot import calllog
 from autopilot.research import CONTACT_AGENT, PLAIN_AGENT
 
 MODEL = "ViT-B-32"
@@ -102,6 +103,10 @@ def score(text: str, images: list[Image]) -> list[float] | None:
         return [float(x) for x in sims.squeeze(1)]
     except Exception as e:
         print(f"Relevance scoring failed ({type(e).__name__}); using word matching.")
+        with _LOCK:
+            first, _state["score_failed"] = not _state.get("score_failed"), True
+        if first:  # said once per run, not once per picture
+            calllog.degrade("relevance", f"picture scoring failed ({type(e).__name__}: {str(e)[:100]}); pictures that fail to score are chosen by word matching")
         return None
 
 
@@ -165,6 +170,7 @@ def frame_of(video: Path, at: float) -> bytes | None:
 def reset_stats() -> None:
     with _LOCK:
         STATS.update(scored=0, rejected=0, unjudged=0)
+        _state.pop("score_failed", None)
 
 
 def _preview(url: str, cache_dir: Path, client: httpx.Client) -> Path | None:

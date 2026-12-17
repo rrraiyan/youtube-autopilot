@@ -12,7 +12,8 @@ from typing import Callable, Protocol
 
 import httpx
 
-from autopilot.align import MIN_RATIO, Alignment, SentenceTimes, Word, align_chunk, script_words, spread_words
+from autopilot import calllog
+from autopilot.align import MIN_RATIO, AlignerError, Alignment, SentenceTimes, Word, align_chunk, script_words, spread_words
 
 SAMPLE_RATE = 24000
 # One TTS call voices whole sections up to about this many words. Measured: one 882-word take drifted from 177 words per
@@ -24,6 +25,7 @@ MIN_SENTENCE_HEARD = 0.6  # a sentence with fewer of its words heard than this c
 TAIL_WORDS = 5  # the last words of a chunk must all be heard: a voice that stops early loses the end
 RETRY_CAP = 30.0  # seconds: the longest a 429/5xx answer may ask us to wait before the one retry
 RETRY_DEFAULT = 5.0
+VOICE_RETRY_WAIT = 30.0  # seconds before a chunk that failed is asked once more of the same Gemini voice model
 _sleep = time.sleep
 GEMINI_URL ="https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
@@ -142,7 +144,11 @@ class GeminiVoice:
         try:
             pcm = base64.b64decode(r.json()["candidates"][0]["content"]["parts"][0]["inlineData"]["data"])
         except (KeyError, IndexError, TypeError, ValueError):
-            raise VoiceError(f"{self.engine}: no audio in the answer") from None
+            try:  # 16 Dec: gemini-3.1-flash-tts-preview answered finishReason SAFETY to plain history narration
+                why = r.json()["candidates"][0].get("finishReason") or "none"
+            except Exception:
+                why = "unreadable"
+            raise VoiceError(f"{self.engine}: no audio in the answer (finishReason {why})") from None
         pcm = _strip_wav(pcm)
         if len(pcm) < SAMPLE_RATE or len(pcm) % 2:  # under half a second, or not whole 16-bit samples
             raise VoiceError(f"{self.engine}: bad audio ({len(pcm)} bytes)")
@@ -215,6 +221,7 @@ def even_pace(out: "Narration") -> "Narration":
                 temps.append((path, tmp))
         except Exception as e:  # ffmpeg missing, a bad file, a timeout: keep the section as it was
             print(f"Voice pace: section {n} left as is ({str(e) or type(e).__name__})")
+            calllog.degrade("voice_pace", f"section {n} could not be sped up or slowed to the median pace ({str(e) or type(e).__name__}); it keeps its own pace")
             for _, tmp in temps:
                 tmp.unlink(missing_ok=True)
             continue
@@ -403,23 +410,38 @@ class VoiceSlot:
         self._ready = aligner_ready or (aligner_available if align is align_chunk else (lambda: True))
         self.name = "slot:" + ",".join(v.name for v in gemini) + ("+kokoro" if kokoro else "")
         self._spent = 0  # Gemini requests made by the current script
+        self._used = ""  # the engine that voiced the last script: the next one (the reels) starts with it, so one video never has two voices
         self._listen = True  # False when no aligner could load: Gemini audio is kept and timed by letter count
 
     def voice_script(self, texts: list[list[str]], work: Path, cache: Path | None) -> Narration:
         self._spent = 0
-        if self.gemini:
+        fell = False  # Kokoro is reached only after Gemini failed (a profile with no Gemini voice, or a video Kokoro already voiced, is on purpose)
+        if self.gemini and self._used != "kokoro":
             self._listen = self._ready()  # before the first paid request, so a missing model cannot waste quota
             if not self._listen:
                 print("WARNING: no speech-to-text model: Gemini audio is kept and word times are estimated by letter count")
-            for n, v in enumerate(self.gemini):
-                last_resort = n == len(self.gemini) - 1 and self._kokoro is None
+            # the engine that voiced the long video goes first, so the reels sound like it
+            engines = sorted(self.gemini, key=lambda g: g.engine != self._used)
+            for n, v in enumerate(engines):
+                last_resort = n == len(engines) - 1 and self._kokoro is None
                 try:
-                    return self._gemini_script(v, texts, work, cache, last_resort)
+                    out = self._gemini_script(v, texts, work, cache, last_resort)
+                    self._used = v.engine
+                    return out
+                except AlignerError:
+                    raise  # nothing could listen to the recording: another voice would not help
                 except Exception as e:  # quota, server error, timeout, bad audio: the whole script goes to the next engine
                     print(f"Voice {v.engine} gave up ({type(e).__name__}: {e}); voicing the whole video again with the next engine")
+            fell = True
         if self._kokoro is None:
             raise VoiceError("no voice engine could voice the script")
+        if fell:
+            if os.environ.get("AUTOPILOT_ALLOW_KOKORO") != "1":
+                raise VoiceError("every Gemini voice model failed and the Kokoro fallback is off (a different, flatter voice): "
+                                 "set AUTOPILOT_ALLOW_KOKORO=1 to allow it")
+            calllog.degrade("voice", "every Gemini voice model failed; the whole video is voiced by Kokoro (AUTOPILOT_ALLOW_KOKORO=1)")
         result = voice_sentences(self._kokoro(), texts, work, cache)
+        self._used = "kokoro" if self.gemini else self._used
         result.calls += self._spent  # the failed Gemini requests still used quota
         return result
 
@@ -439,6 +461,19 @@ class VoiceSlot:
         out.engine, out.voice, out.calls = v.engine, v.voice_name, self._spent
         return even_pace(out)
 
+    def _speak(self, v: GeminiVoice, text: str, path: Path) -> None:
+        """One request for a chunk; when it fails, once more after VOICE_RETRY_WAIT s on the same model (the next model only after that)."""
+        self._spent += 1
+        try:
+            v.speak(text, path)
+        except VoiceError as e:
+            if "SAFETY" in str(e):  # a refusal will not change in 30 s (a 429 may: per-minute limits pass)
+                raise
+            print(f"Voice {v.engine}: {e}; waiting {VOICE_RETRY_WAIT:g} s and asking the same model once more")
+            _sleep(VOICE_RETRY_WAIT)
+            self._spent += 1
+            v.speak(text, path)
+
     def _voice_chunk(self, v: GeminiVoice, text: str, lines: list[str], path: Path, cache: Path | None,
                      last_resort: bool = False):
         """Returns (wav, alignment, indexes of sentences still missing). Missing ones are accepted only as a last resort."""
@@ -447,8 +482,7 @@ class VoiceSlot:
             if attempt == 0 and saved is not None and saved.exists():
                 shutil.copyfile(saved, path)
             else:
-                self._spent += 1
-                v.speak(text, path)
+                self._speak(v, text, path)
             if self._listen:
                 alignment = self._align(path, lines)
                 missing = missing_sentences(alignment, lines)

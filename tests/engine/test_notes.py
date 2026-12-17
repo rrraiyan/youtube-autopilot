@@ -4,7 +4,7 @@ from autopilot import __main__ as cli
 
 
 @pytest.fixture
-def captured(monkeypatch, tmp_path):
+def captured(monkeypatch, tmp_path, fake_kit):
     seen = {}
 
     def fake_make_video(topic, urls, out, cache, playbook, *a, **k):

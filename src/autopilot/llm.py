@@ -155,6 +155,19 @@ def _leaf(m):
     return m
 
 
+def _is_daily(e: Exception) -> bool:
+    """Whether a failure says the model's DAILY quota is used up (it will not answer again today)."""
+    return bool(getattr(e, "daily", False)) or "daily" in str(e).lower()
+
+
+class AllModelsFailed(RuntimeError):
+    """Every model of a TryEach failed this call. `daily` is True only when every one of them is out for the day."""
+
+    def __init__(self, message: str, daily: bool):
+        super().__init__(message)
+        self.daily = daily
+
+
 def _why(e: Exception) -> str:
     return " ".join(str(e).split())[:120] or type(e).__name__
 
@@ -172,18 +185,24 @@ class TryEach:
         return sum(getattr(m, "calls", 0) for m in self.models)
 
     def _ask(self, how):
-        errors = []
+        errors, daily = [], []
         for m in list(self.models):
             try:
                 return how(m)
             except Exception as e:
                 errors.append(f"{getattr(m, 'model', type(m).__name__)}: {_why(e)}")
-                if "daily" in str(e).lower() and len(self.models) > 1:
-                    self.models.remove(m)
+                daily.append(_is_daily(e))
+                if daily[-1] and len(self.models) > 1 and m in self.models:
+                    try:
+                        self.models.remove(m)
+                    except ValueError:  # the other thread removed it first
+                        pass
                     calllog.LOG.note(f"{getattr(m, 'model', 'model')} left out for the rest of the run: its daily quota is used up")
                 elif m is not self.models[-1]:
                     calllog.LOG.note(f"{getattr(m, 'model', 'model')} failed ({_why(e)}); the next model answers this call")
-        raise RuntimeError("every model failed: " + "; ".join(errors))
+        # "daily" only when every model that was asked is out for the day: one used-up model among 503s is not the end of the judge
+        raise AllModelsFailed("every model failed" + (" (every model's daily quota is used up)" if all(daily) else "") + ": " + "; ".join(errors),
+                              all(daily))
 
     def complete(self, prompt: str) -> str:
         return self._ask(lambda m: m.complete(prompt))
@@ -193,11 +212,13 @@ class TryEach:
 
 
 class Fallback:
-    """Asks the primary model; after its first failure, asks only the backup for the rest of the run (and says so)."""
+    """Asks the primary model first on every call; when it fails, only that call goes to the backup (and says so). A primary whose
+    daily quota is used up is left out for the rest of the run, because it cannot answer again today."""
 
     def __init__(self, primary: LLM, backup: LLM):
         self.primary, self.backup = primary, backup
-        self._failed = False
+        self._failed = False  # the primary is out for the rest of the run (daily quota, or 2 timeouts in a row)
+        self._timeouts = 0
 
     @property
     def calls(self) -> int:
@@ -206,12 +227,16 @@ class Fallback:
     def complete(self, prompt: str) -> str:
         if not self._failed:
             try:
-                return self.primary.complete(prompt)
+                answer = self.primary.complete(prompt)
+                self._timeouts = 0
+                return answer
             except Exception as e:  # any failure, quota included: the backup always works
-                self._failed = True
                 old, new = _leaf(self.primary), _leaf(self.backup)
+                self._timeouts = self._timeouts + 1 if isinstance(e, TimeoutError) else 0
+                self._failed = _is_daily(e) or self._timeouts >= 2
+                after = "for the rest of the run" if self._failed else "for this call"
                 calllog.LOG.note(
                     f"{getattr(old, 'role', '') or 'model'}: {getattr(old, 'model', type(old).__name__)} failed ({_why(e)}); "
-                    f"using {getattr(new, 'model', type(new).__name__)} for the rest of the run"
+                    f"using {getattr(new, 'model', type(new).__name__)} {after}"
                 )
         return self.backup.complete(prompt)

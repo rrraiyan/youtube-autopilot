@@ -119,19 +119,25 @@ def parse_json(answer: str):
 
 def check_facts(script: Script, llm: LLM) -> list[Issue]:
     claims = "\n".join(f"- {c.text} | QUOTE: {c.quote}" for s in script.sections for c in s.claims)
-    answer = llm.complete(FACTS_PROMPT.format(claims=claims, narration=script.narration()))
-    try:
-        return [Issue("facts", str(item["detail"])) for item in parse_json(answer)]
-    except (ValueError, TypeError, KeyError):
-        return [Issue("facts", "fact review unreadable")]
+    prompt = FACTS_PROMPT.format(claims=claims, narration=script.narration())
+    for attempt in (1, 2):  # an unreadable review is asked for again once, not turned into a problem with the script
+        try:
+            return [Issue("facts", str(item["detail"])) for item in parse_json(llm.complete(prompt))]
+        except (ValueError, TypeError, KeyError):
+            if attempt == 1:
+                print("Fact review was unreadable; asking once more")
+    return [Issue("facts", "fact review unreadable")]
 
 
 def check_policy(script: Script, llm: LLM) -> list[Issue]:
-    answer = llm.complete(POLICY_PROMPT.format(title=script.title, narration=script.narration()))
-    try:
-        return [Issue("policy", str(item["detail"])) for item in parse_json(answer)]
-    except (ValueError, TypeError, KeyError):
-        return [Issue("policy", "policy check unreadable")]
+    prompt = POLICY_PROMPT.format(title=script.title, narration=script.narration())
+    for attempt in (1, 2):  # an unreadable answer is asked for again once
+        try:
+            return [Issue("policy", str(item["detail"])) for item in parse_json(llm.complete(prompt))]
+        except (ValueError, TypeError, KeyError):
+            if attempt == 1:
+                print("Policy check was unreadable; asking once more")
+    return [Issue("policy", "policy check unreadable")]
 
 
 def ffmpeg_exe() -> str:

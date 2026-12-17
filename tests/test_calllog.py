@@ -70,10 +70,10 @@ def test_a_timeout_is_not_retried_and_the_fallback_switches_and_says_so(lines):
     primary, backup = gem(slow, "gem-slow"), gem(lambda r: httpx.Response(200, json=OK), "gem-b")
     llm = Fallback(primary, backup)
     assert llm.complete("x") == "{}" and llm.complete("y") == "{}"
-    assert len(calls) == 1  # one try on the slow model, never again
-    assert outcomes() == ["timeout", "ok", "ok"]
+    assert len(calls) == 2  # a timeout only skips that call: the slow model is tried again on the next one
+    assert outcomes() == ["timeout", "ok", "timeout", "ok"]
     assert lines[0].startswith("Gemini gem-slow (writer): timeout after ")
-    assert lines[1].startswith("writer: gem-slow failed (timeout after ") and lines[1].endswith("using gem-b for the rest of the run")
+    assert lines[1].startswith("writer: gem-slow failed (timeout after ") and lines[1].endswith("using gem-b for this call")
 
 
 def test_a_slow_ok_call_is_announced(lines, monkeypatch):

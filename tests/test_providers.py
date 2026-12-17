@@ -60,7 +60,7 @@ def test_a_chain_skips_a_failed_model_for_the_rest_of_the_run():
     first, second, third = Fixed(fail=True), Fixed(fail=True), Fixed("{}")
     c = chain(first, None, second, third)
     assert c.complete("a") == "{}" and c.complete("b") == "{}"
-    assert (first.calls, second.calls, third.calls) == (1, 1, 2) and c.calls == 4
+    assert (first.calls, second.calls, third.calls) == (2, 2, 2) and c.calls == 6  # every call starts at the best model again
 
 
 def test_only_providers_with_keys_are_used_and_the_model_is_a_setting():

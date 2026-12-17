@@ -97,6 +97,7 @@ def make_video(
             plan, beats = plan_concept(topic, sources, playbook, writer, questions)
         except ValueError as e:  # a failed concept is not worth losing the video over: write without one
             logging.getLogger(__name__).warning("%s; writing the script without a concept", e)
+            calllog.degrade("concept", f"the concept plan failed ({e}); the script is written without a concept")
     calllog.step("Script: writing (writer model)")
     script = write_script(topic, sources, playbook, writer, questions, concept=plan, plan=beats)
     calllog.step("Script: edit pass (writer model)")
@@ -127,8 +128,10 @@ def make_video(
     avoid: dict[str, list[str]] = {}  # picture description -> things its words could wrongly bring up
     if director:  # one cheap-model call: better picture descriptions for the long video
         calllog.step("Pictures: the director describes a picture for every spoken phrase")
-        _direct_sections(script, llm, avoid)
-        print(f"Picture director: {sum(len(s.shots) for s in script.sections)} phrase descriptions, {len(avoid)} with things to avoid")
+        directed, total = _direct_sections(script, llm, avoid)
+        print(f"Picture director: {directed} of {total} sections described, "
+              f"{sum(len(s.shots) for s in script.sections)} phrase descriptions in all, {len(avoid)} with things to avoid")
+        save_directed(out_dir, script, avoid)  # a failure after this point keeps the director's work for --from-package
     pool, future = ThreadPoolExecutor(max_workers=1), None
     if reels:  # one more writer call, only for a script that passed every check; it runs beside the long video's voice and pictures
         future = pool.submit(_write_reels, script, playbook, writer, reel_count, llm if director else None, avoid)
@@ -162,17 +165,37 @@ def _phrase_shots(section) -> tuple[list[str], list[str]]:
     return texts, drafts
 
 
-def _direct_sections(script: Script, llm: LLM, avoid: dict[str, list[str]]) -> None:
+def save_directed(out_dir: Path, script: Script, avoid: dict[str, list[str]]) -> None:
+    """script.json again (the director changed its shots) and avoid.json (what each description's words could wrongly bring up)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "script.json").write_text(json.dumps(script.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+    (out_dir / "avoid.json").write_text(json.dumps(avoid, indent=1, ensure_ascii=False), encoding="utf-8")
+
+
+def load_avoid(folder: Path) -> dict[str, list[str]]:
+    """The avoid terms saved with a package ({} when there are none or the file is unreadable)."""
+    try:
+        data = json.loads((folder / "avoid.json").read_text(encoding="utf-8"))
+        return {str(k): [str(t) for t in v] for k, v in data.items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def _direct_sections(script: Script, llm: LLM, avoid: dict[str, list[str]], missing_only: bool = False) -> tuple[int, int]:
     """The picture director for the long video: one description for every spoken phrase (a sentence's draft is its hint), so the
     picture changes when the narration moves on to the next thing (16 Dec: one picture per sentence lagged behind). Replaces
     section.shots with the phrase descriptions when its reply is usable; adds what their words could wrongly bring up to `avoid`."""
-    sections = [s for s in script.sections if s.narration.strip()]
+    sections = [s for s in script.sections if s.narration.strip() and not (missing_only and s.shots)]
+    directed = 0
     for section in sections:  # one call per section: one call for ~170 phrases could outrun the checks' 60 s timeout
         group = _phrase_shots(section)
-        found, more = direct_pictures(script.topic, [group], llm)
-        if found and len(found[0]) == len(group[0]):
+        failed: list[int] = []
+        found, more = direct_pictures(script.topic, [group], llm, failed)
+        if found and len(found[0]) == len(group[0]) and not failed:
             section.shots = list(found[0])
+            directed += 1
         _add_avoid(avoid, more)
+    return directed, len(sections)
 
 
 def _write_reels(script: Script, playbook: str, writer: LLM, count: int | None, llm: LLM | None, avoid: dict[str, list[str]]) -> list[Reel]:
@@ -523,8 +546,10 @@ class _Footage:
             made = scenes.render(beat, back.path if back else None, size, out)
         except Exception as e:  # a scene that cannot be drawn must not fail the video
             logging.getLogger(__name__).warning("data scene skipped: %s: %s", type(e).__name__, e)
+            calllog.degrade("data_graphic", f"the data graphic '{beat.get('title', '?')}' could not be drawn ({type(e).__name__}: {str(e)[:100]}); a normal picture is used")
             return None
         if back is not None and made == back.path or not Path(made).exists():
+            calllog.degrade("data_graphic", f"the data graphic '{beat.get('title', '?')}' had unusable data; a normal picture is used")
             return None  # the beat's data was unusable: scenes.render handed the picture back
         if back is not None:
             self._register(back)  # the darkened picture is on screen: credited, counted, and not repeated next
@@ -758,6 +783,10 @@ def _timed_slots(spans: list[tuple[float, float]], beats: list[dict], times: lis
     return sorted(out, key=lambda sb: sb[0])
 
 
+def _lost_beat(beat: dict, why: str) -> None:
+    calllog.degrade("data_graphic", f"the data graphic '{beat.get('title', '?') if isinstance(beat, dict) else '?'}' was dropped: {why}")
+
+
 def shots_for(
     footage: "_Footage", spans: list[tuple[float, float]], beats: list[dict], size: tuple[int, int], folder: Path, tag: str,
     picture: Callable[[float, float], Shot], hold: float, beat_times: list[float | None] | None = None,
@@ -766,14 +795,19 @@ def shots_for(
     the slot it starts at and the following slots until it is covered. A beat that cannot be drawn leaves a normal picture shot.
     With `beat_times` (when the narration speaks about each beat, or None) a beat starts at the slot of that moment."""
     spans = cap_spans(spans, hold)  # a new list: shots_for may split a span in it
+    all_beats = list(beats)
     if beats and beat_times is not None and len(beat_times) == len(beats) and len(spans) >= 2:
         pairs = _timed_slots(spans, beats, beat_times)
         slots, beats = [sl for sl, _ in pairs], [bt for _, bt in pairs]
     else:
         slots = beat_slots(len(spans), len(beats)) if beats else []
+    for beat in all_beats:  # a beat with no slot of its own is not drawn: said, not lost quietly
+        if not any(beat is placed for placed in beats[:len(slots)]):
+            _lost_beat(beat, "there was no free picture slot for it")
     shots, i, b = [], 0, 0
     while i < len(spans):
         while b < len(slots) and slots[b] < i:
+            _lost_beat(beats[b], "an earlier data scene already covered its slot")
             b += 1  # an earlier scene already covered this slot
         if b < len(slots) and slots[b] == i:
             beat, start, j = beats[b], spans[i][0], i
@@ -794,6 +828,9 @@ def shots_for(
             shot = None
             if need and (cut or end) - start >= BEAT_COVER * need:
                 shot = footage.data(start, cut or end, beat, size, folder / f"{tag}_beat{b}.mp4")
+            else:
+                _lost_beat(beat, "the scene code could not read it" if not need else
+                           f"the narration around it covers only {(cut or end) - start:.1f} s of its {need:.1f} s")
             if shot is not None and cut is not None:
                 spans[j:j + 1] = [(spans[j][0], cut), (cut, end)]  # the rest of that span becomes a normal picture shot
             b += 1
@@ -943,11 +980,13 @@ def _finish_audio(narration: Path, work: Path, music: Path | None, tag: str = ""
             narration, used = work / f"{tag}mixed.wav", music.name
         except Exception as e:  # a broken track must not fail the run: the video goes out without music
             print(f"Music skipped: {type(e).__name__}")
+            calllog.degrade("music", f"the music track {music.name} could not be mixed ({type(e).__name__}: {str(e)[:100]}); the video has no music")
     try:
         normalize_loudness(narration, work / f"{tag}level.wav")
         narration = work / f"{tag}level.wav"
     except Exception as e:  # a failed level pass must not fail the run
         print(f"Loudness skipped: {type(e).__name__}")
+        calllog.degrade("loudness", f"the loudness pass failed ({type(e).__name__}: {str(e)[:100]}); the narration is not levelled to -14 LUFS")
     return narration, used
 
 
@@ -990,11 +1029,13 @@ def _repick(footage: _Footage, judge: PictureJudge, topic: str, pick: _Pick, bef
     """A new shot for a rejected one: the candidate the judge chooses, else an AI picture of the description, else a picture the
     judge already accepted shown again; None when none of those can be had (the shot keeps its picture).
 
+    When the judge has stopped or is out of calls, a rejected picture is still replaced, without the judge: a fresh AI picture, else
+    an accepted picture shown again.
+
     With `weak` (the thumbnail of a picture that is only generally on topic) the picture now on screen is candidate 1 and is kept
-    when the judge chooses it, none, or nothing better is found: a weak picture is improved, never made worse."""
-    if judge.skipped:
-        return None
-    capped = judge.calls >= judge.max_calls  # no call left to choose with: skip the searches, go to the AI picture or a repeat
+    when the judge chooses it, none, or nothing better is found: a weak picture is improved, never made worse (and is simply kept
+    when the judge cannot be asked)."""
+    capped = judge.skipped or judge.calls >= judge.max_calls  # no call left to choose with: skip the searches, go to the AI picture or a repeat
     if capped and weak is not None:
         return None
     tried = [] if capped else footage.candidates(pick, before, after)
@@ -1010,8 +1051,6 @@ def _repick(footage: _Footage, judge: PictureJudge, topic: str, pick: _Pick, bef
         pick.changed = f"judge: a better candidate ({best}) replaced this weak picture"
         return footage.swap(pick, shown[best - 1][0])
     best = judge.choose(topic, pick.said, pick.description, [j for _, j in shown]) if shown else None
-    if judge.skipped:
-        return None
     if best is not None:
         footage.passed.add(shown[best][0].path.name)
         pick.changed = f"judge: replaced with candidate {best + 1} of {len(shown)}"
@@ -1029,13 +1068,18 @@ def _repick(footage: _Footage, judge: PictureJudge, topic: str, pick: _Pick, bef
 def _review(footage: _Footage, shots: list[Shot], judge: PictureJudge, topic: str) -> None:
     """Judge the picture shots (not data scenes, maps or cards), in order, and change the rejected ones in the list."""
     by_shot = {id(p.shot): p for p in footage.log}
-    rows = []
+    rows, no_thumb = [], 0
     for i, s in enumerate(shots):
         pick = by_shot.get(id(s))
         if pick is not None and s.clip is not None and s.kind != "map":
             jpeg = _thumb(s.clip, s.offset + min(1.0, (s.end - s.start) / 2))
             if jpeg:
                 rows.append((i, pick, jpeg))
+            else:
+                no_thumb += 1
+    if no_thumb:
+        judge.count(unjudged=no_thumb)
+        calllog.degrade("picture_judge", f"{no_thumb} picture(s) had no readable thumbnail and were not judged")
     if not rows:
         return
     items = [{"description": p.description, "said": p.said, "sentence": p.sentence, "jpeg": j} for _, p, j in rows]
@@ -1047,13 +1091,16 @@ def _review(footage: _Footage, shots: list[Shot], judge: PictureJudge, topic: st
     rejected = [(i, p, None) for (i, p, _j), v in zip(rows, verdicts) if v is not None and v < WEAK_SCORE]
     weak = [(i, p, j) for (i, p, j), v in zip(rows, verdicts) if v == WEAK_SCORE]
     judge.count(rejected=len(rejected), weak=len(weak))
+    kept = 0
     for i, pick, jpeg in rejected + weak:  # the worst first: when calls run out, the weak ones keep their pictures
-        if judge.skipped:
-            break
         new = _repick(footage, judge, topic, pick, shots[i - 1].clip if i > 0 else None, shots[i + 1].clip if i + 1 < len(shots) else None, jpeg)
         if new is not None:
             shots[i] = new
             judge.count(replaced=1)
+        elif jpeg is None:
+            kept += 1  # a rejected picture that nothing could replace stays on screen
+    if kept:
+        calllog.degrade("picture_judge", f"{kept} rejected picture(s) could not be replaced and stay in the video")
 
 
 def _judge_shots(footage: _Footage, shots: list[Shot], judge: PictureJudge | None, topic: str) -> list[Shot]:
@@ -1066,6 +1113,7 @@ def _judge_shots(footage: _Footage, shots: list[Shot], judge: PictureJudge | Non
         _review(footage, out, judge, topic)
     except Exception as e:
         print(f"Picture judge skipped: {type(e).__name__}: {e}")
+        calllog.degrade("picture_judge", f"the picture check crashed ({type(e).__name__}: {str(e)[:150]}); pictures after this are not judged")
     return out
 
 
@@ -1114,6 +1162,7 @@ def _render_reels(
     bounds = [(tl.snap(a), tl.snap(b)) for a, b in bounds]
     calllog.step("Reels: choosing pictures and judging them")
     footage = _Footage(find, find_image, find_map, find_ai, bank, vertical=True, avoid=avoid)
+    reel_judge = judge.scoped("reels") if hasattr(judge, "scoped") else judge  # the reels' own call budget: they cannot starve the long video
     outputs, jobs, shot_log, pictures = [], [], {}, []
     for n, (reel, (a, b)) in enumerate(zip(reels, bounds)):
         mine = [s for s in spoken if s.section == n]
@@ -1121,7 +1170,7 @@ def _render_reels(
             footage, tl.plan_shots(mine, a, b, pacing), reel.beats, (1080, 1920), folder / "scenes", f"reel{n}",
             lambda x, y: _reel_shot(footage, reel, mine, x, y), HOLD_REEL, beat_times=[_beat_time(beat, mine) for beat in reel.beats],
         )
-        picked = _judge_shots(footage, picked, judge, topic)
+        picked = _judge_shots(footage, picked, reel_judge, topic)
         shots = _tile(_window(picked, a, b))
         length = b - a
         overlays = [
@@ -1158,6 +1207,8 @@ def render_package(
     relevance.reset_stats()
     work = out_dir / "work"
     work.mkdir(parents=True)
+    if avoid:  # kept with the package, so --from-package can judge and re-pick with the same terms
+        (out_dir / "avoid.json").write_text(json.dumps(avoid, indent=1, ensure_ascii=False), encoding="utf-8")
     bank = build_bank(script.topic, script, find_image, cache_dir)  # before any shot is chosen; the reels use it too
     branch_seconds = [0.0]
     stop, long_voiced = threading.Event(), threading.Event()
@@ -1172,6 +1223,7 @@ def render_package(
                     script.reels = reels_future.result()
                 except Exception as e:
                     print(f"Reels skipped, Shorts will be cut from the long video: {type(e).__name__}: {e}")
+                    calllog.degrade("reels", f"the reels could not be written ({type(e).__name__}: {str(e)[:150]}); Shorts are cut from the long video")
                     script.reels, failure[0] = [], f"{type(e).__name__}: {e}"
             if not script.reels:
                 return None
@@ -1181,6 +1233,7 @@ def render_package(
             return _render_reels(script.reels, work, out_dir, voice, voice_cache, find, find_image, find_map, find_ai_reels or find_ai, music, reel_pacing, stop, bank, text_overlays, judge, avoid, script.topic)
         except BaseException as e:  # voice, pictures or ffmpeg failed: a run never ends without vertical videos
             print(f"Reels failed, cutting Shorts from the long video instead: {type(e).__name__}: {e}")
+            calllog.degrade("reels", f"the reels failed ({type(e).__name__}: {str(e)[:150]}); Shorts were cut from the long video instead")
             for stale in out_dir.glob("reel_*.mp4"):
                 stale.unlink(missing_ok=True)
             return None

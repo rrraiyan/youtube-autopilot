@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from autopilot.align import Alignment, SentenceTimes, Word, spread_words
-from autopilot import voice as voice_module
+from autopilot import calllog, voice as voice_module
 from autopilot.align import align_words
 from autopilot.voice import CHUNK_WORDS, Narration, even_pace, GeminiVoice, quiet_point, VoiceError, VoiceSlot, cache_key, chunk_text, make_chunks, voice_sentences, wav_seconds
 
@@ -92,8 +92,8 @@ def test_one_call_voices_the_script_and_each_sentence_gets_its_own_file(tmp_path
 def test_falls_to_the_next_model_when_one_fails(tmp_path):
     a, b = FakeTTS("model-a", fail=9), FakeTTS("model-b")
     out = VoiceSlot([a, b], None, align=fake_align()).voice_script(TEXTS, tmp_path, None)
-    assert (a.calls, b.calls) == (1, 1)
-    assert out.engine == "model-b" and out.calls == 2
+    assert (a.calls, b.calls) == (2, 1)  # a is asked once more after a wait, then b takes over
+    assert out.engine == "model-b" and out.calls == 3
 
 
 def test_a_mismatched_recording_is_made_once_more_then_the_next_model_takes_it(tmp_path):
@@ -105,7 +105,8 @@ def test_a_mismatched_recording_is_made_once_more_then_the_next_model_takes_it(t
     assert a.calls == 2 and b.calls == 1 and out.engine == "model-b"
 
 
-def test_whole_video_goes_to_kokoro_when_gemini_cannot_finish_it(tmp_path):
+def test_whole_video_goes_to_kokoro_when_gemini_cannot_finish_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTOPILOT_ALLOW_KOKORO", "1")
     class Flaky(FakeTTS):  # the first chunk works, the second never does
         def speak(self, text, path):
             if "Eleven" in text:
@@ -118,7 +119,8 @@ def test_whole_video_goes_to_kokoro_when_gemini_cannot_finish_it(tmp_path):
     out = slot.voice_script(TEXTS, tmp_path, None)
     assert out.engine == "kokoro" and out.voice == "af_heart"  # one voice for the whole video
     assert kokoro.calls == 4  # every sentence again, none of the Gemini chunk 1 audio kept
-    assert out.calls == 4 + 4  # kokoro's sentences plus the Gemini requests already spent (each model: 1 ok, 1 refused)
+    assert out.calls == 4 + 6  # kokoro's sentences plus the Gemini requests already spent (each model: 1 ok, 2 refused)
+    assert any(d["kind"] == "voice" for d in calllog.LOG.degraded())
     assert [len(p) for p in out.paths] == [2, 1, 1]
     assert out.words[0][0][-1].end == pytest.approx(out.lengths[0][0])  # words spread over the sentence
 
@@ -238,7 +240,7 @@ def test_all_chunks_use_one_engine_and_a_failure_restarts_with_the_next(tmp_path
 
     a, b = FailsSecondChunk("model-a"), FakeTTS("model-b")
     out = VoiceSlot([a, b], None, align=fake_align(), cap=10).voice_script(TEXTS, tmp_path, None)
-    assert out.engine == "model-b" and (a.calls, b.calls) == (2, 2)  # model-b voiced both chunks, not "a+b"
+    assert out.engine == "model-b" and (a.calls, b.calls) == (3, 2)  # model-b voiced both chunks, not "a+b"
 
 
 def test_cached_chunks_are_reused_when_the_script_restarts(tmp_path):
@@ -362,3 +364,40 @@ def test_ffmpeg_failure_keeps_the_original(tmp_path, monkeypatch, capsys):
     even_pace(out)
     assert out.lengths[2][0] == 12.0 and wav_seconds(out.paths[2][0]) == pytest.approx(12.0, abs=0.001)
     assert "Voice pace: section 2 left as is (boom)" in capsys.readouterr().out
+
+
+def test_reaching_kokoro_stops_the_run_unless_it_is_allowed(tmp_path, monkeypatch):
+    monkeypatch.delenv("AUTOPILOT_ALLOW_KOKORO", raising=False)
+    kokoro = FakeTTS("kokoro", voice="af_heart")
+    with pytest.raises(VoiceError, match="AUTOPILOT_ALLOW_KOKORO"):
+        VoiceSlot([FakeTTS("a", fail=9)], lambda: kokoro, align=fake_align()).voice_script(TEXTS, tmp_path, None)
+    assert kokoro.calls == 0
+    # a profile that has no Gemini voice at all uses Kokoro on purpose
+    assert VoiceSlot([], lambda: kokoro, align=fake_align()).voice_script(TEXTS, tmp_path, None).engine == "kokoro"
+
+
+def test_the_reels_start_with_the_engine_that_voiced_the_long_video(tmp_path):
+    a, b = FakeTTS("model-a", fail=9), FakeTTS("model-b")
+    slot = VoiceSlot([a, b], None, align=fake_align())
+    assert slot.voice_script(TEXTS, tmp_path, None).engine == "model-b"
+    a_calls = a.calls
+    assert slot.voice_script(TEXTS, tmp_path, None).engine == "model-b" and a.calls == a_calls  # b first this time: a is not asked
+
+
+def test_a_failed_chunk_waits_then_asks_the_same_model_again(tmp_path):
+    a = FakeTTS("model-a", fail=1)
+    out = VoiceSlot([a], None, align=fake_align()).voice_script(TEXTS, tmp_path, None)
+    assert a.calls == 2 and out.engine == "model-a"
+
+
+def test_a_missing_aligner_is_its_own_error_not_a_voice_failure(tmp_path, monkeypatch):
+    from autopilot.align import AlignerError
+
+    def deaf(path, lines):
+        raise AlignerError("no way to listen")
+
+    kokoro = FakeTTS("kokoro")
+    monkeypatch.setenv("AUTOPILOT_ALLOW_KOKORO", "1")
+    with pytest.raises(AlignerError):
+        VoiceSlot([FakeTTS("a"), FakeTTS("b")], lambda: kokoro, align=deaf).voice_script(TEXTS, tmp_path, None)
+    assert kokoro.calls == 0

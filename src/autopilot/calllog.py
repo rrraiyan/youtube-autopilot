@@ -18,10 +18,37 @@ class CallLog:
         self._say = say
         self._lock = threading.Lock()
         self._records: list[dict] = []
+        self._degraded: list[dict] = []
+        self._source_errors: dict[str, int] = {}
 
     def clear(self) -> None:
         with self._lock:
             self._records.clear()
+            self._degraded.clear()
+            self._source_errors.clear()
+
+    def degrade(self, kind: str, detail: str) -> None:
+        """The run goes on in a weaker way (a fallback, a skipped step): printed at once as "DEGRADED (kind): detail" and listed in metadata.json."""
+        row = {"kind": kind, "detail": detail, "time": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        with self._lock:
+            self._degraded.append(row)
+            self._say(f"DEGRADED ({kind}): {detail}")
+
+    def degraded(self) -> list[dict]:
+        with self._lock:
+            return list(self._degraded)
+
+    def source_error(self, source: str) -> None:
+        """A search of a picture source failed (it is answered as "no results"); counted for the end-of-run report."""
+        with self._lock:
+            self._source_errors[source] = self._source_errors.get(source, 0) + 1
+
+    def report_source_errors(self) -> None:
+        """degrade() once with the failed searches counted by source (nothing when none failed); the counts are then reset."""
+        with self._lock:
+            counts, self._source_errors = dict(self._source_errors), {}
+        if counts:
+            self.degrade("search_errors", "searches that failed and were counted as no results: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
 
     def records(self) -> list[dict]:
         with self._lock:
@@ -86,6 +113,14 @@ class CallLog:
 
 
 LOG = CallLog()
+
+
+def degrade(kind: str, detail: str) -> None:
+    LOG.degrade(kind, detail)
+
+
+def source_error(source: str) -> None:
+    LOG.source_error(source)
 
 
 def timed():

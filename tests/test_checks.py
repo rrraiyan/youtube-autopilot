@@ -111,7 +111,7 @@ def test_policy_issues_returned():
 
 
 def test_policy_unreadable_answer_fails_closed():
-    issues = check_policy(script(), FakeLLM(["no idea"]))
+    issues = check_policy(script(), FakeLLM(["no idea", "still no idea"]))  # asked twice, then it fails closed
     assert [i.detail for i in issues] == ["policy check unreadable"]
 
 
@@ -148,9 +148,11 @@ def test_empty_section_narration_fails():
 
 
 def test_check_facts_issues_and_unreadable():
-    llm = FakeLLM(['[{"detail": "claim 2 contradicts its quote"}]', "```json\n[]\n```", "not json"])
+    llm = FakeLLM(['[{"detail": "claim 2 contradicts its quote"}]', "```json\n[]\n```", "not json", "not json"])
     issues = check_facts(script(), llm)
     assert [(i.check, i.detail) for i in issues] == [("facts", "claim 2 contradicts its quote")]
     assert "boundary beyond which nothing can escape" in llm.prompts[0]  # the quote is shown beside its claim
     assert check_facts(script(), llm) == []
-    assert [(i.check, i.detail) for i in check_facts(script(), llm)] == [("facts", "fact review unreadable")]
+    assert [(i.check, i.detail) for i in check_facts(script(), llm)] == [("facts", "fact review unreadable")]  # asked twice, then a problem
+    again = FakeLLM(["not json", "[]"])
+    assert check_facts(script(), again) == [] and len(again.prompts) == 2  # an unreadable review is asked once more, not a problem

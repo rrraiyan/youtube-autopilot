@@ -177,7 +177,7 @@ def test_pixabay_key_preferred_over_pexels(monkeypatch, tmp_path):
     assert calls == [("pexels", ("sea", tmp_path, "xk", "client"))]
 
 
-def test_exception_exits_1_with_plain_message(monkeypatch, tmp_path, capsys):
+def test_exception_exits_1_with_plain_message(monkeypatch, tmp_path, capsys, fake_kit):
     import autopilot.__main__ as cli
 
     def boom(*args, **kwargs):
@@ -308,7 +308,8 @@ def test_voice_slot_engine_is_recorded_in_metadata(tmp_path):
     assert meta["voice"] == {"engine": "gemini-3.8-flash-tts", "voice": "Charon", "calls": gemini.calls} and pace["target_wpm"] > 0
 
 
-def test_whole_video_falls_back_to_the_next_engine_in_metadata(tmp_path):
+def test_whole_video_falls_back_to_the_next_engine_in_metadata(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTOPILOT_ALLOW_KOKORO", "1")  # Kokoro after Gemini failed is off unless allowed
     from test_voice_slot import FakeTTS, fake_align
     from autopilot.voice import VoiceSlot
 
@@ -316,7 +317,7 @@ def test_whole_video_falls_back_to_the_next_engine_in_metadata(tmp_path):
     out_dir, issues = run(tmp_path, FakeLLM(ANSWERS), VoiceSlot([FakeTTS("gemini-3.8-flash-tts", fail=9)], lambda: kokoro, align=fake_align()))
     assert NOPIC(issues) == []
     voice = json.loads((out_dir / "metadata.json").read_text(encoding="utf-8"))["voice"]
-    assert voice["engine"] == "kokoro" and voice["voice"] == "af_heart" and voice["calls"] == kokoro.calls + 1
+    assert voice["engine"] == "kokoro" and voice["voice"] == "af_heart" and voice["calls"] == kokoro.calls + 2  # Gemini was asked twice (one retry)
 
 
 def test_concept_step_runs_only_when_asked_and_a_bad_concept_falls_back(tmp_path):

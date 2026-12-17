@@ -1,6 +1,7 @@
 import json
 import re
 
+from autopilot import calllog
 from autopilot.checks import MIN_WORDS, _normalise, check_claims, check_limits
 from autopilot.llm import LLM
 from autopilot.models import BEAT_TYPES, Concept, Script, Source
@@ -338,10 +339,17 @@ def edit_script(script: Script, passages_text: str, playbook: str, writer: LLM, 
         shape=json.dumps(SHAPE, indent=2),
         failed="".join(f"- Replace this quote, it is not word for word in the sources: {i.detail}\n" for i in failed),
     )
-    try:
-        edited = _parse(writer.complete(prompt))
-    except Exception as e:  # unreadable or the writer failed: the first draft stands
-        print(f"Edit pass skipped: {type(e).__name__}")
+    edited = None
+    for attempt in (1, 2):  # an unreadable answer is asked for once more before the first draft is kept
+        try:
+            edited = _parse(writer.complete(prompt))
+            break
+        except Exception as e:  # unreadable or the writer failed
+            print(f"Edit pass: {type(e).__name__}" + ("; asking once more" if attempt == 1 else ""))
+            if attempt == 2:
+                print(f"Edit pass skipped: {type(e).__name__}")
+                calllog.degrade("edit_pass", f"the edit pass failed twice ({type(e).__name__}); the first draft stands")
+    if edited is None:
         return script
     edited.topic = script.topic
     edited.concept = script.concept  # the plan is not the editor's to change
@@ -388,6 +396,7 @@ def repair_facts(script: Script, problems: list[str], passages_text: str, writer
         fixed = _parse(writer.complete(prompt))
     except Exception as e:
         print(f"Fact repair skipped: {type(e).__name__}")
+        calllog.degrade("fact_repair", f"the fact repair failed ({type(e).__name__}); the script keeps the problems the review named")
         return script
     fixed.topic, fixed.concept = script.topic, script.concept
     clean_beats(fixed, sources)

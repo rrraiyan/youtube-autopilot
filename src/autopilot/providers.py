@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from autopilot import calllog
 from autopilot.llm import CONNECT, PREFLIGHT_TIMEOUT, WAITS, Fallback, ask_model
 
 THINKING = re.compile(r"<think>.*?</think>", re.S)
@@ -203,7 +204,11 @@ def _alive(models: list, ok: dict[int, bool], what: str, say) -> list:
     kept = [m for m in models if ok.get(id(m), True)]
     if not kept:
         say(f"Warning: no {what} model answered the check; keeping them all and trying anyway")
+        calllog.degrade("models", f"no {what} model answered the check; all of them are kept and tried anyway")
         return models
+    if models and kept[0] is not models[0]:  # the best model of the chain did not answer: the run is weaker than planned
+        calllog.degrade("models", f"the best {what} model ({_model_name(models[0])}) did not answer the check and is left out; "
+                                  f"{_model_name(kept[0])} is first now")
     return kept
 
 

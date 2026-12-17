@@ -68,6 +68,14 @@ Branch `wip/v2d-fixes` (pushed from Raiyan's PC; built on `feat/engine-refine` a
    (c) in reels, the "Part 1/3" badge covers a chart's title;
    (d) treat SAFETY as a known failure of 3.1 TTS.
    Then the Gemini/Charon render after the 14:00 quota reset (owner approved).
+4c. **18 Dec 00:55, first Gemini render done:** `out/v2d/` (local): 7:40 video and 3 reels, Gemini 3.8/3.7/3.6 wrote, Charon voiced, -15.1 LUFS, peak -1.6 dB. Judge: 195 checked, 46 replaced. Long-video shots: 51 stock clips, 37 reused clips/shots, 22 photos, 32 AI pictures, 6 shown again; 11 topic-bank fallbacks (issue). 8 shots at 6:10-6:33 went unjudged (503s and a DNS failure) and 45 weak/rejected stayed. That led to the **no-silent-skips round** (Opus audit of 13 gaps, Sonnet fixes, Opus review, own fixes):
+   - `calllog.degrade(kind, detail)` collects every fallback; `metadata.json` has `"degraded"`, the end summary prints a "Degraded:" block.
+   - Judge: `TryEach` raises `AllModelsFailed(.daily)`; stops only when every model is out for the day; unjudged pictures are asked again at the end; rejected shots are replaced even after the judge stops; the reels have their own call budget (`judge.scoped("reels")`).
+   - `build_kit` (in `__main__.py`) is shared by a new run and `--from-package`: the same models, judge, director, reels, run log and failure handling; `avoid.json` is saved.
+   - The run stops (`RunStopped`) when no judge model answers, CLIP cannot load, or the voice would fall to Kokoro (`AUTOPILOT_ALLOW_KOKORO=1` allows it, logged as degraded). Reels start with the long video's voice.
+   - `Fallback` is per call: a failure moves only that call to the backup; a daily quota or 2 timeouts in a row leave the primary out for the run.
+   - Retries: fact and policy reviews once, the edit pass once, the director once, Groq alignment once (an aligner failure is `AlignerError`, not blamed on the voice), a failed voice chunk once after 30 s (not for SAFETY). The AI picture finder rests 60 s after two failures instead of turning off.
+   - Not done: failed picture downloads in `pick_clip`/`pick_image` are not counted.
 5. Two tests are weaker than they should be (second Opus review, not render-blocking): in `test_pictures.py` the reel-repeat crop check passes even when nothing repeats; `test_phrases_sharing_one_map_stay_one_shot` uses a map finder that returns a new file each call, so it cannot catch a map following itself. Tighten both.
 6. Still open from v2c: 42 km vs 43 km (check sources), avoid terms not saved for `_rerender`, double-counted AI calls in metadata. Owner items: real music, rotate the Modal token, NVIDIA key, Gemini limits in AI Studio, decide on `main`.
 

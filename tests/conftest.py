@@ -28,3 +28,26 @@ def no_motion(monkeypatch):
 def empty_call_log():
     """Each test starts with an empty model-call log (it is process-wide)."""
     calllog.LOG.clear()
+
+
+@pytest.fixture(autouse=True)
+def no_voice_waits(monkeypatch):
+    """A failed voice chunk waits 30 s before its second try: tests do not wait."""
+    from autopilot import voice
+    monkeypatch.setattr(voice, "_sleep", lambda s: None)
+
+
+class _Chain:
+    calls = 0
+
+
+@pytest.fixture
+def fake_kit(monkeypatch):
+    """main() and --from-package with no network: CLIP "available", model chains and the picture judge are fakes. Returns the fakes."""
+    import autopilot.__main__ as cli
+
+    fakes = {"llm": _Chain(), "writer": _Chain(), "judge": object(), "judge_made": []}
+    monkeypatch.setattr(cli.relevance, "status", lambda: {"available": True})
+    monkeypatch.setattr(cli, "build_models", lambda *a, **k: (fakes["llm"], fakes["writer"], []))
+    monkeypatch.setattr(cli, "_make_judge", lambda *a, **k: fakes["judge_made"].append(1) or fakes["judge"])
+    return fakes

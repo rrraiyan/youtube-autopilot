@@ -16,6 +16,7 @@ from urllib.parse import quote
 
 import httpx
 
+from autopilot import calllog
 from autopilot.images import CACHE_SECONDS, MIN_WIDTH, _text, _words
 from autopilot.research import get
 
@@ -78,4 +79,5 @@ def search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
             })
         return found
     except (httpx.HTTPError, KeyError, ValueError, TypeError, IndexError, OSError):
+        calllog.source_error("nasa")
         return []

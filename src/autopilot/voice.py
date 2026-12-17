@@ -142,7 +142,11 @@ class GeminiVoice:
         try:
             pcm = base64.b64decode(r.json()["candidates"][0]["content"]["parts"][0]["inlineData"]["data"])
         except (KeyError, IndexError, TypeError, ValueError):
-            raise VoiceError(f"{self.engine}: no audio in the answer") from None
+            try:  # 16 Dec: gemini-3.1-flash-tts-preview answered finishReason SAFETY to plain history narration
+                why = r.json()["candidates"][0].get("finishReason") or "none"
+            except Exception:
+                why = "unreadable"
+            raise VoiceError(f"{self.engine}: no audio in the answer (finishReason {why})") from None
         pcm = _strip_wav(pcm)
         if len(pcm) < SAMPLE_RATE or len(pcm) % 2:  # under half a second, or not whole 16-bit samples
             raise VoiceError(f"{self.engine}: bad audio ({len(pcm)} bytes)")

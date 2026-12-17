@@ -158,3 +158,22 @@ def test_llm_writer_puts_a_provider_before_the_gemini_writers():
     while hasattr(first, "primary"):
         first = first.primary
     assert first.model == "nvidia/nemotron-3-ultra-550b-a55b:free"
+
+
+def test_a_model_check_that_hit_a_network_error_is_asked_again(monkeypatch):
+    import autopilot.providers as pv
+    monkeypatch.setattr(pv, "BUSY_RETRY", 0)
+
+    class M:
+        role, model = "judge", "m"
+
+        def __init__(self):
+            self.n = 0
+
+        def ping(self, limit, jpeg=None):
+            self.n += 1
+            if self.n == 1:
+                raise OSError("[Errno 11001] getaddrinfo failed")
+
+    m = M()
+    assert pv.check_models([m], lambda _: None) == [True] and m.n == 2

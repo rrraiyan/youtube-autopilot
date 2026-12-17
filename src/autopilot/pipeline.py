@@ -115,6 +115,8 @@ def make_video(
     if issues:
         write_package(out_dir, script, sources, [], issues, calls())
         return out_dir, issues
+    write_package(out_dir, script, sources, [], [], calls())  # saved now: a voice or render failure later keeps the checked script
+    print("Checked script saved: re-render it with --from-package if a later step fails")
     avoid: dict[str, list[str]] = {}  # picture description -> things its words could wrongly bring up
     if director:  # one cheap-model call: better picture descriptions for the long video
         calllog.step("Pictures: the director describes a picture for every spoken phrase")
@@ -1060,6 +1062,18 @@ def _judge_shots(footage: _Footage, shots: list[Shot], judge: PictureJudge | Non
     return out
 
 
+def _outside(spans: list[tuple[float, float]], length: float, least: float = 0.5) -> list[tuple[float, float]]:
+    """The parts of 0..length that no span covers (each at least `least` seconds): where the reel's "Part N/M" tag may show."""
+    out, at = [], 0.0
+    for a, b in sorted(spans):
+        if a - at >= least:
+            out.append((at, a))
+        at = max(at, b)
+    if length - at >= least:
+        out.append((at, length))
+    return out
+
+
 def _check(stop: threading.Event | None) -> None:
     if stop is not None and stop.is_set():
         raise RuntimeError("the long video failed; the reels branch stopped")
@@ -1105,7 +1119,7 @@ def _render_reels(
         length = b - a
         overlays = [
             Overlay(0.0, shots[0].end, reel.hook, "title"),  # the hook over the first picture
-            Overlay(0.0, length, reel.label(), "label"),
+            *(Overlay(x, y, reel.label(), "label") for x, y in _outside([(s.start, s.end) for s in shots if s.kind == "data"], length)),
             Overlay(max(0.0, length - CLIFFHANGER_SECONDS), length, reel.cliffhanger, "card"),
         ]
         name = f"reel_{n + 1}.mp4"

@@ -169,7 +169,9 @@ def check_models(models: list, say=print, jpeg: bytes | None = None, timeout: fl
 
     def one(m):
         ok, text = once(m)
-        if not ok and ("503" in text or "high demand" in text.lower()):  # a moment of high demand often passes in seconds
+        low = text.lower()
+        # a moment of high demand, or of no network (17 Dec: a DNS failure knocked out both Gemini picture models), often passes in seconds
+        if not ok and ("503" in text or "high demand" in low or "errno" in low or "getaddrinfo" in low or "connect" in low):
             time.sleep(BUSY_RETRY)
             ok, again = once(m)
             text = f"{again} (on the second try; first: {text})" if ok else f"{again} (also on a second try)"

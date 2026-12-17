@@ -159,6 +159,39 @@ def _why(e: Exception) -> str:
     return " ".join(str(e).split())[:120] or type(e).__name__
 
 
+class TryEach:
+    """Every call goes to the first model; when it fails, the same call goes to the next, and so on. A model whose daily
+    quota is used up is left out for the rest of the run; a passing failure (a 503) is not. Raises only when every model failed."""
+
+    def __init__(self, models: list):
+        self.models = list(models)
+        self.model = "+".join(getattr(m, "model", type(m).__name__) for m in self.models)
+
+    @property
+    def calls(self) -> int:
+        return sum(getattr(m, "calls", 0) for m in self.models)
+
+    def _ask(self, how):
+        errors = []
+        for m in list(self.models):
+            try:
+                return how(m)
+            except Exception as e:
+                errors.append(f"{getattr(m, 'model', type(m).__name__)}: {_why(e)}")
+                if "daily" in str(e).lower() and len(self.models) > 1:
+                    self.models.remove(m)
+                    calllog.LOG.note(f"{getattr(m, 'model', 'model')} left out for the rest of the run: its daily quota is used up")
+                elif m is not self.models[-1]:
+                    calllog.LOG.note(f"{getattr(m, 'model', 'model')} failed ({_why(e)}); the next model answers this call")
+        raise RuntimeError("every model failed: " + "; ".join(errors))
+
+    def complete(self, prompt: str) -> str:
+        return self._ask(lambda m: m.complete(prompt))
+
+    def complete_images(self, prompt: str, jpegs: list[bytes]) -> str:
+        return self._ask(lambda m: m.complete_images(prompt, jpegs))
+
+
 class Fallback:
     """Asks the primary model; after its first failure, asks only the backup for the rest of the run (and says so)."""
 

@@ -116,3 +116,28 @@ def test_per_minute_429_is_still_retried():
 
     assert make(handler, waits).complete("hi") == "hello"
     assert waits == [5, 15]
+
+
+def test_try_each_sends_a_failed_call_to_the_next_model_and_drops_a_used_up_one():
+    from autopilot.llm import TryEach
+
+    class M:
+        def __init__(self, name, errors):
+            self.model, self.errors, self.asked = name, list(errors), 0
+
+        def complete_images(self, prompt, jpegs):
+            self.asked += 1
+            e = self.errors.pop(0) if self.errors else None
+            if e:
+                raise RuntimeError(e)
+            return self.model
+
+    a, b = M("a", ["status 503", "status 429: the daily quota is used up"]), M("b", [])
+    t = TryEach([a, b])
+    assert t.complete_images("p", []) == "b"  # a 503 on a: b answers the same call
+    assert t.complete_images("p", []) == "b"  # a's daily quota: a is left out
+    assert t.complete_images("p", []) == "b" and a.asked == 2
+    dead = TryEach([M("x", ["503"])])
+    import pytest
+    with pytest.raises(RuntimeError, match="every model failed"):
+        dead.complete_images("p", [])

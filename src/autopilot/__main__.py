@@ -14,8 +14,8 @@ from autopilot.images import search as search_images
 from autopilot.maps import map_clip
 from autopilot.models import Clip
 from autopilot.judge import PictureJudge
-from autopilot.providers import build_models, check_models, openrouter_vision
-from autopilot.llm import GeminiLLM, tiny_jpeg
+from autopilot.providers import OPENROUTER_VISION_BACKUP, build_models, check_models, openrouter_vision
+from autopilot.llm import GeminiLLM, TryEach, tiny_jpeg
 from autopilot.package import slugify
 from autopilot.pipeline import load_package, make_video, music_track, render_package
 from autopilot.profile import Profile, load_profile
@@ -147,18 +147,18 @@ def _names(env, var: str, default: str, *old: str) -> list[str]:
 
 
 def _make_judge(key: str, cheap_names: list[str], env=os.environ) -> PictureJudge | None:
-    """A picture judge on the first cheap model that answers a tiny picture; None (the normal picture check only) when none does.
-    The OpenRouter vision model is asked only when no Gemini model answers (its free tier allows 50 calls a day in all)."""
+    """A picture judge on every vision model that answers a tiny picture, in order: the Gemini cheap models, then the OpenRouter
+    ones (Nemotron VL, Gemma 4 31B; 50 free calls a day between them). Each judge call goes to the first; when it fails, the
+    same call goes to the next (17 Dec: a 503 used to leave a batch unjudged). None (the normal check only) when none answers."""
     models = [GeminiLLM(key, m, role="judge", timeout=60) for m in cheap_names]
-    answered = check_models(models, jpeg=tiny_jpeg())
-    for m, ok in zip(models, answered):
-        if ok:
-            return PictureJudge(m)
-    backup = openrouter_vision(env)
-    if backup is not None and check_models([backup], jpeg=tiny_jpeg())[0]:
-        return PictureJudge(backup, max_calls=OPENROUTER_JUDGE_CALLS)
-    print("Pictures use the normal check only: no model answered a picture check")
-    return None
+    models += [m for m in (openrouter_vision(env), openrouter_vision(env, model=OPENROUTER_VISION_BACKUP)) if m is not None]
+    alive = [m for m, ok in zip(models, check_models(models, jpeg=tiny_jpeg())) if ok]
+    if not alive:
+        print("Pictures use the normal check only: no model answered a picture check")
+        return None
+    only_openrouter = all(getattr(m, "provider", None) is not None and getattr(m.provider, "name", "") == "openrouter" for m in alive)
+    print(f"Picture judge: {' then '.join(m.model for m in alive)}")
+    return PictureJudge(TryEach(alive), **({"max_calls": OPENROUTER_JUDGE_CALLS} if only_openrouter else {}))
 
 
 def main(argv: list[str] | None = None) -> int:

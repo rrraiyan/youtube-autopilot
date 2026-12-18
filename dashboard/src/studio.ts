@@ -23,22 +23,26 @@ export async function handleStudio(request: Request, env: Env, who: string): Pro
   const msg = url.searchParams.get("msg") ?? "";
   if (url.pathname === "/" && request.method === "GET") return needsYou(env, msg);
   if (url.pathname === "/library" && request.method === "GET") return library(env, msg);
-  if (url.pathname === "/new" && request.method === "GET") return newPage(msg, url.searchParams.get("kind") ?? "sitcom");
+  if (url.pathname === "/new" && request.method === "GET") return newPage(env, msg, url.searchParams.get("kind") ?? "story", url.searchParams.get("show") ?? "");
   if (url.pathname === "/new" && request.method === "POST") return start(request, env, who);
   return null;
 }
 
 // ---------- New ----------
 
-function newPage(msg: string, kind: string): Response {
+async function newPage(env: Env, msg: string, kind: string, show: string): Promise<Response> {
+  const shows = (await env.DB.prepare("SELECT slug, name, genre FROM shows WHERE status = 'ready' ORDER BY genre, name").all<any>()).results;
   const opt = (k: string, title: string, line: string) =>
     `<label><input type="radio" name="kind" value="${k}"${kind === k ? " checked" : ""}><div class="card"><b>${title}</b>${line}</div></label>`;
+  const choices = shows.map((x) => `<option value="${esc(x.slug)}"${x.slug === show ? " selected" : ""}>${esc(x.name)} (${esc(x.genre)})</option>`).join("")
+    || `<option value="bangla-comedy">Bangla comedy</option>`;
   return page("Start something", "/new", `<form method="post" action="/new">
-    <div class="choose">${opt("sitcom", "Sitcom", "Bangla daily-life comedy. Claude writes it, the panel judges it, then voices and video.")}
+    <div class="choose">${opt("story", "Episode", "A new episode of one of your shows: written, judged, checked, voiced and animated.")}
     ${opt("explainer", "Explainer", "A topic for Raiyan's explainer engine: research, script, pictures, video.")}</div>
-    <label>The idea, in a few words or a few lines<textarea name="brief" rows="5" required maxlength="2000" placeholder="Sitcom: Abbu fights the landlord over the water bill, Samira films it for TikTok.&#10;Explainer: first line is the topic, anything below is a note."></textarea></label>
+    <label>Show (for an episode)<select name="show">${choices}</select></label>
+    <label>The idea, in a few words or a few lines<textarea name="brief" rows="5" required maxlength="2000" placeholder="Episode: Abbu fights the landlord over the water bill, Samira films it for TikTok.&#10;Explainer: first line is the topic, anything below is a note."></textarea></label>
     <button class="big">Start</button></form>
-    <p class="muted" style="text-align:center">It shows up under Needs you while it runs, and waits there for your approval at the end.</p>`, msg);
+    <p class="muted" style="text-align:center">Want a whole new series? <a href="/shows/new">Create a show</a> (comedy, horror, thriller, psychological, drama).</p>`, msg);
 }
 
 async function start(request: Request, env: Env, who: string): Promise<Response> {
@@ -51,14 +55,17 @@ async function start(request: Request, env: Env, who: string): Promise<Response>
   const kind = String(f.get("kind") ?? "");
   const brief = String(f.get("brief") ?? "").trim().slice(0, 2000);
   if (!brief) return redirect(`/new?kind=${encodeURIComponent(kind)}`, "Write the idea first.");
-  if (kind === "sitcom") {
+  if (kind === "sitcom" || kind === "story") {
+    const show = String(f.get("show") ?? "bangla-comedy");
+    const known = show === "bangla-comedy" || (await env.DB.prepare("SELECT 1 FROM shows WHERE slug = ? AND status = 'ready'").bind(show).first());
+    if (!known) return redirect("/new", "That show is not ready yet.");
     const d = new Date();
     const id = `s${d.toISOString().slice(2, 19).replace(/[-:T]/g, "").replace(/^(\d{6})(\d{6})$/, "$1-$2")}`;
     const t = now();
     await env.DB.prepare(
       `INSERT INTO episodes (id, series, title, stage, status, detail, brief, created_by, created_at, updated_at)
-       VALUES (?, 'bangla-comedy', ?, 'script', 'queued', 'Waiting for the writers'' room on the PC.', ?, ?, ?, ?)`,
-    ).bind(id, brief.split("\n")[0].slice(0, 80), brief, by(who), t, t).run();
+       VALUES (?, ?, ?, 'script', 'queued', 'Waiting for the writers'' room on the PC.', ?, ?, ?, ?)`,
+    ).bind(id, show, brief.split("\n")[0].slice(0, 80), brief, by(who), t, t).run();
     await env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('episode', ?, 'note', '', 'queued', ?, ?)")
       .bind(id, `started by ${by(who)}`, t).run();
     return redirect(`/episodes/${id}`, "Started. The writers' room picks it up within a minute.");
@@ -77,13 +84,13 @@ async function start(request: Request, env: Env, who: string): Promise<Response>
     const result = await dispatch(env, settings.github_ref, id);
     return redirect("/", result.ok ? "Explainer started." : `Explainer queued first in line. ${result.message}`);
   }
-  return redirect("/new", "Pick Sitcom or Explainer.");
+  return redirect("/new", "Pick Episode or Explainer.");
 }
 
 // ---------- Needs you ----------
 
 const episodeCard = (e: EpisodeRow, actions: string) => `<div class="card"><a href="/episodes/${encodeURIComponent(e.id)}"><b>${esc(e.title || e.id)}</b></a>
-  <span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span><br><small class="muted">Sitcom · ${esc(e.detail)}</small>${actions}</div>`;
+  <span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span><br><small class="muted">${esc(e.series || "episode")} · ${esc(e.detail)}</small>${actions}</div>`;
 
 async function needsYou(env: Env, msg: string): Promise<Response> {
   const [mine, running, making] = await env.DB.batch([
@@ -109,11 +116,11 @@ async function needsYou(env: Env, msg: string): Promise<Response> {
 
 async function library(env: Env, msg: string): Promise<Response> {
   const [eps, vids] = await env.DB.batch([
-    env.DB.prepare("SELECT id, title, status, stage, updated_at FROM episodes ORDER BY updated_at DESC LIMIT 100"),
+    env.DB.prepare("SELECT id, title, status, stage, series, updated_at FROM episodes ORDER BY updated_at DESC LIMIT 100"),
     env.DB.prepare("SELECT id, slug, status, metadata, updated_at FROM videos ORDER BY id DESC LIMIT 100"),
   ]);
   const items = [
-    ...(eps.results as any[]).map((e) => ({ at: String(e.updated_at), html: `<a href="/episodes/${encodeURIComponent(e.id)}"><b>${esc(e.title || e.id)}</b></a> <small class="muted">Sitcom</small> <span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span>` })),
+    ...(eps.results as any[]).map((e) => ({ at: String(e.updated_at), html: `<a href="/episodes/${encodeURIComponent(e.id)}"><b>${esc(e.title || e.id)}</b></a> <small class="muted">${esc(e.series || "Episode")}</small> <span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span>` })),
     ...(vids.results as any[]).map((v) => {
       let title = v.slug || `Video ${v.id}`;
       try { title = JSON.parse(v.metadata).title || title; } catch { /* keep slug */ }

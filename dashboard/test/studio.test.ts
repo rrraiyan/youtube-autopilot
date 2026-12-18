@@ -17,7 +17,7 @@ beforeEach(async () => {
 describe("New", () => {
   it("offers both shows", async () => {
     const html = await get("/new");
-    expect(html).toContain('value="sitcom"');
+    expect(html).toContain(`value="story"`);
     expect(html).toContain('value="explainer"');
   });
 

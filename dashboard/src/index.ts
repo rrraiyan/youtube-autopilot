@@ -5,11 +5,14 @@ import { handlePages } from "./pages";
 import { handleJoin, handleLogin } from "./password";
 import { handleTeam } from "./team";
 import { handleStudio } from "./studio";
+import { handleShowPages, handleShowsApi } from "./shows";
 import { handleEpisodePages, handleEpisodesApi } from "./episodes";
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const showsApi = await handleShowsApi(request, env);
+    if (showsApi) return showsApi;
     const episodesApi = await handleEpisodesApi(request, env);
     if (episodesApi) return episodesApi;
     if (url.pathname.startsWith("/api/")) return handleApi(request, env);
@@ -19,6 +22,6 @@ export default {
     if (login) return login;
     const who = await requireOwner(request, env);
     if (who instanceof Response) return who;
-    return (await handleStudio(request, env, who)) ?? (await handleTeam(request, env, who)) ?? (await handleEpisodePages(request, env, who)) ?? handlePages(request, env);
+    return (await handleShowPages(request, env, who)) ?? (await handleStudio(request, env, who)) ?? (await handleTeam(request, env, who)) ?? (await handleEpisodePages(request, env, who)) ?? handlePages(request, env);
   },
 };

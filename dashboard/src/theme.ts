@@ -122,6 +122,12 @@ pre{white-space:pre-wrap;font:12.5px/1.5 ui-monospace,Consolas,monospace;backgro
 .choose input:focus-visible+.card{outline:2px dashed var(--red);outline-offset:4px}
 .row{display:flex;flex-wrap:wrap;align-items:center;gap:0 10px}.row form{margin:0}
 .big{width:100%;font-size:14px;padding:15px;background:var(--red);color:var(--paper)}
+.shelfgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+.showcard{display:flex;flex-direction:column;align-items:center;gap:6px;margin:0;text-align:center;color:var(--ink);text-decoration:none;min-height:120px;justify-content:center}
+.showcard img{height:150px;max-width:100%;object-fit:contain}.showcard.add{border-style:dashed;outline-style:dashed;color:var(--soft)}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:12px}.gallery.wide{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+.gallery figure{margin:0;text-align:center;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--soft)}
+.gallery img{width:100%;height:200px;object-fit:contain;border-bottom:1px solid var(--ink)}.gallery.wide img{height:auto;object-fit:cover;border:var(--line)}
 .foot{margin-top:48px;text-align:center;font-size:12px;letter-spacing:.3em;text-transform:uppercase;color:var(--soft)}
 .foot::before{content:"";display:block;height:22px;margin-bottom:8px;background:${vine} repeat-x center/64px 22px}
 .gate{max-width:380px;margin:0 auto}
@@ -134,7 +140,7 @@ body{background:radial-gradient(circle at 1px 1px,rgba(236,223,196,.13) .8px,tra
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 `;
 
-const NAV: [string, string][] = [["/new", "✦ New"], ["/", "Needs you"], ["/library", "Library"], ["/team", "Team"], ["/settings", "Settings"]];
+const NAV: [string, string][] = [["/new", "✦ New"], ["/", "Needs you"], ["/shows", "Shows"], ["/library", "Library"], ["/team", "Team"], ["/settings", "Settings"]];
 const LIBRARY = ["/library", "/episodes", "/videos", "/topics", "/comments"];
 
 /** Masthead and menu; `path` marks the current section. */
@@ -147,7 +153,7 @@ export function masthead(path = ""): string {
 /** The row of shelves inside Library. */
 export function libraryTabs(path: string): string {
   if (path === "/settings") return "";
-  const tabs: [string, string][] = [["/library", "Everything"], ["/episodes", "Sitcom"], ["/videos", "Explainers"], ["/topics", "Explainer topics"], ["/comments", "Comments"]];
+  const tabs: [string, string][] = [["/library", "Everything"], ["/episodes", "Episodes"], ["/videos", "Explainers"], ["/topics", "Explainer topics"], ["/comments", "Comments"]];
   return `<div class="shelf">${tabs.map(([h, l]) => `<a href="${h}"${h === path ? ' class="on"' : ""}>${l}</a>`).join("")}</div>`;
 }
 

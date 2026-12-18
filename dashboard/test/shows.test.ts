@@ -1,0 +1,69 @@
+import { env } from "cloudflare:workers";
+import { beforeEach, describe, expect, it } from "vitest";
+import worker from "../src/index";
+import { slugify } from "../src/shows";
+
+const L = "http://localhost";
+const owner: any = { ...env, DEV_NO_AUTH: "1" };
+const get = async (p: string) => (await worker.fetch(new Request(`${L}${p}`), owner)).text();
+const post = (p: string, data: Record<string, string>) =>
+  worker.fetch(new Request(`${L}${p}`, { method: "POST", headers: { Origin: L }, body: new URLSearchParams(data) }), owner);
+const engine = (p: string, body?: unknown, token = "engine-secret-token") =>
+  worker.fetch(new Request(`${L}${p}`, { method: body === undefined ? "GET" : "POST", headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }), env);
+const PIC = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
+
+beforeEach(async () => {
+  await env.DB.prepare("DELETE FROM shows").run();
+  await env.DB.prepare("DELETE FROM show_media").run();
+  await env.DB.prepare("DELETE FROM episodes").run();
+});
+
+describe("shows", () => {
+  it("lists a folder per genre and Raiyan's explainers", async () => {
+    const html = await get("/shows");
+    for (const g of ["Comedy", "Horror", "Thriller", "Psychological", "Drama", "Explainers"]) expect(html).toContain(g);
+    expect(html).toContain("/topics");
+  });
+
+  it("creates a show queued for the PC with everything the owner wrote", async () => {
+    const res = await post("/shows/new", { name: "Night Guard!", genre: "horror", language: "english", premise: "A guard hears machines.", characters: "Rafi, guard" });
+    expect(res.headers.get("location")).toContain("/shows/night-guard");
+    const s: any = await env.DB.prepare("SELECT * FROM shows").first();
+    expect([s.slug, s.genre, s.language, s.status, s.characters]).toEqual(["night-guard", "horror", "english", "queued", "Rafi, guard"]);
+    await post("/shows/new", { name: "Night Guard", genre: "horror", premise: "again" });
+    expect((await env.DB.prepare("SELECT slug FROM shows WHERE premise = 'again'").first<any>()).slug).toBe("night-guard-2");
+    expect(((await (await engine("/api/shows")).json()) as any).shows.length).toBe(2);
+  });
+
+  it("refuses a show without a name, story or real genre", async () => {
+    await post("/shows/new", { name: "", genre: "horror", premise: "x" });
+    await post("/shows/new", { name: "x", genre: "opera", premise: "x" });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM shows").first<any>()).n).toBe(0);
+  });
+
+  it("engine updates status and sends pictures that the show page shows", async () => {
+    await post("/shows/new", { name: "Night Guard", genre: "horror", premise: "p" });
+    expect((await engine("/api/shows/night-guard", { status: "ready", detail: "done" })).status).toBe(200);
+    expect((await engine("/api/shows/night-guard/media", { kind: "character", name: "rafi", data: PIC })).status).toBe(200);
+    expect((await engine("/api/shows/night-guard/media", { kind: "character", name: "x", data: "javascript:alert(1)" })).status).toBe(400);
+    expect((await engine("/api/shows/night-guard", { status: "dancing" })).status).toBe(400);
+    expect((await engine("/api/shows/night-guard", { status: "ready" }, "wrong")).status).toBe(401);
+    const html = await get("/shows/night-guard");
+    expect(html).toContain(PIC);
+    expect(html).toContain("Start episode");
+  });
+
+  it("an episode of a ready show is queued under that show; unready shows are refused", async () => {
+    await engine("/api/shows/night-guard", { name: "Night Guard", genre: "horror", status: "ready" });
+    await engine("/api/shows/later", { name: "Later", genre: "drama", status: "painting" });
+    await post("/new", { kind: "story", show: "night-guard", brief: "The machines start at 2am" });
+    await post("/new", { kind: "story", show: "later", brief: "x" });
+    const rows = (await env.DB.prepare("SELECT series FROM episodes").all<any>()).results;
+    expect(rows.map((r) => r.series)).toEqual(["night-guard"]);
+  });
+
+  it("slugs are plain", () => {
+    expect(slugify("সাতটার Meeting: Part 2!")).toBe("meeting-part-2");
+    expect(slugify("!!!")).toBe("show");
+  });
+});

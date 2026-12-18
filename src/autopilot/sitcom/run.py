@@ -116,7 +116,7 @@ class Runner:
             title = json.loads(self.episode.read_text(encoding="utf-8")).get("title", "")
         except (OSError, ValueError):
             title = ""
-        self.dash.report(self.out.name, title=title, series=self.episode.parent.parent.name,
+        self.dash.report(self.out.name, title=title, series=Path(CAST).parent.name,
                          episode_file=self.episode.as_posix())
         self.log("run started")
         if not self.prepare_step() or not self.voices_step():

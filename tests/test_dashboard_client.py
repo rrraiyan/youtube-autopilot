@@ -69,3 +69,57 @@ def test_watch_starts_a_fresh_run_for_a_rerun(tmp_path, monkeypatch):
     d.watch(d.Dashboard("https://dash.example", "tok", opener=fake), start=lambda cmd, **k: started.append(cmd), once=True)
     assert len(started) == 1 and started[0][-1] == str(Path("out/ep01-v4-r3"))
     assert any(c[2] and c[2].get("rerun_taken") for c in fake.calls)
+
+
+class FakeRun:
+    def __init__(self, room_out: dict | None, code=0):
+        self.room_out, self.code, self.cmds = room_out, code, []
+
+    def __call__(self, cmd, **kw):
+        self.cmds.append(cmd)
+        if self.room_out is not None:
+            room = Path(cmd[cmd.index("--out") + 1])
+            (room / "script.json").write_text(json.dumps(self.room_out), encoding="utf-8")
+        class R: returncode = self.code
+        return R()
+
+
+class StubRunner:
+    ran = False
+
+    def main(self):
+        StubRunner.ran = True
+        return 0
+
+
+def test_watch_picks_up_a_new_story(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    fake = FakeOpen({"episodes": [{"id": "s1", "status": "queued", "brief": "idea", "rerun": 0}]})
+    started = []
+    d.watch(d.Dashboard("https://dash.example", "tok", opener=fake), start=lambda cmd, **k: started.append(cmd), once=True)
+    assert started[0][-2:] == ["story", "s1"]
+    assert fake.calls[-1][2]["status"] == "running"
+
+
+def test_story_writes_then_runs(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    fake = FakeOpen({"brief": "Abbu vs the landlord"})
+    run = FakeRun({"title": "T", "scenes": [], "flags": []})
+    assert d.story(d.Dashboard("https://dash.example", "tok", opener=fake), "s1", run=run, runner=StubRunner()) == 0
+    assert "--brief" in run.cmds[0] and "Abbu vs the landlord" in run.cmds[0]
+    assert StubRunner.ran and Path("out/s1/episode.json").exists()
+
+
+def test_story_stops_for_sign_off_when_flagged(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    fake = FakeOpen({"brief": "x"})
+    run = FakeRun({"title": "T", "scenes": [], "flags": ["religion"]})
+    assert d.story(d.Dashboard("https://dash.example", "tok", opener=fake), "s1", run=run, runner=StubRunner()) == 1
+    assert fake.calls[-1][2]["status"] == "stopped"
+
+
+def test_story_reports_a_failed_room(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    fake = FakeOpen({"brief": "x"})
+    assert d.story(d.Dashboard("https://dash.example", "tok", opener=fake), "s1", run=FakeRun(None, code=1)) == 1
+    assert fake.calls[-1][2]["status"] == "failed"

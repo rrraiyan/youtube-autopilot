@@ -5,7 +5,8 @@ Settings, read from the environment or the project's .env file (never printed):
     DASHBOARD_ENGINE_TOKEN  the dashboard's ENGINE_TOKEN secret
 Without them every call does nothing, so runs work the same with or without a dashboard.
 
-    python -m autopilot.sitcom.dashboard watch     # on the PC: start reruns asked for on the dashboard
+    python -m autopilot.sitcom.dashboard watch       # on the PC: start new stories and reruns asked for there
+    python -m autopilot.sitcom.dashboard story <id>  # one new story: writers' room, then the usual run
 """
 import json
 import os
@@ -79,10 +80,56 @@ class Dashboard:
         return (self._call("/api/episodes") or {}).get("episodes", [])
 
 
-def watch(dash: Dashboard, every: int = 300, sleep=time.sleep, start=subprocess.Popen, once: bool = False):
-    """Starts a fresh run for each rerun asked for on the dashboard, into out/<id>-r<n>."""
+BIBLE = "series/bangla-comedy/bible.md"
+
+
+def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None) -> int:
+    """A story started from the dashboard's New page: the writers' room writes it from the idea, then the run goes on."""
+    info = dash._call(f"/api/episodes/{run_id}") or {}
+    brief = info.get("brief", "")
+    if not brief:
+        dash.report(run_id, status="failed", detail="No idea was saved with this story.")
+        return 1
+    out = Path("out", run_id)
+    room = out / "room"
+    room.mkdir(parents=True, exist_ok=True)
+    dash.report(run_id, stage="script", status="running", detail="The writers' room is writing and judging the script.",
+                log_append="writers' room: started")
+    with (out / "room.log").open("a", encoding="utf-8") as log:
+        r = run([sys.executable, "-m", "autopilot.writers_room", "write", "--bible", BIBLE, "--brief", brief,
+                 "--out", str(room), "--name", "script"], stdout=log, stderr=subprocess.STDOUT)
+    script = room / "script.json"
+    if r.returncode != 0 or not script.exists():
+        tail = (out / "room.log").read_text(encoding="utf-8")[-600:]
+        stop = "not signed in" if "Not logged in" in tail else "failed"
+        dash.report(run_id, status="failed", detail=f"The writers' room {stop}; see the log.", log_append=tail)
+        return 1
+    ep = json.loads(script.read_text(encoding="utf-8"))
+    panel = (room / "script.md").read_text(encoding="utf-8") if (room / "script.md").exists() else ""
+    if ep.get("flags"):
+        dash.report(run_id, stage="script", status="stopped", title=ep.get("title"),
+                    detail="The script touches religion or a group of people: it waits for your sign-off before voicing.",
+                    logic_report=panel, log_append="writers' room: needs the owner's sign-off: " + ", ".join(ep["flags"]))
+        return 1
+    episode = out / "episode.json"
+    episode.write_text(json.dumps(ep, ensure_ascii=False, indent=1), encoding="utf-8")
+    dash.report(run_id, stage="logic", status="running", title=ep.get("title"), episode_file=episode.as_posix(),
+                log_append="writers' room: script ready")
+    if runner is None:
+        from autopilot.sitcom.run import Runner
+        runner = Runner(episode, out, [], dashboard=dash)
+    return runner.main()
+
+
+def watch(dash: Dashboard, every: int = 60, sleep=time.sleep, start=subprocess.Popen, once: bool = False):
+    """Starts each new story and each rerun asked for on the dashboard, in the background."""
     while True:
         for e in dash.episodes():
+            if e.get("status") == "queued" and e.get("brief"):
+                dash.report(e["id"], status="running", detail="Picked up by the PC.")
+                start([sys.executable, "-m", "autopilot.sitcom.dashboard", "story", e["id"]],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                continue
             if not e.get("rerun") or not e.get("episode_file"):
                 continue
             base = re.sub(r"-r\d+$", "", e["id"])
@@ -100,9 +147,12 @@ def watch(dash: Dashboard, every: int = 300, sleep=time.sleep, start=subprocess.
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] != ["watch"]:
-        sys.exit(__doc__)
     d = Dashboard()
     if not d.on:
         sys.exit("DASHBOARD_URL and DASHBOARD_ENGINE_TOKEN are not set")
-    watch(d)
+    if sys.argv[1:] == ["watch"]:
+        watch(d)
+    elif len(sys.argv) == 3 and sys.argv[1] == "story" and re.fullmatch(r"[A-Za-z0-9._-]{1,80}", sys.argv[2]):
+        sys.exit(story(d, sys.argv[2]))
+    else:
+        sys.exit(__doc__)

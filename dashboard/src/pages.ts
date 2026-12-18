@@ -1,17 +1,19 @@
 import { decide, Env, getSettings, now, setSetting } from "./db";
 import { dispatch } from "./github";
 import { deleteKeys, signedUrl } from "./store";
-import { CSP, FOOT, masthead, THEME_CSS } from "./theme";
+import { CSP, FOOT, libraryTabs, masthead, THEME_CSS } from "./theme";
 
 const PROFILES = ["geography", "history", "science"];
 
 export const esc = (v: unknown): string =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
+const SHELF: Record<string, string> = { Videos: "/videos", Topics: "/topics", Comments: "/comments", Settings: "/settings" };
+
 function layout(title: string, body: string, msg = ""): Response {
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${THEME_CSS}</style></head><body>
-${masthead("")}
-${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h1>${esc(title)}</h1>${body}${FOOT}</body></html>`;
+${masthead(SHELF[title] ?? "")}
+${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h1>${esc(title)}</h1>${SHELF[title] ? libraryTabs(SHELF[title]) : ""}${body}${FOOT}</body></html>`;
   return new Response(html, {
     headers: {
       "content-type": "text/html; charset=utf-8",
@@ -132,6 +134,11 @@ export async function handlePages(request: Request, env: Env): Promise<Response>
 // ---------- Needs attention ----------
 
 async function home(env: Env, msg: string): Promise<Response> {
+  return layout("Needs attention", await attentionCards(env), msg);
+}
+
+/** The explainer side of "needs you": videos to check, stuck replies, failed jobs. */
+export async function attentionCards(env: Env): Promise<string> {
   const db = env.DB;
   const settings = await getSettings(env);
   const [attn, waiting, replies, runs, approved] = await db.batch([
@@ -147,7 +154,7 @@ async function home(env: Env, msg: string): Promise<Response> {
     body += card(`<a href="/videos/${v.id}">${esc(videoTitle(v))}</a> <small>needs attention</small><ul>${issueList(v.issues)}</ul>`);
   }
   for (const v of waiting.results as unknown as VideoRow[]) {
-    body += card(`<a href="/videos/${v.id}">${esc(videoTitle(v))}</a> <small>waiting for your approval</small>`);
+    body += card(`<a href="/videos/${v.id}">${esc(videoTitle(v))}</a> <small>waiting for your approval</small><br>${button(`/videos/${v.id}/approve`, "Approve")}<a href="/videos/${v.id}">Watch first</a>`);
   }
   for (const c of replies.results as any[]) {
     const label =
@@ -166,7 +173,7 @@ async function home(env: Env, msg: string): Promise<Response> {
   if (settings.topic_mode === "manual" && (approved.results[0] as { n: number }).n === 0) {
     body += card(`No topic chosen for this week. <a href="/topics">Pick one</a>.`);
   }
-  return layout("Needs attention", body || "<p>Nothing needs you right now.</p>", msg);
+  return body || "<p>Nothing needs you right now.</p>";
 }
 
 // ---------- Videos ----------

@@ -4,15 +4,15 @@
 import { requireEngine } from "./auth";
 import { Env, now } from "./db";
 import { esc } from "./pages";
-import { CSP, FOOT, masthead, THEME_CSS } from "./theme";
+import { CSP, FOOT, libraryTabs, masthead, THEME_CSS } from "./theme";
 
 export const STAGES = ["script", "logic", "voices", "render", "done"];
-export const STATUSES = ["running", "waiting", "stopped", "failed", "awaiting_approval", "approved", "rejected"];
+export const STATUSES = ["queued", "running", "waiting", "stopped", "failed", "awaiting_approval", "approved", "rejected"];
 const LOG_KEEP = 20_000; // characters of log kept per episode
 const ID = /^[A-Za-z0-9._-]{1,80}$/;
 
 export interface EpisodeRow {
-  id: string; series: string; title: string; episode_file: string; stage: string; status: string; detail: string;
+  id: string; brief?: string; created_by?: string; series: string; title: string; episode_file: string; stage: string; status: string; detail: string;
   log: string; logic_report: string; video_url: string; rerun: number; note: string; created_at: string; updated_at: string;
 }
 
@@ -29,12 +29,12 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
   if (denied) return denied;
   const id = m[1] ? decodeURIComponent(m[1]) : "";
   if (request.method === "GET" && !id) {
-    const rows = await env.DB.prepare("SELECT id, episode_file, stage, status, rerun FROM episodes ORDER BY updated_at DESC").all();
+    const rows = await env.DB.prepare("SELECT id, episode_file, stage, status, rerun, brief FROM episodes ORDER BY updated_at DESC").all();
     return json({ episodes: rows.results });
   }
   if (!ID.test(id)) return json({ error: "bad episode id" }, 400);
   if (request.method === "GET") {
-    const row = await env.DB.prepare("SELECT id, episode_file, stage, status, rerun FROM episodes WHERE id = ?").bind(id).first();
+    const row = await env.DB.prepare("SELECT id, episode_file, stage, status, rerun, brief FROM episodes WHERE id = ?").bind(id).first();
     return row ? json(row) : json({ error: "not found" }, 404);
   }
   if (request.method !== "POST") return json({ error: "not found" }, 404);
@@ -94,12 +94,12 @@ const redirect = (path: string, msg = ""): Response =>
 const button = (action: string, label: string): string =>
   `<form method="post" action="${esc(action)}" style="display:inline"><button>${esc(label)}</button></form>`;
 
-const STATUS_WORDS: Record<string, string> = {
-  running: "Running", waiting: "Waiting (will carry on by itself)", stopped: "Stopped, needs you", failed: "Failed",
+export const STATUS_WORDS: Record<string, string> = {
+  queued: "Queued, starts within a minute", running: "Running", waiting: "Waiting (will carry on by itself)", stopped: "Stopped, needs you", failed: "Failed",
   awaiting_approval: "Ready for your approval", approved: "Approved", rejected: "Rejected",
 };
 
-const steps = (stage: string): string => {
+export const steps = (stage: string): string => {
   const at = STAGES.indexOf(stage);
   const names = ["Script", "Logic check", "Voices", "Video", "Done"];
   return `<div class="steps">${STAGES.map((s, i) => `<span class="${i < at ? "past" : i === at ? "now" : ""}">${names[i]}</span>`).join("")}</div>`;
@@ -125,7 +125,7 @@ async function list(env: Env, msg: string): Promise<Response> {
   const cards = rows.map((e) => `<div class="card"><a href="/episodes/${encodeURIComponent(e.id)}"><b>${esc(e.title || e.id)}</b></a>
     <small class="muted">${esc(e.series)} · ${esc(e.id)}</small><br>${esc(STATUS_WORDS[e.status] ?? e.status)}${e.rerun ? " · rerun asked" : ""}
     ${steps(e.stage)}<small class="muted">${esc(e.detail)}</small></div>`).join("");
-  return layout("Episodes", cards || `<p class="muted">No episodes yet. They appear here as soon as a run starts.</p>`, msg);
+  return layout("Sitcom episodes", libraryTabs("/episodes") + (cards || `<p class="muted">No episodes yet. Start one from <a href="/new">New</a>.</p>`), msg, "/library");
 }
 
 async function page(env: Env, id: string, msg: string): Promise<Response> {
@@ -136,6 +136,7 @@ async function page(env: Env, id: string, msg: string): Promise<Response> {
   const decide = ["approved", "rejected"].includes(e.status) ? "" : button(`${base}/approve`, "Approve") + button(`${base}/reject`, "Reject");
   const body = `<p style="text-align:center"><span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span> <small class="muted">updated ${esc(e.updated_at.slice(0, 16).replace("T", " "))} UTC</small></p>
     ${steps(e.stage)}<p>${esc(e.detail)}</p>${video}
+    ${e.brief ? `<div class="card"><small class="muted">THE IDEA${e.created_by ? ` � from ${esc(e.created_by)}` : ""}</small><p>${esc(e.brief)}</p></div>` : ""}
     <p>${decide}${button(`${base}/rerun`, e.rerun ? "Rerun asked (ask again)" : "Rerun")}</p>
     <form method="post" action="${base}/note"><textarea name="note" placeholder="Notes for the next run">${esc(e.note)}</textarea><button>Save note</button></form>
     <h2>Logic report</h2>${e.logic_report ? `<pre>${esc(e.logic_report)}</pre>` : `<p class="muted">Not sent yet.</p>`}

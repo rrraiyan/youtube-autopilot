@@ -4,6 +4,7 @@ import type { Env } from "./db";
 import { handlePages } from "./pages";
 import { handleJoin, handleLogin } from "./password";
 import { handleTeam } from "./team";
+import { handleStudio } from "./studio";
 import { handleEpisodePages, handleEpisodesApi } from "./episodes";
 
 export default {
@@ -18,6 +19,6 @@ export default {
     if (login) return login;
     const who = await requireOwner(request, env);
     if (who instanceof Response) return who;
-    return (await handleTeam(request, env, who)) ?? (await handleEpisodePages(request, env, who)) ?? handlePages(request, env);
+    return (await handleStudio(request, env, who)) ?? (await handleTeam(request, env, who)) ?? (await handleEpisodePages(request, env, who)) ?? handlePages(request, env);
   },
 };

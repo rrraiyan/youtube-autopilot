@@ -112,6 +112,16 @@ pre{white-space:pre-wrap;font:12.5px/1.5 ui-monospace,Consolas,monospace;backgro
 .steps .past{color:var(--ink)}.steps .past::before{background:var(--ink)}.steps .past::after{border-top-style:solid}
 .steps .now{color:var(--red);font-weight:600}.steps .now::before{background:var(--red);box-shadow:0 0 0 4px var(--paper),0 0 0 5px var(--red);animation:pulse 2.4s ease-in-out infinite}
 @keyframes pulse{50%{box-shadow:0 0 0 6px var(--paper),0 0 0 7px var(--red)}}
+.shelf{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 14px;margin:-4px 0 14px;font-size:13px;letter-spacing:.08em}
+.shelf a{color:var(--soft);text-decoration:none;border-bottom:1px dashed transparent}.shelf a.on,.shelf a:hover{color:var(--ink);border-bottom-color:var(--ink)}
+.choose{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:8px 0 14px}
+.choose label{margin:0;cursor:pointer}.choose input{position:absolute;opacity:0}
+.choose .card{margin:0;text-align:center;text-transform:none;letter-spacing:0;color:var(--ink);font-size:15px;min-height:118px;transition:background .15s,transform .15s}
+.choose .card b{display:block;font-size:20px;letter-spacing:.08em;margin-bottom:4px}
+.choose input:checked+.card{background:var(--ink);color:var(--paper);transform:translate(2px,2px)}
+.choose input:focus-visible+.card{outline:2px dashed var(--red);outline-offset:4px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:0 10px}.row form{margin:0}
+.big{width:100%;font-size:14px;padding:15px;background:var(--red);color:var(--paper)}
 .foot{margin-top:48px;text-align:center;font-size:12px;letter-spacing:.3em;text-transform:uppercase;color:var(--soft)}
 .foot::before{content:"";display:block;height:22px;margin-bottom:8px;background:${vine} repeat-x center/64px 22px}
 .gate{max-width:380px;margin:0 auto}
@@ -124,13 +134,21 @@ body{background:radial-gradient(circle at 1px 1px,rgba(236,223,196,.13) .8px,tra
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 `;
 
-const NAV: [string, string][] = [["/", "Needs attention"], ["/videos", "Videos"], ["/topics", "Topics"], ["/comments", "Comments"], ["/settings", "Settings"], ["/episodes", "Episodes"], ["/team", "Team"]];
+const NAV: [string, string][] = [["/new", "✦ New"], ["/", "Needs you"], ["/library", "Library"], ["/team", "Team"], ["/settings", "Settings"]];
+const LIBRARY = ["/library", "/episodes", "/videos", "/topics", "/comments"];
 
 /** Masthead and menu; `path` marks the current section. */
-export function masthead(path = "/"): string {
-  const on = (href: string) => (href === "/" ? path === "/" : path === href || path.startsWith(href + "/"));
+export function masthead(path = ""): string {
+  const on = (href: string) => (href === "/" ? path === "/" : href === "/library" ? LIBRARY.some((p) => path === p || path.startsWith(p + "/")) : path === href || path.startsWith(href + "/"));
   return `<header class="mast">${emblem()}<div class="word">AUTOPILOT</div><p class="tag">ink · light · story</p></header>
 <nav>${NAV.map(([href, label]) => `<a href="${href}"${on(href) ? ' class="on"' : ""}>${label}</a>`).join("")}</nav>`;
+}
+
+/** The row of shelves inside Library. */
+export function libraryTabs(path: string): string {
+  if (path === "/settings") return "";
+  const tabs: [string, string][] = [["/library", "Everything"], ["/episodes", "Sitcom"], ["/videos", "Explainers"], ["/topics", "Explainer topics"], ["/comments", "Comments"]];
+  return `<div class="shelf">${tabs.map(([h, l]) => `<a href="${h}"${h === path ? ' class="on"' : ""}>${l}</a>`).join("")}</div>`;
 }
 
 export const FOOT = `<footer class="foot">made by hand, run by machine</footer>`;

@@ -7,6 +7,7 @@ export interface Env {
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   OWNER_EMAIL?: string;
+  DASHBOARD_PASSWORD?: string;
   S3_ENDPOINT?: string;
   S3_BUCKET?: string;
   S3_REGION?: string;

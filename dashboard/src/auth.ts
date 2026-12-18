@@ -1,4 +1,5 @@
 import type { Env } from "./db";
+import { hasSession, passwordOn } from "./password";
 
 const enc = new TextEncoder();
 
@@ -88,6 +89,10 @@ export async function requireOwner(request: Request, env: Env): Promise<string |
         who = null;
       }
     }
+  }
+  if (!who && (await hasSession(request, env))) who = "password";
+  if (!who && passwordOn(env) && request.method === "GET") {
+    return new Response(null, { status: 303, headers: { location: "/login" } });
   }
   if (!who) return forbidden("Please sign in through Cloudflare Access.");
   if (request.method !== "GET" && request.method !== "HEAD") {

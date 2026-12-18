@@ -9,6 +9,7 @@ export interface Env {
   OWNER_EMAIL?: string;
   DASHBOARD_PASSWORD?: string;
   GITHUB_REF?: string;
+  SESSION_SECRET?: string;
   S3_ENDPOINT?: string;
   S3_BUCKET?: string;
   S3_REGION?: string;

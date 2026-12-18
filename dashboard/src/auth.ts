@@ -1,5 +1,5 @@
 import type { Env } from "./db";
-import { hasSession, passwordOn } from "./password";
+import { passwordOn, sessionWho } from "./password";
 
 const enc = new TextEncoder();
 
@@ -90,7 +90,7 @@ export async function requireOwner(request: Request, env: Env): Promise<string |
       }
     }
   }
-  if (!who && (await hasSession(request, env))) who = "password";
+  if (!who) who = await sessionWho(request, env);
   if (!who && passwordOn(env) && request.method === "GET") {
     return new Response(null, { status: 303, headers: { location: "/login" } });
   }

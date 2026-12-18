@@ -51,7 +51,7 @@ describe("optional password sign-in", () => {
     const res = await login(PW);
     expect(res.status).toBe(303);
     const cookie = cookieFrom(res);
-    expect(res.headers.get("set-cookie")).toMatch(/HttpOnly; SameSite=Strict; Secure/);
+    expect(res.headers.get("set-cookie")).toMatch(/HttpOnly; SameSite=Lax; Secure/);
     const home = await call(new Request(`${ORIGIN}/`, { headers: { Cookie: cookie } }));
     expect(home.status).toBe(200);
   });

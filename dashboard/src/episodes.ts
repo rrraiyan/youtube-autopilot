@@ -4,6 +4,7 @@
 import { requireEngine } from "./auth";
 import { Env, now } from "./db";
 import { esc } from "./pages";
+import { CSP, FOOT, masthead, THEME_CSS } from "./theme";
 
 export const STAGES = ["script", "logic", "voices", "render", "done"];
 export const STATUSES = ["running", "waiting", "stopped", "failed", "awaiting_approval", "approved", "rejected"];
@@ -79,24 +80,11 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
 
 // ---------- owner pages ----------
 
-const CSS = `body{font-family:system-ui,sans-serif;margin:0;padding:0 12px 40px;max-width:720px;margin-inline:auto;line-height:1.4;color:#222}
-nav a{display:inline-block;margin:8px 10px 8px 0}h1{font-size:1.3em}h2{font-size:1.1em;margin-top:1.6em}
-.card{border:1px solid #ccc;border-radius:6px;padding:10px;margin:10px 0}.msg{background:#eef6ff;border:1px solid #9bc;padding:8px;border-radius:6px}
-.bad{color:#a00}.ok{color:#070}video{width:100%;max-height:60vh;background:#000}
-pre{white-space:pre-wrap;background:#f6f6f6;padding:8px;border-radius:6px;font-size:.85em;max-height:50vh;overflow:auto}
-textarea{width:100%;box-sizing:border-box;font:inherit;padding:6px;min-height:4em}button{font:inherit;padding:8px 12px;margin:4px 4px 4px 0}
-.steps span{display:inline-block;padding:2px 8px;margin:2px;border-radius:10px;background:#eee}.steps .now{background:#cde}.steps .past{background:#dfd}
-small,.muted{color:#666}`;
-
-function layout(title: string, body: string, msg = ""): Response {
-  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style></head><body>
-<nav><a href="/">Needs attention</a><a href="/videos">Videos</a><a href="/topics">Topics</a><a href="/comments">Comments</a><a href="/settings">Settings</a><a href="/episodes"><b>Episodes</b></a></nav>
-${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h1>${esc(title)}</h1>${body}</body></html>`, {
-    headers: {
-      "content-type": "text/html; charset=utf-8",
-      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; media-src https:; img-src https:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
-      "x-content-type-options": "nosniff", "cache-control": "no-store",
-    },
+function layout(title: string, body: string, msg = "", path = "/episodes"): Response {
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${THEME_CSS}</style></head><body>
+${masthead(path)}
+${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h1>${esc(title)}</h1>${body}${FOOT}</body></html>`, {
+    headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": CSP, "x-content-type-options": "nosniff", "cache-control": "no-store" },
   });
 }
 
@@ -118,7 +106,7 @@ const steps = (stage: string): string => {
 };
 
 /** Owner side, called after sign-in. Returns null when the path is not an episodes path. */
-export async function handleEpisodePages(request: Request, env: Env): Promise<Response | null> {
+export async function handleEpisodePages(request: Request, env: Env, who = ""): Promise<Response | null> {
   const url = new URL(request.url);
   const path = url.pathname;
   if (path !== "/episodes" && !path.startsWith("/episodes/")) return null;
@@ -127,7 +115,7 @@ export async function handleEpisodePages(request: Request, env: Env): Promise<Re
   let m: RegExpExecArray | null;
   if (request.method === "GET" && (m = /^\/episodes\/([^/]+)$/.exec(path))) return page(env, decodeURIComponent(m[1]), msg);
   if (request.method === "POST" && (m = /^\/episodes\/([^/]+)\/(approve|reject|rerun|note)$/.exec(path))) {
-    return act(request, env, decodeURIComponent(m[1]), m[2]);
+    return act(request, env, decodeURIComponent(m[1]), m[2], who);
   }
   return new Response("Not found", { status: 404 });
 }
@@ -146,7 +134,7 @@ async function page(env: Env, id: string, msg: string): Promise<Response> {
   const base = `/episodes/${encodeURIComponent(e.id)}`;
   const video = e.video_url ? `<video controls preload="metadata" src="${esc(e.video_url)}"></video>` : `<p class="muted">No video online yet.</p>`;
   const decide = ["approved", "rejected"].includes(e.status) ? "" : button(`${base}/approve`, "Approve") + button(`${base}/reject`, "Reject");
-  const body = `<p><b>${esc(STATUS_WORDS[e.status] ?? e.status)}</b> <small class="muted">updated ${esc(e.updated_at.slice(0, 16).replace("T", " "))} UTC</small></p>
+  const body = `<p style="text-align:center"><span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span> <small class="muted">updated ${esc(e.updated_at.slice(0, 16).replace("T", " "))} UTC</small></p>
     ${steps(e.stage)}<p>${esc(e.detail)}</p>${video}
     <p>${decide}${button(`${base}/rerun`, e.rerun ? "Rerun asked (ask again)" : "Rerun")}</p>
     <form method="post" action="${base}/note"><textarea name="note" placeholder="Notes for the next run">${esc(e.note)}</textarea><button>Save note</button></form>
@@ -156,14 +144,15 @@ async function page(env: Env, id: string, msg: string): Promise<Response> {
   return layout(e.title || e.id, body, msg);
 }
 
-async function act(request: Request, env: Env, id: string, action: string): Promise<Response> {
+async function act(request: Request, env: Env, id: string, action: string, who = ""): Promise<Response> {
   const e = await env.DB.prepare("SELECT * FROM episodes WHERE id = ?").bind(id).first<EpisodeRow>();
   if (!e) return redirect("/episodes", "That episode is not here.");
   const base = `/episodes/${encodeURIComponent(id)}`;
   const t = now();
+  const by = who.startsWith("invite:") ? who.slice(7) : "owner";
   const record = (act: string, after: string, note = "") =>
     env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('episode', ?, ?, ?, ?, ?, ?)")
-      .bind(id, act, e.status, after, note, t);
+      .bind(id, act, e.status, after, note ? `${by}: ${note}` : `by ${by}`, t);
   if (action === "approve" || action === "reject") {
     const status = action === "approve" ? "approved" : "rejected";
     await env.DB.batch([env.DB.prepare("UPDATE episodes SET status = ?, updated_at = ? WHERE id = ?").bind(status, t, id), record(action, status)]);

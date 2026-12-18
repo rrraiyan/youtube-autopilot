@@ -2,7 +2,8 @@ import { handleApi } from "./api";
 import { requireOwner } from "./auth";
 import type { Env } from "./db";
 import { handlePages } from "./pages";
-import { handleLogin } from "./password";
+import { handleJoin, handleLogin } from "./password";
+import { handleTeam } from "./team";
 import { handleEpisodePages, handleEpisodesApi } from "./episodes";
 
 export default {
@@ -11,10 +12,12 @@ export default {
     const episodesApi = await handleEpisodesApi(request, env);
     if (episodesApi) return episodesApi;
     if (url.pathname.startsWith("/api/")) return handleApi(request, env);
+    const join = await handleJoin(request, env);
+    if (join) return join;
     const login = await handleLogin(request, env);
     if (login) return login;
     const who = await requireOwner(request, env);
     if (who instanceof Response) return who;
-    return (await handleEpisodePages(request, env)) ?? handlePages(request, env);
+    return (await handleTeam(request, env, who)) ?? (await handleEpisodePages(request, env, who)) ?? handlePages(request, env);
   },
 };

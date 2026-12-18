@@ -1,33 +1,21 @@
 import { decide, Env, getSettings, now, setSetting } from "./db";
 import { dispatch } from "./github";
 import { deleteKeys, signedUrl } from "./store";
+import { CSP, FOOT, masthead, THEME_CSS } from "./theme";
 
 const PROFILES = ["geography", "history", "science"];
 
 export const esc = (v: unknown): string =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
-const CSS = `body{font-family:system-ui,sans-serif;margin:0;padding:0 12px 40px;max-width:720px;margin-inline:auto;line-height:1.4;color:#222}
-nav a{display:inline-block;margin:8px 10px 8px 0}
-h1{font-size:1.3em}h2{font-size:1.1em;margin-top:1.6em}
-.card{border:1px solid #ccc;border-radius:6px;padding:10px;margin:10px 0}
-.msg{background:#eef6ff;border:1px solid #9bc;padding:8px;border-radius:6px}
-.bad{color:#a00}
-video{width:100%;max-height:60vh;background:#000}
-input[type=text],input[type=number],textarea,select{width:100%;box-sizing:border-box;font:inherit;padding:6px;margin:4px 0}
-textarea{min-height:5em}
-button{font:inherit;padding:8px 12px;margin:4px 4px 4px 0}
-small,.muted{color:#666}`;
-
 function layout(title: string, body: string, msg = ""): Response {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style></head><body>
-<nav><a href="/">Needs attention</a><a href="/videos">Videos</a><a href="/topics">Topics</a><a href="/comments">Comments</a><a href="/settings">Settings</a><a href="/episodes">Episodes</a></nav>
-${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h1>${esc(title)}</h1>${body}</body></html>`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${THEME_CSS}</style></head><body>
+${masthead("")}
+${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h1>${esc(title)}</h1>${body}${FOOT}</body></html>`;
   return new Response(html, {
     headers: {
       "content-type": "text/html; charset=utf-8",
-      "content-security-policy":
-        "default-src 'none'; style-src 'unsafe-inline'; media-src https:; img-src https:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "content-security-policy": CSP,
       "x-content-type-options": "nosniff",
       "cache-control": "no-store",
     },

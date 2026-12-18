@@ -128,6 +128,9 @@ pre{white-space:pre-wrap;font:12.5px/1.5 ui-monospace,Consolas,monospace;backgro
 .gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:12px}.gallery.wide{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
 .gallery figure{margin:0;text-align:center;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--soft)}
 .gallery img{width:100%;height:200px;object-fit:contain;border-bottom:1px solid var(--ink)}.gallery.wide img{height:auto;object-fit:cover;border:var(--line)}
+.epcard{display:block;color:var(--ink);text-decoration:none}.epcard:hover{background:rgba(201,141,23,.12)}
+.comment{border-left:2px solid var(--ink);padding:2px 0 2px 12px;margin:12px 0}.comment p{margin:4px 0 0}
+.idea p{margin:6px 0}
 .foot{margin-top:48px;text-align:center;font-size:12px;letter-spacing:.3em;text-transform:uppercase;color:var(--soft)}
 .foot::before{content:"";display:block;height:22px;margin-bottom:8px;background:${vine} repeat-x center/64px 22px}
 .gate{max-width:380px;margin:0 auto}

@@ -114,7 +114,7 @@ export async function handleEpisodePages(request: Request, env: Env, who = ""): 
   if (request.method === "GET" && path === "/episodes") return list(env, msg);
   let m: RegExpExecArray | null;
   if (request.method === "GET" && (m = /^\/episodes\/([^/]+)$/.exec(path))) return page(env, decodeURIComponent(m[1]), msg);
-  if (request.method === "POST" && (m = /^\/episodes\/([^/]+)\/(approve|reject|rerun|note)$/.exec(path))) {
+  if (request.method === "POST" && (m = /^\/episodes\/([^/]+)\/(approve|reject|rerun|note|comment)$/.exec(path))) {
     return act(request, env, decodeURIComponent(m[1]), m[2], who);
   }
   return new Response("Not found", { status: 404 });
@@ -128,6 +128,12 @@ async function list(env: Env, msg: string): Promise<Response> {
   return layout("Sitcom episodes", libraryTabs("/episodes") + (cards || `<p class="muted">No episodes yet. Start one from <a href="/new">New</a>.</p>`), msg, "/library");
 }
 
+export async function commentsHtml(env: Env, id: string, action: string): Promise<string> {
+  const rows = (await env.DB.prepare("SELECT * FROM episode_comments WHERE episode = ? ORDER BY id").bind(id).all<any>()).results;
+  const list = rows.map((c) => `<div class="comment"><b>${esc(c.author)}</b> <small class="muted">${esc(String(c.created_at).slice(0, 16).replace("T", " "))}</small><p>${esc(c.text)}</p></div>`).join("");
+  return `${list || `<p class="muted">No comments yet.</p>`}<form method="post" action="${esc(action)}"><textarea name="text" required maxlength="2000" rows="3" placeholder="What worked, what didn't, what should happen next"></textarea><button>Add comment</button></form>`;
+}
+
 async function page(env: Env, id: string, msg: string): Promise<Response> {
   const e = await env.DB.prepare("SELECT * FROM episodes WHERE id = ?").bind(id).first<EpisodeRow>();
   if (!e) return layout("Not found", `<p><a href="/episodes">Back to episodes</a></p>`, msg);
@@ -136,12 +142,12 @@ async function page(env: Env, id: string, msg: string): Promise<Response> {
   const decide = ["approved", "rejected"].includes(e.status) ? "" : button(`${base}/approve`, "Approve") + button(`${base}/reject`, "Reject");
   const body = `<p style="text-align:center"><span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span> <small class="muted">updated ${esc(e.updated_at.slice(0, 16).replace("T", " "))} UTC</small></p>
     ${steps(e.stage)}<p>${esc(e.detail)}</p>${video}
-    ${e.brief ? `<div class="card"><small class="muted">THE IDEA${e.created_by ? ` � from ${esc(e.created_by)}` : ""}</small><p>${esc(e.brief)}</p></div>` : ""}
+    ${e.brief ? `<div class="card"><small class="muted">THE IDEA${e.created_by ? ` · from ${esc(e.created_by)}` : ""}</small><p>${esc(e.brief)}</p></div>` : ""}
     <p>${decide}${button(`${base}/rerun`, e.rerun ? "Rerun asked (ask again)" : "Rerun")}</p>
-    <form method="post" action="${base}/note"><textarea name="note" placeholder="Notes for the next run">${esc(e.note)}</textarea><button>Save note</button></form>
+    <h2>Comments</h2>${await commentsHtml(env, e.id, `${base}/comment`)}
     <h2>Logic report</h2>${e.logic_report ? `<pre>${esc(e.logic_report)}</pre>` : `<p class="muted">Not sent yet.</p>`}
     <h2>Log</h2><pre>${esc(e.log.split("\n").slice(-80).join("\n")) || "(empty)"}</pre>
-    <p><a href="/episodes">Back to episodes</a></p>`;
+    <p>${e.series ? `<a href="/shows/${esc(e.series)}">Back to the show</a> · ` : ""}<a href="/episodes">All episodes</a></p>`;
   return layout(e.title || e.id, body, msg);
 }
 
@@ -154,9 +160,20 @@ async function act(request: Request, env: Env, id: string, action: string, who =
   const record = (act: string, after: string, note = "") =>
     env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('episode', ?, ?, ?, ?, ?, ?)")
       .bind(id, act, e.status, after, note ? `${by}: ${note}` : `by ${by}`, t);
+  if (action === "comment") {
+    let text = "";
+    try {
+      text = String((await request.formData()).get("text") ?? "").trim().slice(0, 2000);
+    } catch { /* empty */ }
+    if (!text) return redirect(base, "Write something first.");
+    await env.DB.prepare("INSERT INTO episode_comments (episode, author, text, created_at) VALUES (?, ?, ?, ?)").bind(id, by, text, t).run();
+    return redirect(`${base}#comments`, "Comment added.");
+  }
   if (action === "approve" || action === "reject") {
     const status = action === "approve" ? "approved" : "rejected";
-    await env.DB.batch([env.DB.prepare("UPDATE episodes SET status = ?, updated_at = ? WHERE id = ?").bind(status, t, id), record(action, status)]);
+    await env.DB.batch([env.DB.prepare("UPDATE episodes SET status = ?, updated_at = ? WHERE id = ?").bind(status, t, id), record(action, status),
+      // a finished episode changes what should come next: ask for fresh ideas for its show
+      env.DB.prepare("UPDATE shows SET ideas_wanted = 1 WHERE slug = ?").bind(e.series)]);
     return redirect(base, action === "approve" ? "Approved." : "Rejected.");
   }
   if (action === "note") {

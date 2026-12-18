@@ -67,3 +67,58 @@ describe("shows", () => {
     expect(slugify("!!!")).toBe("show");
   });
 });
+
+describe("episodes on a show: statuses, comments, next ideas", () => {
+  beforeEach(async () => {
+    await env.DB.prepare("DELETE FROM episode_comments").run();
+    await env.DB.prepare("DELETE FROM show_ideas").run();
+  });
+
+  it("a show that becomes ready asks for ideas; the engine sends them; the page shows them", async () => {
+    await engine("/api/shows/night-guard", { name: "Night Guard", genre: "horror", status: "ready" });
+    expect((await env.DB.prepare("SELECT ideas_wanted FROM shows").first<any>()).ideas_wanted).toBe(1);
+    expect((await engine("/api/shows/night-guard/ideas", { ideas: [{ title: "The 2am shift", pitch: "Machines start.", why: "builds on ep 1" }] })).status).toBe(200);
+    expect((await engine("/api/shows/night-guard/ideas", { ideas: [] })).status).toBe(400);
+    expect((await env.DB.prepare("SELECT ideas_wanted FROM shows").first<any>()).ideas_wanted).toBe(0);
+    const html = await get("/shows/night-guard");
+    expect(html).toContain("The 2am shift");
+    expect(html).toContain("Start this episode");
+  });
+
+  it("starting an idea queues an episode under the show; dismissing hides it; asking again flags the PC", async () => {
+    await engine("/api/shows/night-guard", { name: "Night Guard", genre: "horror", status: "ready" });
+    await engine("/api/shows/night-guard/ideas", { ideas: [{ title: "A", pitch: "aa" }, { title: "B", pitch: "bb" }] });
+    const [a, b] = (await env.DB.prepare("SELECT id FROM show_ideas ORDER BY id").all<any>()).results;
+    const res = await post(`/shows/night-guard/ideas/${a.id}/start`, {});
+    expect(res.headers.get("location")).toContain("/episodes/s");
+    const ep: any = await env.DB.prepare("SELECT series, brief, status FROM episodes").first();
+    expect([ep.series, ep.brief, ep.status]).toEqual(["night-guard", "A\naa", "queued"]);
+    await post(`/shows/night-guard/ideas/${b.id}/dismiss`, {});
+    expect((await env.DB.prepare("SELECT status FROM show_ideas ORDER BY id").all<any>()).results.map((r) => r.status)).toEqual(["used", "dismissed"]);
+    await env.DB.prepare("UPDATE shows SET ideas_wanted = 0").run();
+    await post("/shows/night-guard/ideas", {});
+    expect((await env.DB.prepare("SELECT ideas_wanted FROM shows").first<any>()).ideas_wanted).toBe(1);
+  });
+
+  it("comments are added, shown, and sent to the engine with the show's story so far", async () => {
+    await engine("/api/shows/night-guard", { name: "Night Guard", genre: "horror", status: "ready" });
+    await post("/new", { kind: "story", show: "night-guard", brief: "The machines start" });
+    const id = (await env.DB.prepare("SELECT id FROM episodes").first<any>()).id;
+    await post(`/episodes/${id}/comment`, { text: "Too slow in the middle <b>" });
+    await post(`/episodes/${id}/comment`, { text: "" });
+    const page = await get(`/episodes/${id}`);
+    expect(page).toContain("Too slow in the middle &lt;b&gt;");
+    expect(await get("/shows/night-guard")).toContain("1 comment");
+    const ctx: any = await (await engine("/api/shows/night-guard/context")).json();
+    expect(ctx.episodes[0].comments).toEqual([{ author: "owner", text: "Too slow in the middle <b>" }]);
+  });
+
+  it("approving an episode asks for fresh ideas for its show", async () => {
+    await engine("/api/shows/night-guard", { name: "Night Guard", genre: "horror", status: "ready" });
+    await env.DB.prepare("UPDATE shows SET ideas_wanted = 0").run();
+    await post("/new", { kind: "story", show: "night-guard", brief: "x" });
+    const id = (await env.DB.prepare("SELECT id FROM episodes").first<any>()).id;
+    await post(`/episodes/${id}/approve`, {});
+    expect((await env.DB.prepare("SELECT ideas_wanted FROM shows").first<any>()).ideas_wanted).toBe(1);
+  });
+});

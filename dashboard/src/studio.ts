@@ -28,6 +28,22 @@ export async function handleStudio(request: Request, env: Env, who: string): Pro
   return null;
 }
 
+/** A new episode of a show, queued for the PC's writers' room. Returns its id. */
+export async function queueEpisode(env: Env, show: string, brief: string, author: string): Promise<string> {
+  const d = new Date();
+  const stamp = d.toISOString().slice(2, 19).replace(/[-:T]/g, "").replace(/^(\d{6})(\d{6})$/, "$1-$2");
+  const id = `s${stamp}-${crypto.getRandomValues(new Uint8Array(2)).reduce((a, b) => a + b.toString(16).padStart(2, "0"), "")}`;
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO episodes (id, series, title, stage, status, detail, brief, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, 'script', 'queued', 'Waiting for the writers'' room on the PC.', ?, ?, ?, ?)`)
+      .bind(id, show, brief.split("\n")[0].slice(0, 80), brief, author, t, t),
+    env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('episode', ?, 'note', '', 'queued', ?, ?)")
+      .bind(id, `started by ${author}`, t),
+  ]);
+  return id;
+}
+
 // ---------- New ----------
 
 async function newPage(env: Env, msg: string, kind: string, show: string): Promise<Response> {
@@ -59,15 +75,7 @@ async function start(request: Request, env: Env, who: string): Promise<Response>
     const show = String(f.get("show") ?? "bangla-comedy");
     const known = show === "bangla-comedy" || (await env.DB.prepare("SELECT 1 FROM shows WHERE slug = ? AND status = 'ready'").bind(show).first());
     if (!known) return redirect("/new", "That show is not ready yet.");
-    const d = new Date();
-    const id = `s${d.toISOString().slice(2, 19).replace(/[-:T]/g, "").replace(/^(\d{6})(\d{6})$/, "$1-$2")}`;
-    const t = now();
-    await env.DB.prepare(
-      `INSERT INTO episodes (id, series, title, stage, status, detail, brief, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, 'script', 'queued', 'Waiting for the writers'' room on the PC.', ?, ?, ?, ?)`,
-    ).bind(id, show, brief.split("\n")[0].slice(0, 80), brief, by(who), t, t).run();
-    await env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('episode', ?, 'note', '', 'queued', ?, ?)")
-      .bind(id, `started by ${by(who)}`, t).run();
+    const id = await queueEpisode(env, show, brief, by(who));
     return redirect(`/episodes/${id}`, "Started. The writers' room picks it up within a minute.");
   }
   if (kind === "explainer") {

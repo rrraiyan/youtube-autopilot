@@ -91,7 +91,7 @@ export async function handleJoin(request: Request, env: Env): Promise<Response |
 const html = (body: string, status = 200, extra: Record<string, string> = {}) =>
   new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
     `<title>Sign in</title><style>${THEME_CSS}</style></head><body><header class="mast">${emblem(190)}<div class="word">AUTOPILOT</div>` +
-    `<p class="tag">ink · light · story</p></header><div class="gate">${body}</div></body></html>`,
+    `<p class="tag">ink Â· light Â· story</p></header><div class="gate">${body}</div></body></html>`,
     { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": CSP, ...extra } });
 
 const form = (note = "") => html(`${note ? `<p class="msg">${note.replace(/<\/?p>/g, "")}</p>` : ""}<form method="post" action="/login">` +

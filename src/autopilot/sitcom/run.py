@@ -21,13 +21,25 @@ MAX_RERECORDS = 2  # a recording that keeps cutting badly will not fix itself: s
 
 
 class Runner:
-    def __init__(self, episode: Path, out: Path, extra: list[str], sleep=time.sleep):
+    def __init__(self, episode: Path, out: Path, extra: list[str], sleep=time.sleep, dashboard=None):
+        from autopilot.sitcom.dashboard import Dashboard
         self.episode, self.out, self.extra, self._sleep = episode, out, extra, sleep
+        self.dash = dashboard if dashboard is not None else Dashboard()
         self.voices, self.log_path, self.ready = out / "voices", out / "run.log", out / "ready.json"
 
     def log(self, msg: str):
         with self.log_path.open("a", encoding="utf-8") as f:
             f.write(f"[{datetime.now():%d %b %H:%M}] {msg}\n")
+        self.tell(msg)
+
+    def tell(self, msg: str, **extra):
+        """Passes the line to the dashboard's Episodes page; does nothing when no dashboard is set."""
+        from autopilot.sitcom.dashboard import stage_of
+        stage, status = stage_of(msg)
+        report = self.out / "logic-report.md"
+        if stage in ("voices", "render", "done") or "not voicing" in msg:
+            extra.setdefault("logic_report", report.read_text(encoding="utf-8") if report.exists() else None)
+        self.dash.report(self.out.name, stage=stage, status=status, detail=msg, log_append=msg, **extra)
 
     def run(self, args: list[str]) -> tuple[int, str]:
         # the project's own Python, not "uv run": that re-syncs packages and failed overnight on 18 December 2026
@@ -100,6 +112,12 @@ class Runner:
 
     def main(self) -> int:
         self.out.mkdir(parents=True, exist_ok=True)
+        try:
+            title = json.loads(self.episode.read_text(encoding="utf-8")).get("title", "")
+        except (OSError, ValueError):
+            title = ""
+        self.dash.report(self.out.name, title=title, series=self.episode.parent.parent.name,
+                         episode_file=self.episode.as_posix())
         self.log("run started")
         if not self.prepare_step() or not self.voices_step():
             return 1

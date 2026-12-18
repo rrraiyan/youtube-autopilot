@@ -282,3 +282,46 @@ def test_a_short_openverse_throttle_does_not_turn_it_off(tmp_path):
         lambda r: httpx.Response(429, json={"detail": "Request was throttled. Expected available in 3 seconds."})))
     assert archives.openverse_search("roman harbor", tmp_path, client) == []
     assert not archives.OPENVERSE_OFF.is_set()
+
+
+def test_openverse_signs_in_once_and_sends_the_token(tmp_path, monkeypatch):
+    import httpx
+    from autopilot import archives
+
+    monkeypatch.setenv("OPENVERSE_CLIENT_ID", "id")
+    monkeypatch.setenv("OPENVERSE_CLIENT_SECRET", "secret")
+    monkeypatch.setattr(archives, "_TOKEN", {"value": None, "until": 0.0, "failed": False})
+    seen = []
+
+    def handler(request):
+        if request.url.path.endswith("/token/"):
+            seen.append("token")
+            return httpx.Response(200, json={"access_token": "abc", "expires_in": 43200})
+        seen.append(request.headers.get("Authorization"))
+        return httpx.Response(200, json={"results": []})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    archives.openverse_search("roman harbor", tmp_path, client)
+    archives.openverse_search("roman arch", tmp_path, client)
+    assert seen == ["token", "Bearer abc", "Bearer abc"]
+
+
+def test_openverse_searches_anonymously_when_sign_in_fails(tmp_path, monkeypatch):
+    import httpx
+    from autopilot import archives, calllog
+
+    monkeypatch.setenv("OPENVERSE_CLIENT_ID", "id")
+    monkeypatch.setenv("OPENVERSE_CLIENT_SECRET", "wrong")
+    monkeypatch.setattr(archives, "_TOKEN", {"value": None, "until": 0.0, "failed": False})
+    headers = []
+
+    def handler(request):
+        if request.url.path.endswith("/token/"):
+            return httpx.Response(401, json={"error": "invalid_client"})
+        headers.append(request.headers.get("Authorization"))
+        return httpx.Response(200, json={"results": []})
+
+    calllog.LOG.clear()
+    archives.openverse_search("roman harbor", tmp_path, httpx.Client(transport=httpx.MockTransport(handler)))
+    assert headers == [None]
+    assert [d["kind"] for d in calllog.LOG.degraded()] == ["photo_search"]

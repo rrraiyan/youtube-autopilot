@@ -49,6 +49,26 @@ def _normalise(text: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", "", text.translate(PLAIN).lower()).split())
 
 
+def trim_joined_quotes(script: Script, sources: list[Source]) -> int:
+    """A claim quote that joins places with "[...]" or "..." (against the writer's rules; sometimes from two sources) becomes
+    its longest piece that is in the claim's own source word for word: one continuous run, as check_claims requires. Pieces not
+    in that source are dropped, never kept. The fact review then judges the claim against that piece (and the writer repairs it
+    when it no longer holds). A quote with no such piece is left for check_claims to block. Returns how many were trimmed."""
+    texts = {s.url: _normalise(s.text) for s in sources}
+    trimmed = 0
+    for c in (c for s in script.sections for c in s.claims):
+        pieces = [p for p in re.split(r"\[\s*(?:\.\.\.|…)\s*\]|\.\.\.|…", c.quote) if _normalise(p)]
+        found = [p for p in pieces if c.source_url in texts and _normalise(p) in texts[c.source_url]]
+        if len(pieces) < 2 or not found:
+            continue
+        best = max(found, key=lambda p: len(_normalise(p))).strip()
+        if len(_normalise(best)) >= MIN_QUOTE_CHARS:
+            print(f"Claim quote joined {len(pieces)} places; kept its longest piece from its own source: {best[:80]!r}")
+            c.quote = best
+            trimmed += 1
+    return trimmed
+
+
 def check_claims(script: Script, sources: list[Source]) -> list[Issue]:
     texts = {s.url: _normalise(s.text) for s in sources}
     claims = [c for s in script.sections for c in s.claims]

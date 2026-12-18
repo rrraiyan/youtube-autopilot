@@ -18,7 +18,7 @@ from typing import Callable
 import httpx
 
 from autopilot import calllog, captions, relevance, scenes, timeline as tl
-from autopilot.checks import ffmpeg_exe, check_claims, check_facts, check_limits, check_media, check_policy, check_similarity
+from autopilot.checks import ffmpeg_exe, trim_joined_quotes, check_claims, check_facts, check_limits, check_media, check_policy, check_similarity
 from autopilot.footage import shape_rank
 from autopilot.judge import GOOD, WEAK as WEAK_SCORE, PictureJudge, direct_pictures
 from autopilot.llm import LLM
@@ -103,6 +103,7 @@ def make_video(
     calllog.step("Script: edit pass (writer model)")
     script = edit_script(script, passages(sources, questions), playbook, writer, sources)
     calllog.step("Script: checking claims, similarity, limits, facts and policy")
+    trim_joined_quotes(script, sources)
     # shortcut: with providers.build_models the cheap and writer chains share models, so a shared model's calls count twice here (metadata only)
     calls = lambda: llm.calls + (writer.calls if writer is not llm else 0)
     # shortcut: compares only against packages still in out/, which is empty on every cloud run; real history arrives with Phase 3 storage
@@ -116,6 +117,7 @@ def make_video(
         if issues and all(i.check == "facts" for i in issues):  # one repair by the writer, then every check again
             print(f"Fact review found {len(issues)} problem(s); the writer repairs them once")
             script = repair_facts(script, [i.detail for i in issues], passages(sources, questions), writer, sources)
+            trim_joined_quotes(script, sources)
             issues = [*check_claims(script, sources), *check_similarity(script, _earlier_narrations(out_root, out_dir)),
                       *check_limits(script)]
             if not issues:

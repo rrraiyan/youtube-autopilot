@@ -156,3 +156,18 @@ def test_check_facts_issues_and_unreadable():
     assert [(i.check, i.detail) for i in check_facts(script(), llm)] == [("facts", "fact review unreadable")]  # asked twice, then a problem
     again = FakeLLM(["not json", "[]"])
     assert check_facts(script(), again) == [] and len(again.prompts) == 2  # an unreadable review is asked once more, not a problem
+
+
+def test_a_quote_joining_two_places_keeps_its_longest_piece_when_both_are_in_the_source():
+    from autopilot.checks import trim_joined_quotes
+    from autopilot.models import Claim, Source
+
+    text = ("Roman concrete was in widespread use from about 150 BC. Other words sit here. "
+            "Nero's new building code largely called for brick-faced concrete after the fire.")
+    joined = Claim("Romans used concrete", "https://a", "Roman concrete was in widespread use [...] Nero's new building code largely called for brick-faced concrete")
+    other = Claim("Romans used steel", "https://a", "Roman concrete was in widespread use [...] steel rods were common in Roman walls")
+    invented = Claim("Romans used iron", "https://a", "iron rods held every Roman wall [...] and iron beams every Roman roof")
+    assert trim_joined_quotes(script([joined, other, invented]), [Source("https://a", "A", text)]) == 2
+    assert joined.quote == "Nero's new building code largely called for brick-faced concrete"
+    assert other.quote == "Roman concrete was in widespread use"  # the piece not in the source is dropped, not kept
+    assert "[...]" in invented.quote  # no piece in the source: left for check_claims to block

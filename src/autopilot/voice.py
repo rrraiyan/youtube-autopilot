@@ -20,6 +20,7 @@ TAIL_WORDS = 5  # the last words of a chunk must all be heard: a voice that stop
 RETRY_CAP = 30.0  # seconds: the longest a 429/5xx answer may ask us to wait before the one retry
 RETRY_DEFAULT = 5.0
 _sleep = time.sleep
+INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 GEMINI_URL ="https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 
@@ -140,6 +141,48 @@ class GeminiVoice:
             raise VoiceError(f"{self.engine}: no audio in the answer") from None
         pcm = _strip_wav(pcm)
         if len(pcm) < SAMPLE_RATE or len(pcm) % 2:  # under half a second, or not whole 16-bit samples
+            raise VoiceError(f"{self.engine}: bad audio ({len(pcm)} bytes)")
+        with wave.open(str(out_path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(SAMPLE_RATE)
+            w.writeframes(pcm)
+        return wav_seconds(out_path)
+
+    def speak_lines(self, lines: list[tuple[str, str]], out_path: Path) -> float:
+        """Several lines in one request, each with its own delivery, as Google documents for the 3.x voice models:
+        the text holds only the words to speak, each line's delivery goes in its own style field, and a <long pause>
+        tag sits between lines. Directions written into the text (as in speak()) were read aloud or set off ad-libs."""
+        persona = self.style_tags.strip("[] ")
+        content = []
+        for n, (text, delivery) in enumerate(lines):
+            if n:
+                content.append({"type": "text", "text": "<long pause>"})
+            style = "; ".join(x for x in (delivery, persona) if x)
+            item = {"type": "text", "text": text}
+            if style:
+                item["annotations"] = [{"type": "speech_metadata", "style": style}]
+            content.append(item)
+        body = {"model": self.engine, "input": [{"type": "user_input", "content": content}],
+                "response_format": {"type": "audio"}, "generation_config": {"speech_config": [{"voice": self.voice_name}]}}
+        for attempt in (0, 1):
+            try:
+                r = (self._client or httpx).post(INTERACTIONS_URL, headers={"x-goog-api-key": self._key}, json=body,
+                                                 timeout=self._timeout)
+            except httpx.HTTPError as e:
+                raise VoiceError(f"{self.engine}: request failed ({type(e).__name__})") from None
+            if attempt == 0 and (r.status_code == 429 or r.status_code >= 500):
+                _sleep(RETRY_DEFAULT)
+                continue
+            break
+        if r.status_code != 200:
+            raise VoiceError(f"{self.engine}: HTTP {r.status_code}")
+        try:
+            audio = [c for step in r.json()["steps"] for c in step.get("content", []) if c.get("type") == "audio"]
+            pcm = _strip_wav(base64.b64decode(audio[0]["data"]))
+        except (KeyError, IndexError, TypeError, ValueError):
+            raise VoiceError(f"{self.engine}: no audio in the answer") from None
+        if len(pcm) < SAMPLE_RATE or len(pcm) % 2:
             raise VoiceError(f"{self.engine}: bad audio ({len(pcm)} bytes)")
         with wave.open(str(out_path), "wb") as w:
             w.setnchannels(1)

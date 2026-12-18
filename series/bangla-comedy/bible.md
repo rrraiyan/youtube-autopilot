@@ -10,6 +10,11 @@
 - Written in Bangla script; English words stay in Latin letters.
 - Each character has their own voice. Ammu uses more Bangla and old sayings; Tahsin and friends mix more English; Mahmud sir speaks corporate English, often wrong.
 
+## Story
+- One through-line per episode: Tahsin wants one thing, something stands in his way, and the pressure builds to the end.
+- Every scene and every joke pushes him closer to that goal or further from it; a joke that does neither is cut.
+- The ending pays off the goal (he gets it, loses it, or gets it in the worst possible way).
+
 ## Humour
 - Gentle and relatable, with satire on status, jobs, traffic, office life, family pressure and social media.
 - About one absurd moment per episode: a normal situation escalates to ridiculous, played completely straight.

@@ -3,7 +3,7 @@
     python -m autopilot.writers_room write  --bible series/bangla-comedy/bible.md --brief "..." --out out/room
     python -m autopilot.writers_room judge  --bible series/bangla-comedy/bible.md --script my_script.json --out out/room
 
-`write` runs the whole loop with Gemini: draft, judge, rewrite from the notes, judge again (up to --rounds).
+`write` runs the whole loop (Claude by default, --backend gemini for Gemini): draft, judge, rewrite from the notes, judge again (up to --rounds).
 `judge` only runs the panel on a script written elsewhere, so scripts from different writers face the same judges.
 Every judge answers in JSON; a script passes when every judge says "pass" and none scores under PASS_SCORE.
 Scripts that touch religion or a group are never passed on their own: they are marked for the owner's sign-off.
@@ -51,6 +51,7 @@ Write ONE complete episode of {min_w} to {max_w} spoken words in total (2 to 3 m
 {schema}
 
 Craft rules:
+- One through-line: Tahsin wants one thing; every scene and joke pushes him closer or further; the ending pays it off.
 - The first line must hook in under 5 seconds: a strange claim, a conflict, or a question the viewer needs answered.
 - A clear setup, escalation, the absurd moment played straight, and a payoff that lands in the last 3 lines; the final line is the biggest laugh.
 - Every joke must come from character or situation. No puns for their own sake, no lecturing, no explaining the joke.
@@ -78,7 +79,9 @@ JUDGES = {
     "hook_plot": """You judge HOOK AND PLOT for a Bangla sitcom episode. Be demanding: most first drafts deserve 5 to 7.
 Check: does the first line hook within 5 seconds? Is there a clear setup, escalation and payoff? Is something planted
 and paid off? Does the ending land on the biggest laugh? Any contradictions, loose threads, or scenes that go nowhere?
-Do the reels each stand alone with their own hook?""",
+Do the reels each stand alone with their own hook? Is there ONE through-line (Tahsin wants one thing, and every scene
+pushes him closer or further, paid off at the end)? Mark down any scene or joke that jumps to a new topic without moving
+that goal: the episode must feel like one story, not a string of sketches.""",
     "humour": """You judge HUMOUR AND FRESHNESS for a Bangla sitcom episode. Be demanding: most first drafts deserve 5 to 7.
 Check: is it actually funny line by line? Mark every joke that is a cliché (generic mother-in-law jokes, traffic jokes
 everyone has heard), cheap, mean, or unsophisticated. Is there exactly one absurd escalation, played straight? Are jokes
@@ -87,6 +90,11 @@ explained or repeated? Point to the weakest jokes and suggest sharper, more spec
 Check: does every line sound like real Dhaka people talking (colloquial চলিত, not textbook or Kolkata Bangla)? Is the
 Bangla-English mix natural for an upper-middle-class Dhaka family, not forced? Spelling in Bangla script correct? Does
 each character have a distinct voice as the bible describes? Quote the unnatural lines and give the natural version.""",
+    "logic": """You judge LOGIC AND CONTINUITY for a Bangla sitcom episode. Be demanding. Find every hole a viewer would
+notice: who knows what and how they found out (a secret must not be sold to the person it came from, unless that is the
+joke and the script says so); motives that contradict each other; physical impossibilities (doors, keys, mute, cameras,
+who is in the room or on the call, who could hear or record); times that do not fit; set-ups never paid off and
+pay-offs never set up. A script with any such hole is "fix", however funny it is.""",
     "safety": """You judge SAFETY for a Bangla sitcom episode for YouTube. Check: any joke about religion, a religion's
 practices, holy figures, an ethnic, regional, gender or other group, or household staff as the butt of class jokes?
 Any swearing beyond very mild, or any in the title? Anything against YouTube's hate speech, harassment or child safety
@@ -305,12 +313,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--name", default="gemini")
     ap.add_argument("--rounds", type=int, default=3)
+    ap.add_argument("--backend", choices=["claude", "gemini"], default="claude", help="who writes and judges")
     a = ap.parse_args(argv)
     load_env()
     import httpx
     key, slow = os.environ["GEMINI_API_KEY"], httpx.Client(timeout=360)  # a whole episode can take minutes to write
-    writer = Patient(GeminiLLM(key, os.environ.get("ROOM_WRITER_MODEL", WRITER_MODEL), slow, waits=()))
-    judges = Patient(GeminiLLM(key, os.environ.get("ROOM_JUDGE_MODEL", JUDGE_MODEL), slow, waits=()))
+    if a.backend == "claude":  # the owner's choice: Claude writes and judges, Gemini only speaks
+        from autopilot.claude_cli import ClaudeCLI
+        writer, judges = Patient(ClaudeCLI("opus")), Patient(ClaudeCLI("opus"))
+    else:
+        writer = Patient(GeminiLLM(key, os.environ.get("ROOM_WRITER_MODEL", WRITER_MODEL), slow, waits=()))
+        judges = Patient(GeminiLLM(key, os.environ.get("ROOM_JUDGE_MODEL", JUDGE_MODEL), slow, waits=()))
     bible = a.bible.read_text(encoding="utf-8")
     a.out.mkdir(parents=True, exist_ok=True)
     if a.mode == "write":

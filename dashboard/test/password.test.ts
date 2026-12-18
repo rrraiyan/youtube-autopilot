@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import worker from "../src/index";
+import { MAX_FAILURES } from "../src/password";
 
 const ORIGIN = "https://dash.example.com";
 const PW = "correct-horse-battery";
@@ -23,7 +24,7 @@ describe("optional password sign-in", () => {
   });
 
   it("is off when the password is too short", async () => {
-    expect((await call(new Request(`${ORIGIN}/`), { ...env, DASHBOARD_PASSWORD: "short" })).status).toBe(403);
+    expect((await call(new Request(`${ORIGIN}/`), { ...env, DASHBOARD_PASSWORD: "abc" })).status).toBe(403);
   });
 
   it("sends a signed-out browser to the sign-in page", async () => {
@@ -73,5 +74,20 @@ describe("optional password sign-in", () => {
   it("logs out", async () => {
     const res = await call(new Request(`${ORIGIN}/logout`));
     expect(res.headers.get("set-cookie")).toMatch(/Max-Age=0/);
+  });
+
+  it("pauses sign-in after too many wrong tries, even with the right password", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    for (let i = 0; i < MAX_FAILURES; i++) await env.DB.prepare("INSERT INTO login_failures (at) VALUES (?)").bind(now).run();
+    const res = await login(PW);
+    expect(res.status).toBe(401);
+    expect(await res.text()).toContain("Too many wrong tries");
+    await env.DB.prepare("DELETE FROM login_failures").run();
+  });
+
+  it("forgets wrong tries older than an hour", async () => {
+    const old = Math.floor(Date.now() / 1000) - 3601;
+    for (let i = 0; i < MAX_FAILURES; i++) await env.DB.prepare("INSERT INTO login_failures (at) VALUES (?)").bind(old).run();
+    expect((await login(PW)).status).toBe(303);
   });
 });

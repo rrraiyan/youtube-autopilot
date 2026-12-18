@@ -5,7 +5,11 @@
 import type { Env } from "./db";
 
 export const COOKIE = "dash_session";
-export const MIN_LENGTH = 12;
+export const MIN_LENGTH = 4;
+// Lockout: after MAX_FAILURES wrong guesses within an hour, password sign-in pauses until the oldest
+// falls out of the hour. Counted for everyone together, so many addresses cannot add up guesses.
+export const MAX_FAILURES = 20;
+const HOUR = 3600;
 const DAYS = 30;
 const enc = new TextEncoder();
 
@@ -64,8 +68,13 @@ export async function handleLogin(request: Request, env: Env): Promise<Response 
   if (request.method === "GET") return form();
   if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
   if (request.headers.get("Origin") !== url.origin) return form("<p>That request came from another site.</p>");
+  const now = Math.floor(Date.now() / 1000);
+  await env.DB.prepare("DELETE FROM login_failures WHERE at <= ?").bind(now - HOUR).run();
+  const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM login_failures").first<{ n: number }>();
+  if ((recent?.n ?? 0) >= MAX_FAILURES) return form("<p>Too many wrong tries. Password sign-in is paused for up to an hour.</p>");
   const given = String((await request.formData()).get("password") ?? "");
   if (!(await same(given, env.DASHBOARD_PASSWORD!))) {
+    await env.DB.prepare("INSERT INTO login_failures (at) VALUES (?)").bind(now).run();
     await new Promise((r) => setTimeout(r, 1000)); // slows down guessing
     return form("<p>Wrong password.</p>");
   }

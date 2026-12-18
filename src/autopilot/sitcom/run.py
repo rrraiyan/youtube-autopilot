@@ -14,16 +14,18 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-CAST = "series/bangla-comedy/cast.json"
-BIBLE = "series/bangla-comedy/bible.md"
+SHOW = "series/bangla-comedy"
 CUT_ERRORS = ("listener", "no pause near", "cut looks wrong", "pauses for", "came out silent", "spoken before", "not in the script")
 MAX_RERECORDS = 2  # a recording that keeps cutting badly will not fix itself: stop rather than spend the allowance
 
 
 class Runner:
-    def __init__(self, episode: Path, out: Path, extra: list[str], sleep=time.sleep, dashboard=None):
+    def __init__(self, episode: Path, out: Path, extra: list[str], sleep=time.sleep, dashboard=None, show: str = SHOW,
+                 painter=None):
         from autopilot.sitcom.dashboard import Dashboard
         self.episode, self.out, self.extra, self._sleep = episode, out, extra, sleep
+        self.show_dir, self._painter = Path(show), painter
+        self.cast_path, self.bible_path = str(self.show_dir / "cast.json"), str(self.show_dir / "bible.md")
         self.dash = dashboard if dashboard is not None else Dashboard()
         self.voices, self.log_path, self.ready = out / "voices", out / "run.log", out / "ready.json"
 
@@ -49,8 +51,8 @@ class Runner:
 
     def prepare_step(self) -> bool:
         for attempt in range(1, 6):
-            code, tail = self.run(["autopilot.sitcom.prepare", "--episode", str(self.episode), "--bible", BIBLE,
-                                   "--cast", CAST, "--out", str(self.out)])
+            code, tail = self.run(["autopilot.sitcom.prepare", "--episode", str(self.episode), "--bible", self.bible_path,
+                                   "--cast", self.cast_path, "--out", str(self.out)])
             if code == 0:
                 return True
             if "prepare: STOPPED" in tail:
@@ -67,7 +69,7 @@ class Runner:
         """The recording whose lines are not all cut yet, if it was already made."""
         from autopilot.sitcom import voices
         ep = json.loads(self.ready.read_text(encoding="utf-8"))
-        cast = json.loads(Path(CAST).read_text(encoding="utf-8"))
+        cast = json.loads(Path(self.cast_path).read_text(encoding="utf-8"))
         lines = [ln for sc in ep["scenes"] for ln in sc["lines"]]
         keys = [voices.character(cast, ln["who"]) for ln in lines]
         for key, mine, whole in voices.batches(keys, self.voices):
@@ -80,7 +82,7 @@ class Runner:
         cut_fails = rerecords = 0
         failing = None
         for attempt in range(1, 200):
-            code, tail = self.run(["autopilot.sitcom.voices", "--batch", "--episode", str(self.ready), "--cast", CAST,
+            code, tail = self.run(["autopilot.sitcom.voices", "--batch", "--episode", str(self.ready), "--cast", self.cast_path,
                                    "--out", str(self.voices), *self.extra])
             if code == 0:
                 self.log("voices: all lines ready")
@@ -110,18 +112,47 @@ class Runner:
         self.log("voices: gave up after many attempts")
         return False
 
+    def paint_step(self) -> bool:
+        """Painted shows: paint any character face or place this episode needs that does not exist yet."""
+        from autopilot.shows import paint
+        from autopilot.shows.show import load
+        show = load(self.show_dir)
+        if show.art != "painted":
+            return True
+        ep = json.loads(self.ready.read_text(encoding="utf-8"))
+        cast = json.loads(Path(self.cast_path).read_text(encoding="utf-8"))
+        places = places_in_bible(Path(self.bible_path).read_text(encoding="utf-8"))
+        painter = self._painter or paint.Painter()
+        for attempt in range(1, 30):
+            try:
+                for key, c in cast["characters"].items():
+                    paint.paint_character(painter, self.show_dir, key, c.get("look", c.get("style", key)), show.look,
+                                          show.faces, log=self.log)
+                for sc in ep["scenes"]:
+                    paint.paint_place(painter, self.show_dir, sc["place"], places.get(sc["place"], sc["place"].replace("_", " ")),
+                                      show.look, log=self.log)
+                return True
+            except paint.PaintError as e:
+                self.log(f"paint: {e}; waiting 60 min (attempt {attempt})" if "allowance" in str(e) else f"paint: {e}; waiting 5 min")
+                self._sleep(3600 if "allowance" in str(e) else 300)
+        self.log("paint: gave up")
+        return False
+
     def main(self) -> int:
         self.out.mkdir(parents=True, exist_ok=True)
         try:
             title = json.loads(self.episode.read_text(encoding="utf-8")).get("title", "")
         except (OSError, ValueError):
             title = ""
-        self.dash.report(self.out.name, title=title, series=Path(CAST).parent.name,
+        self.dash.report(self.out.name, title=title, series=self.show_dir.name,
                          episode_file=self.episode.as_posix())
         self.log("run started")
         if not self.prepare_step() or not self.voices_step():
             return 1
-        code, _ = self.run(["autopilot.sitcom.animate", "--episode", str(self.ready), "--voices", str(self.voices),
+        if not self.paint_step():
+            return 1
+        code, _ = self.run(["autopilot.sitcom.animate", "--episode", str(self.ready), "--cast", self.cast_path,
+                            "--places", str(self.show_dir / "places"), "--voices", str(self.voices),
                             "--out", str(self.out)])
         if code != 0:
             self.log("render: FAILED, see the lines above")
@@ -131,14 +162,22 @@ class Runner:
         return 0
 
 
+def places_in_bible(bible: str) -> dict[str, str]:
+    """'- **name**: description' lines under '## Places'."""
+    import re
+    part = bible.split("## Places", 1)[-1].split("\n## ", 1)[0] if "## Places" in bible else ""
+    return {m.group(1).strip().lower(): m.group(2).strip() for m in re.finditer(r"\*\*([^*]+)\*\*\s*[:\-]\s*(.+)", part)}
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     extra = argv[argv.index("--") + 1:] if "--" in argv else []
     ap = argparse.ArgumentParser(prog="autopilot.sitcom.run")
     ap.add_argument("--episode", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--show", default=SHOW, help="the show's folder (series/<name>)")
     a = ap.parse_args(argv[: argv.index("--")] if "--" in argv else argv)
-    return Runner(a.episode, a.out, extra).main()
+    return Runner(a.episode, a.out, extra, show=a.show).main()
 
 
 if __name__ == "__main__":

@@ -1,3 +1,4 @@
+import pytest
 import io
 import json
 from pathlib import Path
@@ -67,7 +68,7 @@ def test_watch_starts_a_fresh_run_for_a_rerun(tmp_path, monkeypatch):
                                   {"id": "ep02", "rerun": 0, "episode_file": "e2.json"}]})
     started = []
     d.watch(d.Dashboard("https://dash.example", "tok", opener=fake), start=lambda cmd, **k: started.append(cmd), once=True)
-    assert len(started) == 1 and started[0][-1] == str(Path("out/ep01-v4-r3"))
+    assert len(started) == 1 and started[0][started[0].index("--out") + 1] == str(Path("out/ep01-v4-r3"))
     assert any(c[2] and c[2].get("rerun_taken") for c in fake.calls)
 
 
@@ -123,3 +124,69 @@ def test_story_reports_a_failed_room(tmp_path, monkeypatch):
     fake = FakeOpen({"brief": "x"})
     assert d.story(d.Dashboard("https://dash.example", "tok", opener=fake), "s1", run=FakeRun(None, code=1)) == 1
     assert fake.calls[-1][2]["status"] == "failed"
+
+
+class Router:
+    """A fake dashboard: answers GET /api/shows and records every POST."""
+    def __init__(self, shows):
+        self.shows, self.posts = shows, []
+
+    def __call__(self, req, timeout):
+        if req.get_method() == "GET":
+            return io.BytesIO(json.dumps({"shows": self.shows, "episodes": []}).encode())
+        self.posts.append((req.full_url.split("/api/")[1], json.loads(req.data)))
+        return io.BytesIO(b"{}")
+
+
+def test_build_show_writes_paints_sends_pictures_and_marks_ready(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    from test_shows import ANSWER, FakeLLM, FakePainter
+    blue = [(20, 40, 120)] * 40
+    r = Router([{"slug": "night-guard", "name": "Night Guard", "genre": "horror", "language": "english", "premise": "p", "characters": "Rafi"}])
+    code = d.build_show(d.Dashboard("https://x", "t", opener=r), "night-guard", llm=FakeLLM(ANSWER), painter=FakePainter(blue), sleep=lambda s: None)
+    assert code == 0
+    statuses = [b.get("status") for u, b in r.posts if u == "shows/night-guard"]
+    assert statuses[0] == "building" and statuses[-1] == "ready"
+    media = [b for u, b in r.posts if u.endswith("/media")]
+    assert {m["name"] for m in media if m["kind"] == "character"} == {"rafi", "mina"}
+    assert {m["name"] for m in media if m["kind"] == "place"} == {"gate", "ward"}
+    assert all(m["data"].startswith("data:image/") for m in media)
+
+
+def test_build_show_reports_a_failed_write_and_cleans_up(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    from test_shows import FakeLLM
+    r = Router([{"slug": "bad", "name": "Bad", "genre": "horror", "premise": "p"}])
+    assert d.build_show(d.Dashboard("https://x", "t", opener=r), "bad", llm=FakeLLM({"nope": 1}, {"nope": 1}, {"nope": 1})) == 1
+    assert r.posts[-1][1]["status"] == "failed" and not Path("series/bad").exists()
+
+
+def test_watch_starts_a_queued_show(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    r = Router([{"slug": "night-guard", "status": "queued"}])
+    started = []
+    d.watch(d.Dashboard("https://x", "t", opener=r), start=lambda cmd, **k: started.append(cmd), once=True)
+    assert started[0][-2:] == ["show", "night-guard"]
+
+
+def test_make_ideas_sends_them_to_the_show():
+    from test_shows import IDEAS, FakeLLM
+    r = Router([])
+    assert d.make_ideas(d.Dashboard("https://x", "t", opener=r), "bangla-comedy", llm=FakeLLM(IDEAS)) == 0
+    url, body = r.posts[-1]
+    assert url == "shows/bangla-comedy/ideas" and len(body["ideas"]) == 4
+    assert d.make_ideas(d.Dashboard("https://x", "t", opener=r), "no-such-show", llm=FakeLLM(IDEAS)) == 1
+
+
+def test_watch_asks_for_ideas_once_per_half_hour():
+    r = Router([{"slug": "bangla-comedy", "status": "ready", "ideas_wanted": 1}])
+    started, loops = [], []
+
+    def sleep(s):
+        loops.append(s)
+        if len(loops) == 2:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        d.watch(d.Dashboard("https://x", "t", opener=r), start=lambda cmd, **k: started.append(cmd), sleep=sleep)
+    assert [c[-2:] for c in started] == [["ideas", "bangla-comedy"]]  # three polls, one run

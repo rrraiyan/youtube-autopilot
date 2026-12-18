@@ -69,11 +69,23 @@ def numbered(ep: dict) -> str:
     return "\n".join(out)
 
 
-def prompt(ep: dict, bible: str, cast: dict) -> str:
+def prompt_text(show=None) -> str:
+    """The director's instructions for a show; the Bangla comedy (show None or its rig cast) gets PROMPT unchanged."""
+    if show is None or show.art == "rig":
+        return PROMPT
+    kind = f"{show.language} {show.profile['label'].lower()} series"
+    lead = show.lead or "the lead"
+    return (PROMPT.replace("a Bangla sitcom episode", f"a {kind} episode")
+            .replace("what Tahsin wants, what stands in his way", f"what {lead} wants, what stands in their way")
+            .replace("Keep the brisk, natural pace of a sitcom: lines follow each other quickly.",
+                     f"Keep this show's pace ({show.profile['pace']}), and lines still follow each other without gaps."))
+
+
+def prompt(ep: dict, bible: str, cast: dict, show=None) -> str:
     speakers = dict.fromkeys(character(cast, ln["who"]) for ln in all_lines(ep))
     listing = "\n".join(f"- {ln_who} -> {key}" for key in speakers
                         for ln_who in sorted({ln["who"] for ln in all_lines(ep) if character(cast, ln["who"]) == key}))
-    return PROMPT.format(bible=bible, cast=listing, script=numbered(ep), arc_words=MAX_ARC_WORDS,
+    return prompt_text(show).format(bible=bible, cast=listing, script=numbered(ep), arc_words=MAX_ARC_WORDS,
                          delivery_words=MAX_DELIVERY_WORDS)
 
 

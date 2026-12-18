@@ -96,14 +96,27 @@ def majors(answer: dict) -> int:
     return sum(h.get("severity") == "major" for h in answer.get("holes", []))
 
 
-def fix(llm, ep: dict, bible: str, rounds: int = 3) -> tuple[dict, list[dict]]:
+def prompt_text(show=None) -> str:
+    """The editor's instructions for a show; the Bangla comedy (show None or its rig cast) gets PROMPT unchanged."""
+    if show is None or show.art == "rig":
+        return PROMPT
+    kind = f"{show.language} {show.profile['label'].lower()} series"
+    return (PROMPT.replace("a Bangla family sitcom (2D animated, YouTube)", f"a {kind} (2D animated, YouTube)")
+            .replace(", unless that is the joke and the script says so", "")
+            .replace("A punchline must still end on the joke. Keep the joke, the rhythm and the length about the same.",
+                     "Keep the rhythm, the mood and the length about the same.")
+            .replace("Write fixed lines in Dhaka colloquial Bangla in Bangla script with English words in Latin letters, as the bible says.",
+                     f"Write fixed lines in {show.speech}, as the bible says."))
+
+
+def fix(llm, ep: dict, bible: str, rounds: int = 3, show=None) -> tuple[dict, list[dict]]:
     """Check and fix until no major hole is left or `rounds` passes have run. Returns the script and every pass."""
     from autopilot.writers_room import ask_json
 
     names, passes = cast_names(bible), []
     for _ in range(rounds):
         notes = "\n".join(f"- lines {h['lines']}: {h['problem']}" for p in passes for h in p["holes"])
-        prompt = PROMPT.format(bible=bible, script=numbered(ep), earlier=EARLIER.format(notes=notes) if notes else "")
+        prompt = prompt_text(show).format(bible=bible, script=numbered(ep), earlier=EARLIER.format(notes=notes) if notes else "")
         answer = ask_json(llm, prompt, lambda a: check_answer(ep, a, names))
         passes.append(answer)
         ep = apply(ep, answer)

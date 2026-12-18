@@ -7,6 +7,8 @@ Without them every call does nothing, so runs work the same with or without a da
 
     python -m autopilot.sitcom.dashboard watch       # on the PC: start new stories and reruns asked for there
     python -m autopilot.sitcom.dashboard story <id>  # one new story: writers' room, then the usual run
+    python -m autopilot.sitcom.dashboard show <slug> # one new show: Claude writes it, the painter draws the cast
+    python -m autopilot.sitcom.dashboard ideas <slug># next-episode ideas for a show, from its story and comments
 """
 import json
 import os
@@ -80,13 +82,21 @@ class Dashboard:
         return (self._call("/api/episodes") or {}).get("episodes", [])
 
 
-BIBLE = "series/bangla-comedy/bible.md"
+DEFAULT_SHOW = "bangla-comedy"
+
+
+def show_dir(slug: str | None) -> Path:
+    """series/<slug>, only for a plain folder name that exists; otherwise the Bangla comedy."""
+    if slug and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,60}", slug) and (Path("series") / slug / "bible.md").exists():
+        return Path("series") / slug
+    return Path("series") / DEFAULT_SHOW
 
 
 def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None) -> int:
     """A story started from the dashboard's New page: the writers' room writes it from the idea, then the run goes on."""
     info = dash._call(f"/api/episodes/{run_id}") or {}
     brief = info.get("brief", "")
+    show = show_dir(info.get("series"))
     if not brief:
         dash.report(run_id, status="failed", detail="No idea was saved with this story.")
         return 1
@@ -96,7 +106,7 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None) -> in
     dash.report(run_id, stage="script", status="running", detail="The writers' room is writing and judging the script.",
                 log_append="writers' room: started")
     with (out / "room.log").open("a", encoding="utf-8") as log:
-        r = run([sys.executable, "-m", "autopilot.writers_room", "write", "--bible", BIBLE, "--brief", brief,
+        r = run([sys.executable, "-m", "autopilot.writers_room", "write", "--bible", str(show / "bible.md"), "--brief", brief,
                  "--out", str(room), "--name", "script"], stdout=log, stderr=subprocess.STDOUT)
     script = room / "script.json"
     if r.returncode != 0 or not script.exists():
@@ -117,13 +127,138 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None) -> in
                 log_append="writers' room: script ready")
     if runner is None:
         from autopilot.sitcom.run import Runner
-        runner = Runner(episode, out, [], dashboard=dash)
+        runner = Runner(episode, out, [], dashboard=dash, show=str(show))
     return runner.main()
 
 
+def thumbnail(img, height: int = 360) -> str:
+    """A small picture as a data: URL for the dashboard (PNG keeps the cut-out's transparency)."""
+    import base64
+    import io
+    from PIL import Image
+    im = img if not isinstance(img, (str, Path)) else Image.open(img)
+    im = im.convert("RGBA")
+    im = im.resize((max(1, round(im.width * height / im.height)), height), Image.LANCZOS)
+    if im.width > height * 2:
+        im = im.resize((height * 2, round(im.height * height * 2 / im.width)), Image.LANCZOS)
+    buf = io.BytesIO()
+    if im.getextrema()[3][0] < 255:
+        im.save(buf, "PNG", optimize=True)
+        return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    im.convert("RGB").save(buf, "JPEG", quality=80)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def send_pictures(dash: "Dashboard", show_dir: Path) -> None:
+    """Characters (their neutral face) and places, as small previews on the show's page."""
+    import json as _json
+    from autopilot.shows.show import load
+    show = load(show_dir)
+    cast = _json.loads((show_dir / "cast.json").read_text(encoding="utf-8"))
+    for key, c in cast["characters"].items():
+        if c.get("art") and (show_dir / c["art"] / "neutral.png").exists():
+            dash._call(f"/api/shows/{show.slug}/media", {"kind": "character", "name": key, "data": thumbnail(show_dir / c["art"] / "neutral.png")})
+        elif c.get("rig"):
+            from autopilot.sitcom import rig
+            dash._call(f"/api/shows/{show.slug}/media", {"kind": "character", "name": key, "data": thumbnail(rig.CAST[c["rig"]]("neutral"))})
+    for place in sorted((show_dir / "places").glob("*.jpg")):
+        dash._call(f"/api/shows/{show.slug}/media", {"kind": "place", "name": place.stem.lower()[:40], "data": thumbnail(place, 240)})
+
+
+def sync_shows(dash: "Dashboard") -> None:
+    """Every show folder on this PC appears on the dashboard (the Bangla comedy included), with its pictures."""
+    from autopilot.shows.show import all_shows
+    known = {s["slug"] for s in (dash._call("/api/shows") or {}).get("shows", [])}
+    for show in all_shows():
+        if show.slug in known:
+            continue
+        dash._call(f"/api/shows/{show.slug}", {"name": show.name, "genre": show.genre, "language": show.language,
+                                                "premise": show.premise, "look": show.look, "status": "ready", "detail": ""})
+        send_pictures(dash, show.dir)
+
+
+def build_show(dash: "Dashboard", slug: str, llm=None, painter=None, sleep=time.sleep) -> int:
+    """A show started from the dashboard: Claude writes the bible and cast, the painter draws everyone."""
+    from autopilot.shows import create, paint
+    from autopilot.shows.show import load
+    info = next((s for s in (dash._call("/api/shows") or {}).get("shows", []) if s.get("slug") == slug), None)
+    if not info:
+        return 1
+    d = Path("series") / slug
+    if not (d / "bible.md").exists():
+        dash._call(f"/api/shows/{slug}", {"status": "building", "detail": "Claude is writing the show's rules, cast and places."})
+        try:
+            if llm is None:
+                from autopilot.claude_cli import ClaudeCLI
+                llm = ClaudeCLI("opus")
+            create.create(llm, slug, info["name"], info["genre"], info.get("language", "bangla"), info["premise"],
+                          info.get("characters", ""), info.get("look", ""))
+        except Exception as e:  # report and stop; nothing half-written is kept
+            import shutil
+            shutil.rmtree(d, ignore_errors=True)
+            dash._call(f"/api/shows/{slug}", {"status": "failed", "detail": f"Writing the show failed: {str(e)[:300]}"})
+            return 1
+    show = load(d)
+    from autopilot.sitcom.run import places_in_bible
+    places = places_in_bible(show.bible.read_text(encoding="utf-8"))
+    painter = painter or paint.Painter()
+    for attempt in range(1, 48):
+        dash._call(f"/api/shows/{slug}", {"status": "painting", "look": show.look,
+                                           "detail": "Painting every character and place (each face is drawn from one master picture)."})
+        try:
+            create.paint_cast(show, painter, log=lambda m: None)
+            for name, desc in list(places.items())[:5]:
+                paint.paint_place(painter, d, name, desc, show.look, log=lambda m: None)
+            break
+        except paint.PaintError as e:
+            send_pictures(dash, d)
+            dash._call(f"/api/shows/{slug}", {"status": "painting", "detail": f"{e}; trying again in an hour."})
+            sleep(3600)
+    else:
+        dash._call(f"/api/shows/{slug}", {"status": "failed", "detail": "Painting kept failing."})
+        return 1
+    send_pictures(dash, d)
+    dash._call(f"/api/shows/{slug}", {"status": "ready", "detail": f"{len(json.loads(show.cast.read_text(encoding='utf-8'))['characters'])} characters painted."})
+    return 0
+
+
+def make_ideas(dash: "Dashboard", slug: str, llm=None) -> int:
+    """Claude pitches the show's next episodes from its bible, the episodes so far and the team's comments."""
+    from autopilot.shows import ideas
+    from autopilot.shows.show import load
+    d = Path("series") / slug
+    if not (d / "bible.md").exists():
+        return 1
+    context = dash._call(f"/api/shows/{slug}/context") or {}
+    if llm is None:
+        from autopilot.claude_cli import ClaudeCLI
+        llm = ClaudeCLI("opus")
+    dash._call(f"/api/shows/{slug}/ideas", {"ideas": ideas.suggest(llm, load(d), context)})
+    return 0
+
+
+IDEAS_WAIT = 30 * 60  # one ideas run per show per half hour, however often the button is pressed
+
+
 def watch(dash: Dashboard, every: int = 60, sleep=time.sleep, start=subprocess.Popen, once: bool = False):
-    """Starts each new story and each rerun asked for on the dashboard, in the background."""
+    """Starts each new show, new story and rerun asked for on the dashboard, in the background."""
+    try:
+        sync_shows(dash)
+    except Exception:  # a picture that fails to send must not stop the watcher
+        pass
+    asked: dict[str, float] = {}
     while True:
+        for s in (dash._call("/api/shows") or {}).get("shows", []):
+            slug = s.get("slug", "")
+            if s.get("ideas_wanted") and s.get("status") == "ready" and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,60}", slug) \
+                    and time.time() - asked.get(slug, 0) > IDEAS_WAIT:
+                asked[slug] = time.time()
+                start([sys.executable, "-m", "autopilot.sitcom.dashboard", "ideas", slug],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if s.get("status") == "queued" and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,60}", s.get("slug", "")):
+                dash._call(f"/api/shows/{s['slug']}", {"status": "building", "detail": "Picked up by the PC."})
+                start([sys.executable, "-m", "autopilot.sitcom.dashboard", "show", s["slug"]],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for e in dash.episodes():
             if e.get("status") == "queued" and e.get("brief"):
                 dash.report(e["id"], status="running", detail="Picked up by the PC.")
@@ -139,7 +274,8 @@ def watch(dash: Dashboard, every: int = 60, sleep=time.sleep, start=subprocess.P
             out = Path("out", f"{base}-r{n}")
             dash.report(e["id"], rerun_taken=True, log_append=f"rerun started as {out.name}")
             out.mkdir(parents=True)
-            start([sys.executable, "-m", "autopilot.sitcom.run", "--episode", e["episode_file"], "--out", str(out)],
+            start([sys.executable, "-m", "autopilot.sitcom.run", "--episode", e["episode_file"], "--out", str(out),
+                   "--show", str(show_dir(e.get("series")))],
                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if once:
             return
@@ -152,6 +288,10 @@ if __name__ == "__main__":
         sys.exit("DASHBOARD_URL and DASHBOARD_ENGINE_TOKEN are not set")
     if sys.argv[1:] == ["watch"]:
         watch(d)
+    elif len(sys.argv) == 3 and sys.argv[1] == "ideas" and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,60}", sys.argv[2]):
+        sys.exit(make_ideas(d, sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == "show" and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,60}", sys.argv[2]):
+        sys.exit(build_show(d, sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == "story" and re.fullmatch(r"[A-Za-z0-9._-]{1,80}", sys.argv[2]):
         sys.exit(story(d, sys.argv[2]))
     else:

@@ -21,7 +21,7 @@ small,.muted{color:#666}`;
 
 function layout(title: string, body: string, msg = ""): Response {
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style></head><body>
-<nav><a href="/">Needs attention</a><a href="/videos">Videos</a><a href="/topics">Topics</a><a href="/comments">Comments</a><a href="/settings">Settings</a></nav>
+<nav><a href="/">Needs attention</a><a href="/videos">Videos</a><a href="/topics">Topics</a><a href="/comments">Comments</a><a href="/settings">Settings</a><a href="/episodes">Episodes</a></nav>
 ${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h1>${esc(title)}</h1>${body}</body></html>`;
   return new Response(html, {
     headers: {

@@ -67,7 +67,7 @@ def render_many(jobs) -> None:
             time.sleep(pause)
 
 
-@app.function(cpu=8, memory=16384, timeout=3600, volumes={"/vol/cache": cache_vol, "/vol/out": out_vol},
+@app.function(cpu=8, memory=16384, timeout=7200, volumes={"/vol/cache": cache_vol, "/vol/out": out_vol},
               secrets=[modal.Secret.from_name("autopilot-keys")])
 def make(args: list[str]) -> str:
     """Run `python -m autopilot <args> --cache /vol/cache --out /vol/out/<job>`; return the package folder on the out volume."""
@@ -111,7 +111,7 @@ def make(args: list[str]) -> str:
     return package
 
 
-@app.function(cpu=8, memory=16384, timeout=3600, volumes={"/vol/cache": cache_vol, "/vol/out": out_vol},
+@app.function(cpu=8, memory=16384, timeout=7200, volumes={"/vol/cache": cache_vol, "/vol/out": out_vol},
               secrets=[modal.Secret.from_name("autopilot-keys")])
 def make_story(args: list[str]) -> str:
     """Story mode: `python -m autopilot.story <args> --cache /vol/cache --out /vol/out/<job>`; return the episode folder."""

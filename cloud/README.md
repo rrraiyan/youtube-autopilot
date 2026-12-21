@@ -7,5 +7,5 @@
 6. `src/`, `profiles/`, `playbook.md` are uploaded on every run, so code edits need no image rebuild. Only dependency changes rebuild the image (first build takes minutes).
 7. Model weights (open_clip, Whisper, Kokoro) and downloads live on volume `autopilot-cache`, fetched once.
 8. Cost: CPU $0.0000131 per core-second plus memory (modal.com/pricing); a job on 8 cores is about $0.38 per hour of run time, drawn from the free credit.
-9. Limits: CPU only (Whisper/Kokoro/CLIP are slower than on a GPU), 1 hour timeout, 8 cores / 16 GB, dependencies in `modal_app.py` mirror `pyproject.toml` by hand.
+9. Limits: CPU only (Whisper/Kokoro/CLIP are slower than on a GPU), 2 hour timeout, 8 cores / 16 GB, dependencies in `modal_app.py` mirror `pyproject.toml` by hand.
 10. Sections, Shorts and reels render in parallel containers. A job stops early if the picture-relevance model cannot load (override: `--allow-no-relevance`). Needs a Modal login only; no card for CPU.

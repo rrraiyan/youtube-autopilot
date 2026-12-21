@@ -1,3 +1,4 @@
+import os
 import sys
 import wave
 from types import SimpleNamespace
@@ -23,15 +24,22 @@ def test_kokoro_missing_gives_clear_error(monkeypatch):
         KokoroVoice()
 
 
+def _need(name):
+    """On GitHub's test run (CI is set) the voice extra is installed, so a missing module there is a failure, not a skip."""
+    if os.environ.get("CI"):
+        return __import__(name)
+    return pytest.importorskip(name)
+
+
 def test_empty_text_raises(tmp_path):
-    pytest.importorskip("kokoro")
+    _need("kokoro")
     with pytest.raises(ValueError):
         KokoroVoice().speak("   ", tmp_path / "out.wav")
 
 
 def test_voice_name_includes_speed(monkeypatch):
-    pytest.importorskip("numpy")
-    pytest.importorskip("soundfile")
+    _need("numpy")
+    _need("soundfile")
     made = []
     fake = SimpleNamespace(KPipeline=lambda lang_code: made.append(lang_code))  # no model is loaded
     monkeypatch.setitem(sys.modules, "kokoro", fake)

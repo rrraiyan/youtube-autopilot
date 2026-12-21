@@ -10,4 +10,4 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg espeak-ng
       # the voice extra (Kokoro, soundfile) so the backup-voice tests run here instead of being skipped
       - run: uv sync --extra voice
-      - run: uv run pytest -q
+      - run: uv run pytest -q -rs

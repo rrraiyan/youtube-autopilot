@@ -1001,7 +1001,8 @@ def _finish_audio(narration: Path, work: Path, music: Path | None, tag: str = ""
     if music is not None:
         try:
             mix_music(narration, music, work / f"{tag}mixed.wav")
-            narration, used = work / f"{tag}mixed.wav", music.name
+            credit = music.with_name(music.name + ".credit")  # a free-licence track carries its credit line (autopilot.music)
+            narration, used = work / f"{tag}mixed.wav", (credit.read_text(encoding="utf-8").strip() if credit.is_file() else "") or music.name
         except Exception as e:  # a broken track must not fail the run: the video goes out without music
             print(f"Music skipped: {type(e).__name__}")
             calllog.degrade("music", f"the music track {music.name} could not be mixed ({type(e).__name__}: {str(e)[:100]}); the video has no music")

@@ -14,3 +14,6 @@ bank_padding = ["aerial view", "satellite image", "landscape", "photo", "people"
 [listen]
 # what to search YouTube for when mining hook examples (python -m autopilot.hooks --profile geography)
 queries = ["geography explained", "why this country", "borders map", "world geography"]
+
+[music]
+mood = "calm cinematic ambient world documentary"

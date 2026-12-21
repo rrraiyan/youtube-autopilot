@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 
 from autopilot.footage import pexels_candidates, pick_clip, pixabay_candidates
-from autopilot import aiimage, archives, calllog, nasa, relevance
+from autopilot import aiimage, archives, calllog, captions, library, music, nasa, relevance
 from autopilot.images import STILL_SECONDS, _words, pick_image
 from autopilot.images import search as search_images
 from autopilot.maps import map_clip
@@ -24,6 +24,7 @@ from autopilot.pipeline import _direct_sections, _write_reels, load_avoid, load_
 from autopilot.profile import Profile, load_profile
 from autopilot.voice import GeminiVoice, KokoroVoice, VoiceSlot
 
+MIN_EXAMPLES = 2  # fewer example scripts in the profile folder: the team's R2 library is read too
 MUSIC = Path(__file__).resolve().parents[2] / "music"  # the owner's tracks, one folder per niche; AUTOPILOT_MUSIC names another folder (the cloud's)
 
 
@@ -151,10 +152,16 @@ def ai_finder(env, cache_dir: Path, client: httpx.Client, limit: int | None = No
     return find
 
 
-def _music(profile: str | None, slug: str) -> Path | None:
-    """The track in music/<profile>/ for this video, if the owner has put any there."""
+def _music(profile: str | None, slug: str, mood: str = "", cache_dir: Path = Path("cache")) -> Path | None:
+    """The track for this video: the owner's music/<profile>/ folder, their Drive folder, then free-licence music from the web
+    (autopilot.music). None when none is found (the video then has no music)."""
     folder = Path(os.environ["AUTOPILOT_MUSIC"]) if os.environ.get("AUTOPILOT_MUSIC") else MUSIC
-    return music_track(folder / profile, slug) if profile else None
+    try:
+        track = music.find_track(profile, mood, slug, cache_dir, local_root=folder)
+    except Exception as e:  # music is never worth failing a run over
+        calllog.degrade("music", f"music lookup failed ({type(e).__name__})")
+        return None
+    return track.path if track else None
 
 
 DEFAULT_WRITERS = "gemini-3.8-flash,gemini-3.7-flash,gemini-3.6-flash,gemini-3-flash-preview"
@@ -266,8 +273,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     profile = load_profile(args.profile)
+    if len(profile.examples) < MIN_EXAMPLES:  # the team's R2 library adds example scripts when it is set up (autopilot.library)
+        try:
+            profile.examples += library.example_scripts(args.profile or "default", args.cache, limit=MIN_EXAMPLES - len(profile.examples) + 1)
+        except Exception as e:
+            calllog.degrade("examples", f"example scripts lookup failed ({type(e).__name__})")
     playbook_text = profile.brief()
     pipeline.configure_channel(profile.bank_padding, profile.picture_rules)
+    captions.set_look(profile.caption_look)
     if args.notes:
         if not args.notes.is_file():
             print(f"Notes file not found: {args.notes}", file=sys.stderr)
@@ -290,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
                 choose_finder(os.environ, args.cache, client), client, image_finder(args.cache, client, profile, os.environ),
                 writer=kit.writer, find_map=map_finder(args.cache, client),
                 find_ai=ai_finder(os.environ, args.cache, client, profile.max_ai_images, profile.ai_style or None),
-                music=_music(args.profile, slugify(args.topic)),
+                music=_music(args.profile, slugify(args.topic), profile.music_mood, args.cache),
                 reels=True, find_ai_reels=ai_finder(os.environ, args.cache, client, profile.max_ai_reel_images, profile.ai_style or None),
                 long_pacing=profile.long_pacing, reel_pacing=profile.reel_pacing, concept=profile.concept,
                 reel_count=profile.reel_count, text_overlays=profile.text_overlays,
@@ -399,7 +412,7 @@ def _rerender(args, profile: Profile, playbook_text: str) -> int:
                 out_dir, script, sources, kit.voice, choose_finder(os.environ, args.cache, client), calls(),
                 voice_cache=args.cache / "voice", find_image=image_finder(args.cache, client, profile, os.environ),
                 find_map=map_finder(args.cache, client), find_ai=ai_finder(os.environ, args.cache, client, profile.max_ai_images, profile.ai_style or None),
-                music=_music(args.profile, slugify(args.topic)),
+                music=_music(args.profile, slugify(args.topic), profile.music_mood, args.cache),
                 find_ai_reels=ai_finder(os.environ, args.cache, client, profile.max_ai_reel_images, profile.ai_style or None),
                 long_pacing=profile.long_pacing, reel_pacing=profile.reel_pacing, cache_dir=args.cache,
                 text_overlays=profile.text_overlays, reels_future=future, count_calls=calls, judge=kit.judge, avoid=avoid,

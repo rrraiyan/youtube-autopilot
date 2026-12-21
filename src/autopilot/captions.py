@@ -1,6 +1,7 @@
 """Word-by-word (karaoke) captions as an ASS subtitle file: a few words on screen, the one being spoken in yellow."""
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from autopilot.align import Word, spread_words
@@ -10,8 +11,10 @@ WHITE, YELLOW, BLACK = "&H00FFFFFF&", "&H0000FFFF&", "&H00000000&"  # ASS colour
 GROUP_WORDS = {False: 4, True: 3}  # most words on screen at once, by vertical?
 GROUP_CHARS = {False: 32, True: 18}
 WINDOWS_FONTS = Path(os.environ.get("SystemRoot", "C:/Windows")) / "Fonts"
+ASSETS = Path(__file__).resolve().parents[2] / "assets" / "fonts"  # free (OFL) fonts kept in the repo, so cloud runs look the same
 FONTS = (  # (file, font name) in order of preference: bold sans
     (WINDOWS_FONTS / "ariblk.ttf", "Arial Black"),
+    (ASSETS / "ArchivoBlack-Regular.ttf", "Archivo Black"),  # 22 Dec: GitHub's machines have no Arial Black; this is the close match
     (WINDOWS_FONTS / "arialbd.ttf", "Arial"),
     (Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"), "DejaVu Sans"),
     (Path("/System/Library/Fonts/Supplemental/Arial Black.ttf"), "Arial Black"),
@@ -34,9 +37,49 @@ def is_bangla(text: str) -> bool:
     return bool(BENGALI.search(text or ""))
 
 
+@dataclass(frozen=True)
+class Look:
+    """A caption look: the channel's signature. Colours are ASS (&HAABBGGRR&)."""
+    font: tuple = ()  # (file, name) tried before FONTS
+    upper: bool = False
+    size: tuple = (74, 88)  # 16:9, 9:16
+    outline: tuple = (7, 8)
+    shadow: int = 0
+    back: str = BLACK  # shadow colour
+    text: str = WHITE
+    active: str = YELLOW
+    active_tags: str = ""  # extra tags on the spoken word (e.g. a small pop)
+    active_outline: str = ""  # a different outline colour and width on the spoken word, e.g. a highlighter mark
+    spacing: int = 0
+
+
+LOOKS = {
+    # the original look: bold white words, the spoken one in yellow
+    "classic": Look(),
+    # tall condensed capitals, the spoken word in warm amber with a small pop and a soft shadow
+    "signature": Look(font=(ASSETS / "Anton-Regular.ttf", "Anton"), upper=True, size=(92, 128), outline=(6, 7), shadow=4,
+                      back="&H96000000&", active="&H0000B3FF&", active_tags="\\fscx112\\fscy112", spacing=1),
+    # heavy words, the spoken one marked like a highlighter: dark letters on an amber band
+    "marker": Look(font=(ASSETS / "ArchivoBlack-Regular.ttf", "Archivo Black"), size=(72, 100), outline=(6, 7), shadow=2,
+                   back="&H96000000&", active="&H00141414&", active_outline="&H0000B3FF&,16"),
+}
+LOOK = {"name": "classic"}  # set once per run from the profile's [captions] look (set_look)
+
+
+def set_look(name: str | None) -> str:
+    """Use the named look for every caption of this run; an unknown or empty name keeps "classic". Returns the name used."""
+    LOOK["name"] = name if name in LOOKS else "classic"
+    return LOOK["name"]
+
+
+def look() -> Look:
+    return LOOKS[LOOK["name"]]
+
+
 def font(text: str = "") -> tuple[str, Path | None]:
     """The font name to ask for and the folder to look in (None: let the system choose); a Bangla font for Bangla text."""
-    for file, name in (BANGLA_FONTS if is_bangla(text) else ()) + FONTS:
+    first = () if is_bangla(text) or not look().font else (tuple(look().font),)
+    for file, name in first + (BANGLA_FONTS if is_bangla(text) else ()) + FONTS:
         if file.exists():
             return name, file.parent
     return "Arial", None
@@ -81,23 +124,35 @@ def karaoke_ass(sentences: list[Spoken], start: float, end: float, vertical: boo
     `low` are timeline spans (same clock as `start`/`end`), such as data scenes, where a vertical video's captions drop to the
     bottom of the frame; a group whose first word starts inside a span is drawn there. 16:9 captions already sit low."""
     width, height = (1080, 1920) if vertical else (1920, 1080)
+    lk = look()
     name, _ = font(" ".join(s.text for s in sentences if s.end > start and s.start < end))
-    size, outline = (88, 8) if vertical else (74, 7)
+    size, outline = lk.size[vertical], lk.outline[vertical]
     margin_v = round(height * (0.27 if vertical else 0.10))  # bottom edge: lower third for 16:9, about 70% down for 9:16
-    low_style = f"Style: KaraokeLow,{name},{size},{WHITE},{WHITE},{BLACK},{BLACK},-1,0,0,0,100,100,0,0,1,{outline},0,2,60,60,{round(height * 0.06)},1"
+
+    def style(label: str, margin: int) -> str:
+        return (f"Style: {label},{name},{size},{lk.text},{lk.text},{BLACK},{lk.back},-1,0,0,0,100,100,{lk.spacing},0,1,"
+                f"{outline},{lk.shadow},2,60,60,{margin},1")
+
     lines = [
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}", "WrapStyle: 0", "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
         "MarginR, MarginV, Encoding",
-        f"Style: Karaoke,{name},{size},{WHITE},{WHITE},{BLACK},{BLACK},-1,0,0,0,100,100,0,0,1,{outline},0,2,60,60,{margin_v},1",
-        *([low_style] if low and vertical else []),
+        style("Karaoke", margin_v),
+        *([style("KaraokeLow", round(height * 0.06))] if low and vertical else []),
         "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
+    on = f"{{\\c{lk.active}{lk.active_tags}"
+    off = f"{{\\c{lk.text}" + ("\\fscx100\\fscy100" if lk.active_tags else "")
+    if lk.active_outline:
+        colour, width_ = lk.active_outline.split(",")
+        on += f"\\3c{colour}\\bord{width_}"
+        off += f"\\3c{BLACK}\\bord{outline}"
+    on, off = on + "}", off + "}"
     every = groups([s for s in sentences if s.end > start and s.start < end], vertical)
     for g, group in enumerate(every):
-        style = "KaraokeLow" if vertical and any(a <= group[0].start < b for a, b in low) else "Karaoke"
+        kind = "KaraokeLow" if vertical and any(a <= group[0].start < b for a, b in low) else "Karaoke"
         # the last word is held a moment, but never into the next group: overlapping lines would be stacked by the renderer
         hold = min(group[-1].end + 0.05, every[g + 1][0].start) if g + 1 < len(every) else group[-1].end + 0.05
         for k, word in enumerate(group):
@@ -106,8 +161,7 @@ def karaoke_ass(sentences: list[Spoken], start: float, end: float, vertical: boo
             a, b = max(a, start), min(b, end)
             if b - a < 0.02:
                 continue
-            text = " ".join(
-                f"{{\\c{YELLOW}}}{_clean(w.text)}{{\\c{WHITE}}}" if i == k else _clean(w.text) for i, w in enumerate(group)
-            )
-            lines.append(f"Dialogue: 0,{_time(a - start)},{_time(b - start)},{style},,0,0,0,,{text}")
+            words = [_clean(w.text).upper() if lk.upper and not is_bangla(w.text) else _clean(w.text) for w in group]
+            text = " ".join(f"{on}{w}{off}" if i == k else w for i, w in enumerate(words))
+            lines.append(f"Dialogue: 0,{_time(a - start)},{_time(b - start)},{kind},,0,0,0,,{text}")
     return "\n".join(lines) + "\n"

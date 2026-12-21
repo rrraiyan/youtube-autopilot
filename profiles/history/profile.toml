@@ -31,3 +31,6 @@ ai_style = "photographic, documentary photo, photo-real, natural light, no text,
 [listen]
 # what to search YouTube for when mining hook examples (python -m autopilot.hooks --profile history)
 queries = ["history mystery", "ancient history", "lost civilization", "what really happened"]
+
+[music]
+mood = "mysterious cinematic ambient documentary"

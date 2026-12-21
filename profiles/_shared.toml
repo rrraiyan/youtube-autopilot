@@ -22,3 +22,12 @@ max_ai_reel_images = 30
 ai_style = "photographic, documentary photo, photo-real, natural light, no text, no watermark"
 # words added to the topic for the backup picture searches when the script gives too few; kept neutral so they fit any topic
 bank_padding = ["photo", "close-up", "aerial view", "people", "illustration", "diagram"]
+
+[music]
+# words for the free-licence music search when no own or Drive track is found; a profile sets its own mood
+mood = "cinematic ambient documentary background"
+
+[captions]
+# the channel's caption look: "classic" (bold white, spoken word yellow), "signature" (tall capitals, amber word with a
+# small pop) or "marker" (heavy words, spoken word on an amber highlighter band). Fonts are in assets/fonts (free, OFL).
+look = "classic"

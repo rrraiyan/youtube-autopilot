@@ -82,7 +82,7 @@ def write_package(
     credits = sorted(set(lines), key=lines.index)
     credits = [x for x in credits if x not in SHARED] + [x for x in SHARED if x in credits]
     head = f"{script.description}\n\nSources:\n" + "\n".join(s.url for s in sources if s.url in cited)
-    tail = f"\n\nMusic: {Path(music).stem}" if music else ""  # the owner adds the real credit here if the track's licence needs one
+    tail = (f"\n\nMusic: {music}" if "(CC" in music else f"\n\nMusic: {Path(music).stem}") if music else ""  # the owner adds the real credit here if the track's licence needs one
     description = head + ("\n\nFootage:\n" + "\n".join(credits) if credits else "") + tail
     if credits:  # every credit with its link, for a pinned comment when the description has no room for them
         (out_dir / "credits.txt").write_text("Footage:\n" + "\n".join(credits) + tail + "\n", encoding="utf-8")

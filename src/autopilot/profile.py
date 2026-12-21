@@ -48,6 +48,8 @@ class Profile:
     max_ai_reel_images: int = MAX_AI_REEL_IMAGES
     reel_count: int | None = None  # [reels] count: exactly this many reels; None keeps the default 3 to 5
     bank_padding: list[str] = field(default_factory=lambda: list(BANK_PADDING))  # [visuals] bank_padding: backup search angles
+    caption_look: str = "classic"  # [captions] look: classic, signature or marker (autopilot.captions.LOOKS)
+    music_mood: str = ""  # [music] mood: words for the free-licence music search, e.g. "calm ambient space"
     picture_rules: str = ""  # the playbook's "## Pictures" section: given to the picture director and judge
     text_overlays: bool = True  # [visuals] text_overlays: false = no titles, headings, numbers or hooks written over the pictures
     concept: bool = False  # [script] concept: plan hook, question, three reveals and data beats before writing
@@ -152,5 +154,7 @@ def _build(folder: Path | None, data: dict, playbook: str, name: str | None, own
         text_overlays=bool(visuals.get("text_overlays", True)),
         bank_padding=[str(w) for w in visuals.get("bank_padding", BANK_PADDING)],
         picture_rules=picture_rules(playbook),
+        music_mood=str(data.get("music", {}).get("mood", "")),
+        caption_look=str(data.get("captions", {}).get("look", "classic")),
         raw=own if own is not None else data,
     )

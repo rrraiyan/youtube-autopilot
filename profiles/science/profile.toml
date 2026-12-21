@@ -15,3 +15,6 @@ extra_image_sources = ["nasa"]
 [listen]
 # what to search YouTube for when mining hook examples (python -m autopilot.hooks --profile science)
 queries = ["science explained", "space mystery", "how does it work", "physics"]
+
+[music]
+mood = "calm ambient space cinematic"

@@ -938,8 +938,9 @@ LOUDNESS_TARGET = "I=-14:TP=-1.5:LRA=11"  # the level YouTube plays at: -14 LUFS
 LOUDNESS_RATE = 48000
 
 
-# the limiter sits 5 dB under full scale: the AAC encode adds up to about 1.1 dB (measured 16 Dec), so the true peak stays near -4 dBTP
-LEVEL_CHAIN = "acompressor=threshold=0.1:ratio=3:attack=5:release=120,volume={gain:.2f}dB,alimiter=limit=0.56:level=disabled:attack=1:release=60"
+# the limiter sits 6 dB under full scale: the AAC encode adds up to about 1.1 dB (measured 16 Dec), but the first cloud video
+# (issue 6, 21 Dec) still peaked at -1.1 dBTP with the limiter 5 dB under, so one more dB of room keeps it under -1.5
+LEVEL_CHAIN = "acompressor=threshold=0.1:ratio=3:attack=5:release=120,volume={gain:.2f}dB,alimiter=limit=0.5:level=disabled:attack=1:release=60"
 LEVEL_PASSES, LEVEL_CLOSE = 5, 0.3  # gain corrections at most, and how near -14 LUFS is near enough
 
 
@@ -1059,6 +1060,19 @@ def _thumb(path: Path, at: float) -> bytes | None:
     return relevance.thumbnail(path, at)
 
 
+def _rescored(judge: PictureJudge, topic: str, pick: "_Pick", jpeg: bytes | None) -> bool:
+    """Whether a replacement may go on screen: the judge scores it like the first picture (issue 6: replacements were never
+    scored, so a rejected picture could be swapped for another poor one). True when it scores WEAK or better, and when it cannot
+    be scored (no thumbnail, the judge stopped or is out of calls), so a replacement is never blocked by a missing judge."""
+    if jpeg is None or judge.skipped or judge.calls >= judge.max_calls:
+        return True
+    score = judge.check(topic, [{"description": pick.description, "said": pick.said, "sentence": pick.sentence, "jpeg": jpeg}])[0]
+    if score is None:
+        return True
+    judge.count(checked=1)
+    return score >= WEAK_SCORE
+
+
 def _repick(footage: _Footage, judge: PictureJudge, topic: str, pick: _Pick, before: Path | None, after: Path | None,
             weak: bytes | None = None) -> Shot | None:
     """A new shot for a rejected one: the candidate the judge chooses, else an AI picture of the description, else a picture the
@@ -1086,12 +1100,12 @@ def _repick(footage: _Footage, judge: PictureJudge, topic: str, pick: _Pick, bef
         pick.changed = f"judge: a better candidate ({best}) replaced this weak picture"
         return footage.swap(pick, shown[best - 1][0])
     best = judge.choose(topic, pick.said, pick.description, [j for _, j in shown]) if shown else None
-    if best is not None:
+    if best is not None and _rescored(judge, topic, pick, shown[best][1]):
         footage.passed.add(shown[best][0].path.name)
         pick.changed = f"judge: replaced with candidate {best + 1} of {len(shown)}"
         return footage.swap(pick, shown[best][0])
     clip = footage.fresh_ai(pick, before, after, tried)
-    if clip is not None:
+    if clip is not None and _rescored(judge, topic, pick, _thumb(clip.path, 0.5)):
         pick.changed = "judge: replaced with a new AI picture"
         return footage.swap(pick, clip)
     clip, offset = footage.repeat(pick, before, after)

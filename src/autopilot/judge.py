@@ -39,6 +39,10 @@ Rules for "search":
 - Case: when the picture is of a specific named place, object or person, start with its proper name, capitalised
   ("Pantheon Rome dome"). Otherwise write it all in lower case, even words like roman or egyptian.
 - Keep what the draft is about, and keep it a picture that fits its sentence.
+- Show the real thing, never an everyday metaphor or comparison from the narration (pizza dough, a rubber sheet, a bowling
+  ball, a kitchen sink): when a phrase explains with a comparison, show the real subject it explains instead (e.g. "black hole
+  image from the Event Horizon Telescope", "galaxy photographed by the Hubble Space Telescope"). For space, astronomy and
+  physics, prefer real telescope, spacecraft, observatory and laboratory photos (NASA, ESA) over illustrations.
 Rules for "avoid": 0 to 4 short phrases for things the description's words could wrongly bring up
 (e.g. ["citrus fruit", "lemon", "lime fruit"] for quicklime); [] when nothing is likely.
 Give exactly one entry per draft, in order.

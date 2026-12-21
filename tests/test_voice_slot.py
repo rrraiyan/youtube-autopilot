@@ -82,9 +82,9 @@ def test_one_call_voices_the_script_and_each_sentence_gets_its_own_file(tmp_path
     out = slot.voice_script(TEXTS, tmp_path, None)
     info = out.info()
     assert a.calls == 1 and {k: info[k] for k in ("engine", "voice", "calls")} == {"engine": "model-a", "voice": "Charon", "calls": 1}
-    assert info["pace"]["target_wpm"] == 200 and set(info["pace"]["before"]) == {0, 1, 2}  # 0.3 s a word, already even
+    assert info["pace"]["target_wpm"] == 155 and set(info["pace"]["before"]) == {0, 1, 2}  # 0.3 s a word (200 wpm): slowed toward the 155 cap
     assert [len(p) for p in out.paths] == [2, 1, 1]
-    assert out.lengths[0][0] == pytest.approx(0.9, abs=0.02)  # three words of 0.3 s, no air in the fake recording
+    assert out.lengths[0][0] == pytest.approx(0.9 / 0.88, abs=0.04)  # three words of 0.3 s, slowed by the most allowed (12%)
     assert [w.text for w in out.words[0][0]] == ["One", "two", "three."]
     assert out.words[0][0][0].start == pytest.approx(0.0, abs=0.01)  # times count from the start of the sentence's file
 
@@ -356,6 +356,13 @@ def test_pace_change_is_clamped(tmp_path):
     out = pace_narration(tmp_path, [(100, 10.0), (100, 10.0), (100, 20.0)])
     even_pace(out)
     assert out.lengths[2][0] == pytest.approx(20.0 / 1.12, abs=0.05)
+
+
+def test_the_even_pace_never_goes_above_the_cap(tmp_path):
+    # issue 6: three even sections at 600 wpm with a 540 wpm cap are each slowed by 10%
+    out = pace_narration(tmp_path, [(100, 10.0), (100, 10.0), (100, 10.0)])
+    even_pace(out, max_wpm=540)
+    assert out.pace["target_wpm"] == 540 and all(out.lengths[n][0] == pytest.approx(10.0 / 0.9, abs=0.05) for n in range(3))
 
 
 def test_ffmpeg_failure_keeps_the_original(tmp_path, monkeypatch, capsys):

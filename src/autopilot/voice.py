@@ -21,6 +21,7 @@ SAMPLE_RATE = 24000
 CHUNK_WORDS = 450
 PACE_TOLERANCE = 0.04  # a section within 4% of the target pace is left alone
 PACE_CLAMP = (0.88, 1.12)  # the most a section is sped up or slowed down
+PACE_MAX_WPM = 155  # issue 6 (21 Dec): a lively take read at the median pace felt rushed; the even pace never goes above this
 MIN_SENTENCE_HEARD = 0.6  # a sentence with fewer of its words heard than this counts as missing from the recording
 TAIL_WORDS = 5  # the last words of a chunk must all be heard: a voice that stops early loses the end
 RETRY_CAP = 30.0  # seconds: the longest a 429/5xx answer may ask us to wait before the one retry
@@ -199,8 +200,9 @@ def _stretch_wav(src: Path, dst: Path, factor: float) -> None:
         raise RuntimeError((r.stderr or "ffmpeg failed").strip().splitlines()[-1][:120] if (r.stderr or "").strip() else "ffmpeg failed")
 
 
-def even_pace(out: "Narration") -> "Narration":
-    """Give every section the narration's median pace by time-stretching its sentence WAVs (pitch kept). Never raises."""
+def even_pace(out: "Narration", max_wpm: float | None = None) -> "Narration":
+    """Give every section the narration's median pace (at most `max_wpm`) by time-stretching its sentence WAVs (pitch kept).
+    A section is never sped up past the pace it was read at when that pace is already above `max_wpm`. Never raises."""
     paces = {n: _section_pace(out, n) for n in range(len(out.paths))}
     paces = {n: p for n, p in paces.items() if p}
     if len(paces) < 2:
@@ -208,6 +210,8 @@ def even_pace(out: "Narration") -> "Narration":
     ordered = sorted(paces.values())
     mid = len(ordered) // 2
     target = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+    if max_wpm:
+        target = min(target, max_wpm / 60)
     after, changed = dict(paces), []
     for n, pace in paces.items():
         if abs(pace - target) / target <= PACE_TOLERANCE:
@@ -459,7 +463,7 @@ class VoiceSlot:
         if not self._listen:
             out.note = "word times estimated by letter count (no speech-to-text model could load)"
         out.engine, out.voice, out.calls = v.engine, v.voice_name, self._spent
-        return even_pace(out)
+        return even_pace(out, PACE_MAX_WPM)
 
     def _speak(self, v: GeminiVoice, text: str, path: Path) -> None:
         """One request for a chunk; when it fails, once more after VOICE_RETRY_WAIT s on the same model (the next model only after that)."""

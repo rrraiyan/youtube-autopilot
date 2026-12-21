@@ -27,7 +27,7 @@ def _pics(folder: Path, count: int) -> list[Path]:
     out = []
     for n in range(count):
         out.append(folder / f"q{n}.jpg")
-        Image.new("RGB", (64, 36), (10, 20, 30 + n)).save(out[-1])
+        Image.new("RGB", (64, 36), (10, 20 + (37 * n) % 200, 30 + n)).save(out[-1])  # thumbnails that differ, so a re-scored replacement is told apart
     return out
 
 
@@ -46,8 +46,9 @@ class Pool:
 class JudgeLLM:
     """A fake cheap model for pictures. Rejects every check row whose sentence says "wrong"; picks candidate `best` when choosing."""
 
-    def __init__(self, best=1, fail_at=None, reply=None, why="Gemini request failed with status 503: overloaded"):
+    def __init__(self, best=1, fail_at=None, reply=None, why="Gemini request failed with status 503: overloaded", reject_replacements=False):
         self.best, self.fail_at, self.reply, self.why = best, fail_at, reply, why
+        self.reject_replacements, self.bad = reject_replacements, set()
         self.calls, self.prompts, self.sent = 0, [], []
 
     def complete_images(self, prompt, jpegs):
@@ -61,7 +62,13 @@ class JudgeLLM:
         if "candidate pictures are attached" in prompt:
             return json.dumps({"best": self.best})
         rows = [line for line in prompt.splitlines() if line.startswith("Picture ")]
-        return json.dumps({"results": [{"picture": n, "fits": "wrong" not in r, "reason": "a fruit"} for n, r in enumerate(rows, 1)]})
+        # the first check rejects the pictures of "wrong" sentences; a later check (a replacement re-scored) rejects only a
+        # picture that was rejected before, or every one when `reject_replacements` is set
+        first = not self.bad
+        bad = [("wrong" in r) and (first or self.reject_replacements or jpegs[n - 1] in self.bad) for n, r in enumerate(rows, 1)]
+        if first:
+            self.bad = {jpegs[n - 1] for n, b in enumerate(bad, 1) if b} or {b""}
+        return json.dumps({"results": [{"picture": n, "fits": not b, "reason": "a fruit"} for n, b in enumerate(bad, 1)]})
 
 
 def _shots(footage, said, count=4):
@@ -260,11 +267,11 @@ def test_the_judge_sends_back_a_rejected_shot_and_it_gets_a_new_picture(tmp_path
     out = _judge_shots(footage, shots, judge, "Roman concrete")
     assert [s.clip for s in out][0::2] == [s.clip for s in shots][0::2] and out[1].clip != shots[1].clip and out[3].clip == shots[3].clip
     assert out[1].clip.name == "q4.jpg"  # the next picture the search had
-    assert judge.stats == {"checked": 4, "rejected": 1, "weak": 0, "replaced": 1} and judge.calls == 2 and llm.sent == [4, 2]  # four pictures to check, then two fresh candidates
+    assert judge.stats == {"checked": 5, "rejected": 1, "weak": 0, "replaced": 1} and judge.calls == 3 and llm.sent == [4, 2, 1]  # four pictures to check, two fresh candidates, then the chosen one re-scored
     assert "Roman concrete" in llm.prompts[0] and "The wrong picture sentence." in llm.prompts[0]
     assert footage.uses[shots[1].clip.name] == 0 and footage.uses["q4.jpg"] == 1
     assert out[1].start == shots[1].start and out[1].end == shots[1].end
-    assert judge.line() == "Picture judge: 4 checked, 1 rejected, 0 weak, 1 replaced (2 calls)"
+    assert judge.line() == "Picture judge: 5 checked, 1 rejected, 0 weak, 1 replaced (3 calls)"
 
 
 def test_no_good_candidate_gives_an_ai_picture_else_a_picture_that_passed(tmp_path):
@@ -281,6 +288,19 @@ def test_no_good_candidate_gives_an_ai_picture_else_a_picture_that_passed(tmp_pa
     judge = PictureJudge(JudgeLLM(best=None))
     out = _judge_shots(footage, shots, judge, "T")
     assert out[1].clip == shots[3].clip and judge.calls == 1 and judge.stats["replaced"] == 1  # no candidates: no choose call
+
+
+def test_a_replacement_that_scores_low_is_not_used(tmp_path):
+    # issue 6: replacements are re-scored; a chosen candidate and a new AI picture that both score low give way to a
+    # picture the judge already accepted, shown again
+    pool = Pool(tmp_path / "pics", 8)
+    made = _pics(tmp_path / "ai", 3)[2:]
+    footage = _Footage(pool, find_ai=lambda q, w, used: Clip(made[0], "u", "ai", 5.0, frozenset(w)))
+    shots = _shots(footage, SAID)
+    judge = PictureJudge(JudgeLLM(best=1, reject_replacements=True))
+    out = _judge_shots(footage, shots, judge, "T")
+    assert out[1].clip != made[0] and out[1].clip in {shots[0].clip, shots[2].clip, shots[3].clip}
+    assert judge.stats["replaced"] == 1 and judge.stats["checked"] == 6  # 4 first, then the candidate and the AI picture
 
 
 def test_a_failing_judge_keeps_every_pick_and_never_raises(tmp_path, capsys):

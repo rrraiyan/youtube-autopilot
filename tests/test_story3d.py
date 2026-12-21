@@ -47,7 +47,7 @@ def test_good_plan_is_used_and_times_fit_the_beat():
 def test_props_are_checked():
     import sys
     from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "blender"))
+    sys.path.append(str(Path(__file__).resolve().parents[1] / "blender"))  # at the end, so blender/catalogue.py never hides the real "catalogue" package spaCy needs
     from anim3d import spec
     shot = {"set": "kitchen", "seconds": 2.0, "characters": [{"id": "elias", "at": "centre"}], "actions": [],
             "camera": {"move": "static"}, "events": [], "props": [{"kind": "logbook", "at": "table"}]}

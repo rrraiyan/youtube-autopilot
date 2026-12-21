@@ -36,7 +36,7 @@ from autopilot.story import (CTA_SECONDS, HOOK_SECONDS, WRITER_MODEL, add_title_
 
 ROOT = Path(__file__).resolve().parents[2]
 BLENDER_DIR = ROOT / "blender"
-sys.path.insert(0, str(BLENDER_DIR))
+sys.path.append(str(BLENDER_DIR))  # at the end, so blender/catalogue.py never hides the real "catalogue" package spaCy needs
 from anim3d import spec as shotspec  # noqa: E402  (plain Python, no Blender needed)
 
 CATALOGUE = BLENDER_DIR / "anim3d" / "catalogue.json"

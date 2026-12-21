@@ -2,7 +2,7 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "blender"))
+sys.path.append(str(Path(__file__).resolve().parents[1] / "blender"))  # at the end, so blender/catalogue.py never hides the real "catalogue" package spaCy needs
 from anim3d import recipes  # noqa: E402
 
 from autopilot import cast  # noqa: E402

@@ -82,7 +82,7 @@ The folder is `out/<topic-as-words-and-hyphens>/`.
 1. In your GitHub repository open Settings, then Secrets and variables, then Actions.
 2. Choose "New repository secret" and add `GEMINI_API_KEY`. The names must match exactly. The "Make video" workflow also reads, when set: `PIXABAY_API_KEY` (or `PEXELS_API_KEY`), `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN`, `OPENVERSE_CLIENT_ID`, `OPENVERSE_CLIENT_SECRET`.
    The "Modal run" workflow needs `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` (its pipeline keys live in the Modal secret `autopilot-keys`, see `cloud/README.md`). The engine workflows need more; see `docs/setup-guide.md`.
-3. Open the Actions tab, choose "Make video", press "Run workflow", type the topic (and optional source URLs separated by spaces), pick the profile (default `history`) and run it. A run may take up to 2 hours.
+3. Open the Actions tab, choose "Make video", press "Run workflow", type the topic (and optional source URLs separated by spaces), pick the profile (default `history`) and run it. A run is allowed up to 5 hours (GitHub runners have 4 cores, so it is slower than a PC).
 4. When it finishes, open the run and download the `video-package` artifact (a zip of the output, kept for 3 days).
 
 ## When a run fails

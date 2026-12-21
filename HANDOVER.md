@@ -120,7 +120,7 @@ Branch `wip/v2d-fixes` (pushed from Raiyan's PC; built on `feat/engine-refine` a
 
 ## Current status (17 December 2026)
 
-- **Merged into `feat/engine-refine` (local, 16 Dec):** the Step 0 shared interfaces (`step0/shared-interfaces`) and Prangon's Bangla sitcom (PR #5, `feat/bangla-comedy`). No conflicts. `feat/animate-3d` is not merged yet (it conflicts only in this file).
+- **Merged into `feat/engine-refine` (local, 16 Dec):** the Step 0 shared interfaces (`step0/shared-interfaces`) and Prangon's Bangla sitcom (PR #5, `feat/bangla-comedy`). No conflicts. `feat/animate-3d` (Prangon's 3D story work) was merged on 21 Dec; only this file conflicted.
 - **Lane B done** (motion, sound, old bugs; plan `docs/2026-11-28-v2-stage-plan.md`): the Modal image now installs opencv and transformers, so depth motion can run in the cloud; depth-motion failures are logged, not hidden; the Modal smoke test renders and times one depth-motion shot. Pans are capped at 3% of the frame width per second with ease-in-out; shots under 2.5 s only push in or pull out (alternating); no orbit under 4 s; depth strength scales with shot length; maps never get depth motion; the fast punch-in is off. Reels crop from `Shot.crop` (centre by default). Music ducks under the voice; loudness is two-pass to -14 LUFS / -1.5 dBTP at 48 kHz; every 4th cut in the long video cross-fades (0.4 s). A 429 that means the daily quota is used up is no longer retried; an empty cached source is refetched.
 - **Lane D done** (story and data scenes): `scenes.py` draws five animated data scenes (bars, counter, timeline, process steps, map route) over a darkened moving photo with the source line; each renders in about 7-9 s at 1080p on Raiyan's PC (measured under load). `script.plan_concept` fixes the hook, the open question, three reveals and at least four data beats before the script is written; every number in a beat needs a word-for-word source quote or the beat is dropped; a malformed beat is dropped, never the script. It runs when a profile sets `[script] concept = true` (history does; one extra AI call). The history playbook is rewritten story-first, fast and lively.
 - **Music (placeholder, 16 Dec):** four CC BY 4.0 tracks by Kevin MacLeod (incompetech.com) are in Raiyan's local `music/history/` (not in git): The Descent, Rising Tide (faster), River of Io, Hiding Your Reality. The file name is the credit line that goes into the video description. ⏰ **REMINDER (Raiyan or Prangon): replace these with the owner's chosen tracks**, then copy them to the Modal volume for cloud runs (command under "Run it in the cloud"). CC BY needs the credit kept in every description.
@@ -154,6 +154,38 @@ Branch `wip/v2d-fixes` (pushed from Raiyan's PC; built on `feat/engine-refine` a
 - Latest video: "Why Roman concrete outlasts modern concrete" (history), made on Modal with 5 reels. See the ledger. Nobody has watched it in full yet.
 - Story mode is built and tested with stand-in pictures, but no real episode exists yet: Cloudflare's free daily image allowance was used up.
 - Nothing is deployed or posted. The dashboard, GitHub cloud jobs and YouTube sign-in have never run for real.
+
+## 3D character animation (branch `feat/animate-3d`, Prangon, updated 27 November 2026)
+
+Branched from `feat/engine` at `214256e`. Replaces "carved wooden figurines, layered 2.5D animation" for story mode (proposed decision, Raiyan to agree): soft clay-like 3D characters animated in Blender 5.3 (free), driven by the story writer.
+
+**Owner's goal (27 November):** fully automatic. The engine makes its own characters, story, sets and objects into a finished video for viewers or ad makers. Every automatic step gets an automatic check and repair.
+
+**What exists (all in `blender/`, `src/autopilot/`, tests in `tests/`):**
+- `blender/anim3d/`: sets (lamp room, kitchen, stairs), characters, actions (walk, turn, look, point, sit, pick up, moods, reactions), camera grammar, `spec.py` (the shot format and its checks), `catalogue.json`.
+- **Character recipes** (`anim3d/recipes.py`, `anim3d/cast/*.json`): a plain description (age, build, height, skin, hair, beard, eyes, coat, trousers, boots) becomes a 3D character. `src/autopilot/cast.py`: when a series character has no 3D version, one AI call designs a recipe from the series description, it is checked and saved. Tested live: "Nadia" and "Ollie" designed from two sentences and rendered.
+- **Story props** (`anim3d/props.py`): lantern, logbook, letter, key, bolt, bottle, rope coil, toolbox, placed at marks (`"props": [{"kind": "logbook", "at": "table"}]`). The planner is told to show objects the narration mentions. Characters cannot carry props yet.
+- **Ink outlines:** optional, `render_shot.py --outline 1.5`; off by default (owner's choice). About 70% slower per frame.
+- **Shot planner rules + check** (`src/autopilot/shotcheck.py`): every shot needs a body action and a camera move, open wide, few close-ups, walks, both characters together. A plan that fails gets one retry with the problems listed.
+- **Fixer agents** (`src/autopilot/fixer.py`, `story3d --fix`): after rendering, review (plan check, frame check for dark/frozen/jumping frames, and a Gemini look at 3 frames per shot), repair (re-plan only the weak shots, re-render only those), re-check, up to 2 rounds. Problems that need animation code go to `review.json` for a person.
+- **Rendering:** `story3d --jobs N` renders shots in parallel on the PC; `--cloud` renders on Modal; resume after a crash with the same command.
+
+**Run it:** `uv run python -m autopilot.story3d --premise "..." --engine cycles --samples 16 --scale 40 --step 2 --jobs 2 --fix`. Re-render a written episode with `--script <folder>/script.json`.
+
+**Speed and cost (measured 27 November, owner's PC, Intel i5-11400, no graphics card):**
+- Cycles, 40% size, 16 samples: about 8 s a frame with nothing else running. An episode (about 360 rendered frames, animation on twos) takes roughly 50 to 90 minutes.
+- Modal: a 7-second shot rendered in 156 s across 14 machines, then the free spend limit was reached ("workspace has exceeded its spend limit"). No real money for now (owner).
+- GitHub Actions (scratch private repo `prans-code/render-lab`, workflow file `cloud/github/render-frames.yml`, starts at most 2 machines unless raised): 6 frames took about 5 minutes on one free 2-core machine, about 44 s a frame, so about 6 episodes a month on the free $12 credit. GitHub's terms on non-software use are a grey area.
+
+**Results:**
+- Episode 1, "The Silent Climber" (63 s, `out/story3d/ep1-the-silent-climber/`): owner watched it. "Much better", but bodies seemed to morph, only characters showed (no objects), almost no walking, basic look. Causes found: the planner chose mostly standing actions (1 walk in 12 shots), no props existed, the head swung round at the start of shots. All three addressed above.
+- Version 2 (same story, new plan and head fix, `out/story3d-v2/`): rendering at the time of writing, then reviewed by the fixer agents.
+
+**Known issues:** stocky recipe characters show grey slivers at the waist; characters cannot carry props; Freestyle outlines still trace some wall seams; walking on the stairs set is not judged yet; sound effects and shot-to-shot continuity are not built.
+
+**Next steps:** owner watches version 2; carry props; warm light and blue shadows; sound effects; continuity between shots; merge into `feat/engine` after Raiyan's review.
+
+**Untouched on purpose:** `story.py`, `cloud/modal_app.py` and the other files Raiyan is changing. The connection point is the shot list.
 
 ## What this project is
 

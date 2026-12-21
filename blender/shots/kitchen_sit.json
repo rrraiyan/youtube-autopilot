@@ -1,0 +1,16 @@
+{
+  "set": "kitchen",
+  "seconds": 6.0,
+  "fps": 24,
+  "size": [1080, 1920],
+  "characters": [
+    {"id": "tom", "at": "door", "facing": "camera", "mood": "worried"}
+  ],
+  "actions": [
+    {"who": "tom", "do": "walk_to", "target": "chair_1", "start": 0.2, "end": 3.2},
+    {"who": "tom", "do": "sit", "target": "chair_1", "start": 3.3, "end": 4.6},
+    {"who": "tom", "do": "react", "value": "sigh", "start": 4.7, "end": 5.6}
+  ],
+  "camera": {"move": "pan_follow", "subject": "tom", "framing": "full", "angle": "three_quarter"},
+  "events": [{"type": "wind_gust", "at": 2.0}]
+}

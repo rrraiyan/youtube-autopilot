@@ -1,0 +1,155 @@
+{
+ "sets": {
+  "lamp_room": {
+   "camera_front": {
+    "xy": [
+     0.0,
+     -3.0
+    ]
+   },
+   "centre": {
+    "xy": [
+     0.0,
+     -1.5
+    ]
+   },
+   "lens": {
+    "xy": [
+     0.0,
+     -0.3
+    ],
+    "reach_height": 1.45
+   },
+   "window": {
+    "xy": [
+     2.35,
+     -0.9
+    ],
+    "reach_height": 1.2
+   },
+   "desk": {
+    "xy": [
+     -2.3,
+     -0.2
+    ],
+    "seat_height": 0.6,
+    "reach_height": 0.8
+   },
+   "door": {
+    "xy": [
+     -1.626,
+     1.626
+    ]
+   }
+  },
+  "kitchen": {
+   "camera_front": {
+    "xy": [
+     0.0,
+     -2.5
+    ]
+   },
+   "centre": {
+    "xy": [
+     0.0,
+     -1.3
+    ]
+   },
+   "table": {
+    "xy": [
+     -0.8,
+     -0.3
+    ],
+    "reach_height": 0.8
+   },
+   "chair_1": {
+    "xy": [
+     -1.75,
+     0.5
+    ],
+    "seat_height": 0.46,
+    "reach_height": 0.8
+   },
+   "chair_2": {
+    "xy": [
+     0.15,
+     0.5
+    ],
+    "seat_height": 0.46,
+    "reach_height": 0.8
+   },
+   "stove": {
+    "xy": [
+     0.88,
+     1.52
+    ],
+    "reach_height": 0.85
+   },
+   "window": {
+    "xy": [
+     -0.68,
+     1.88
+    ],
+    "reach_height": 1.2
+   },
+   "shelf": {
+    "xy": [
+     -2.05,
+     -0.75
+    ],
+    "reach_height": 1.45
+   },
+   "door": {
+    "xy": [
+     2.0,
+     -0.75
+    ]
+   }
+  },
+  "stairs": {
+   "camera_front": {
+    "xy": [
+     0.0,
+     -1.9
+    ]
+   },
+   "centre": {
+    "xy": [
+     0.0,
+     -0.3
+    ]
+   },
+   "stairs_foot": {
+    "xy": [
+     1.4,
+     -0.66
+    ],
+    "reach_height": 0.9
+   },
+   "door": {
+    "xy": [
+     -1.973,
+     -0.718
+    ]
+   },
+   "bell": {
+    "xy": [
+     -1.879,
+     0.684
+    ],
+    "reach_height": 1.6
+   },
+   "rope": {
+    "xy": [
+     -0.252,
+     1.428
+    ],
+    "reach_height": 0.12
+   }
+  }
+ },
+ "characters": [
+  "elias",
+  "tom"
+ ]
+}

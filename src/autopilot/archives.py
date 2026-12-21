@@ -2,7 +2,7 @@
 licence, site, words, title_words, width, height). Only items that allow commercial use with modification.
 
 Endpoints checked live on 26 Nov 2026:
-- Openverse   https://api.openverse.org/v1/images/ (no key): works; "license" is a short code (by, by-sa, cc0, pdm...).
+- Openverse   https://api.openverse.org/v1/images/ (anonymous, or signed in with OPENVERSE_CLIENT_ID/SECRET for the higher limit): works; "license" is a short code (by, by-sa, cc0, pdm...).
 - Pixabay     https://pixabay.com/api/ (key): works; "tags" is a comma list, "largeImageURL" is the 1280 px file.
 - Pexels      https://api.pexels.com/v1/search (key): written from the public docs, NOT checked live (no key yet).
 - The Met     the old /v1/search was retired on 2026-10-01; /v1.1/search (IDs) + /v1/objects/<id> works.
@@ -15,6 +15,7 @@ Commons generator=search with prop=videoinfo&viprop=derivatives (smaller transco
 Every function returns [] on any network or format problem; none may print or raise the key-bearing URL.
 """
 import hashlib
+import os
 import threading
 import json
 import re
@@ -79,14 +80,56 @@ def _openverse_licence(item: dict) -> str:
     return f"CC {code.upper()} {item.get('license_version') or ''}".strip()
 
 
+OPENVERSE_OFF = threading.Event()  # Openverse throttled this machine (anonymous use is limited per day): not asked again this run
+OPENVERSE_LONG_WAIT = 600  # seconds: a throttle longer than this is the daily limit, a shorter one is a burst that passes
+
+
+OPENVERSE_TOKEN_URL = "https://api.openverse.org/v1/auth_tokens/token/"
+_TOKEN = {"value": None, "until": 0.0, "failed": False}
+_TOKEN_LOCK = threading.Lock()
+
+
+class _Off(Exception):
+    """Openverse is off for this run (its saved answers are still used)."""
+
+
+def _openverse_auth(client: httpx.Client) -> dict:
+    """The Authorization header for Openverse when OPENVERSE_CLIENT_ID/SECRET are set (a 12 h token, renewed before it runs
+    out); {} (anonymous) without them or when sign-in fails (said once). The token is never printed."""
+    cid, secret = os.environ.get("OPENVERSE_CLIENT_ID"), os.environ.get("OPENVERSE_CLIENT_SECRET")
+    if not (cid and secret):
+        return {}
+    with _TOKEN_LOCK:
+        if _TOKEN["value"] is None or time.time() >= _TOKEN["until"]:
+            try:
+                r = client.post(OPENVERSE_TOKEN_URL, data={"grant_type": "client_credentials", "client_id": cid, "client_secret": secret},
+                                headers={"User-Agent": AGENT})
+                r.raise_for_status()
+                d = r.json()
+                _TOKEN.update(value=d["access_token"], until=time.time() + float(d.get("expires_in", 3600)) - 600)
+            except ERRORS as e:
+                _TOKEN.update(value=None, until=time.time() + 300)  # anonymous for 5 min, then sign in again
+                if not _TOKEN["failed"]:
+                    _TOKEN["failed"] = True
+                    calllog.degrade("photo_search", f"Openverse sign-in failed ({type(e).__name__}); searching anonymously (lower limit)")
+                return {}
+        return {"Authorization": f"Bearer {_TOKEN['value']}"}
+
+
 def openverse_search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
     query = query.strip()[:120]
     if not query:
         return []
-    try:
-        data = _cached("openverse", query, cache_dir, lambda: _get(client, "https://api.openverse.org/v1/images/", params={
+
+    def fetch():
+        if OPENVERSE_OFF.is_set():
+            raise _Off
+        return _get(client, "https://api.openverse.org/v1/images/", headers=_openverse_auth(client), params={
             "q": query, "license_type": "commercial,modification", "page_size": 20,
-        }).json()["results"])
+        }).json()["results"]
+
+    try:
+        data = _cached("openverse", query, cache_dir, fetch)
         found = []
         for item in data:
             if not openverse_ok(item.get("license", "")) or item.get("mature") or not item.get("url"):
@@ -109,8 +152,16 @@ def openverse_search(query: str, cache_dir: Path, client: httpx.Client) -> list[
                 "height": item.get("height", 0),
             })
         return found
-    except ERRORS:
-        calllog.source_error("openverse")
+    except _Off:
+        return []
+    except ERRORS as e:
+        response = getattr(e, "response", None)
+        wait = re.search(r"available in (\d+) seconds", getattr(response, "text", "") or "")
+        if getattr(response, "status_code", None) == 429 and wait and int(wait.group(1)) > OPENVERSE_LONG_WAIT and not OPENVERSE_OFF.is_set():
+            OPENVERSE_OFF.set()
+            calllog.degrade("photo_search", f"Openverse throttled this machine ({response.text[:160]}); not asked again this run")
+        else:
+            calllog.source_error("openverse")
         return []
 
 

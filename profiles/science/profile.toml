@@ -9,6 +9,7 @@ kokoro_voice = "am_michael"  # first letter a = American, b = British English
 speed = 1.0
 
 [visuals]
+bank_padding = ["NASA photo", "telescope image", "photo", "close-up", "laboratory", "diagram"]
 extra_image_sources = ["nasa"]
 
 [listen]

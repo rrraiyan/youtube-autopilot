@@ -182,3 +182,13 @@ def test_data_scenes_are_counted_per_video_from_shots_json(tmp_path):
     assert [(i.check, i.detail) for i in found] == [
         ("qa:info", "video.mp4: 2 data scene(s) among 3 shots."), ("qa:info", "reel_1.mp4: 0 data scene(s) among 1 shots.")]
     assert qa.check_data_scenes(folder, None) == []
+
+
+def test_a_dark_space_photo_is_not_a_black_gap(tmp_path):
+    """Issue 6: a black-hole photo is 98% dark, so blackdetect called it black; a small bright glow means it is a picture."""
+    folder = tmp_path / "v"
+    folder.mkdir()
+    dark = "color=c=black:s=320x240:r=30:d=3,drawbox=x=150:y=110:w=4:h=4:color=white:t=fill"
+    _make(folder, "video.mp4", f"testsrc2=s=320x240:r=30:d=2[a];{dark}[b];testsrc2=s=320x240:r=30:d=2[c];[a][b][c]concat=n=3:v=1:a=0", "sine=f=440:d=7:r=48000")
+    scan = qa._scan(folder / "video.mp4", False)
+    assert scan["black"] == []

@@ -1,0 +1,24 @@
+# Settings every profile starts from (and the default run with no profile). A profile's own profile.toml overrides any key here.
+# 22 Dec: these were tuned on the history channel and approved by the owner; they now apply to every category, so a new
+# category (science, geography, anything added later) gets the same planning, picture limits and look without copying them.
+
+[pacing]
+# fast, lively style: no picture stays longer than about 4 seconds
+shot_min = 3.0
+shot_max = 4.0
+
+[script]
+# plan the hook, the open question, three reveals and the data beats before the script is written (one extra AI call)
+concept = true
+
+[reels]
+count = 3
+
+[visuals]
+# nothing written over the pictures except subtitles, charts and diagrams (the Part N/M badge stays)
+text_overlays = false
+max_ai_images = 50
+max_ai_reel_images = 30
+ai_style = "photographic, documentary photo, photo-real, natural light, no text, no watermark"
+# words added to the topic for the backup picture searches when the script gives too few; kept neutral so they fit any topic
+bank_padding = ["photo", "close-up", "aerial view", "people", "illustration", "diagram"]

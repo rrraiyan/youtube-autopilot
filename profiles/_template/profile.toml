@@ -1,4 +1,6 @@
-# Copy this folder to profiles/<name>/ (no leading underscore). Every key is optional; missing keys use the defaults shown.
+# Copy this folder to profiles/<name>/ (no leading underscore). Every key is optional: a missing key comes from
+# profiles/_shared.toml (the tuned settings every category starts from), then from the defaults shown here.
+# Put the category's own picture rules in its playbook.md under "## Pictures": the picture director and judge follow them.
 kind = "channel"             # "channel" or "brand"
 name = "My Channel"          # display name
 language = "en"
@@ -20,6 +22,7 @@ ai_style = ""                # appended to AI picture prompts later
 extra_image_sources = []     # extra real-photo sources tried first, e.g. ["nasa"]
 max_ai_images = 30           # new AI pictures per run for the long video
 max_ai_reel_images = 20      # new AI pictures per run for all reels together
+bank_padding = []            # words added to the topic for backup picture searches, e.g. ["aerial view", "close-up"]
 
 [pacing]
 # How long a picture stays on screen, in seconds. Missing keys use the defaults shown.

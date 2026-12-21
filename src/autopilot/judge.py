@@ -20,8 +20,20 @@ GOOD, WEAK = 4, 3  # scores: GOOD and up is kept; WEAK is kept only when no cand
 MAX_AVOID = 4
 MAX_WORDS = 10  # a rewritten description longer than this is not a description
 
-DIRECTOR_PROMPT = """You are the picture director of a YouTube video about: {topic}
+PICTURE_RULES = ""  # the channel's own picture rules (its playbook's "## Pictures" section), set once per run
 
+
+def set_picture_rules(rules: str) -> None:
+    global PICTURE_RULES
+    PICTURE_RULES = (rules or "").strip()
+
+
+def _channel_rules() -> str:
+    return f"\nThe channel's own picture rules (follow them; they win over the general examples below):\n{PICTURE_RULES}\n" if PICTURE_RULES else ""
+
+
+DIRECTOR_PROMPT = """You are the picture director of a YouTube video about: {topic}
+{channel}
 Below are the parts of the video. Each has its spoken phrases in order (each phrase is on screen for 2 to 4 seconds, while it is
 said) and a draft picture description for every phrase (the draft of the sentence it is in). Rewrite each draft into a description
 of what to show WHILE THAT PHRASE IS SAID, to search stock footage and photo sites with, and list what its words could wrongly
@@ -32,6 +44,8 @@ filmed (moving water, people working, a camera moving over ruins) over still obj
 Rules for "search":
 - 3 to 7 words naming something a camera could photograph, with the topic's context words so it cannot be confused with another
   meaning (e.g. "white quicklime powder in a Roman building", never just "lime"; "Roman concrete harbour wall", never "concrete").
+- The examples below are only examples: apply the same idea to this video's own subject, whatever it is (history, science,
+  geography, nature, technology, people, places).
 - Never an icon, graphic, diagram, chart, split screen, animation, logo, abstract idea or "researcher at <institution>": say what
   a camera would see instead (e.g. "scientist examining a concrete sample in a laboratory").
 - Search words stock sites know: plain nouns and actions, no rare terms on their own ("lime clasts" -> "white lumps in old
@@ -42,7 +56,8 @@ Rules for "search":
 - Show the real thing, never an everyday metaphor or comparison from the narration (pizza dough, a rubber sheet, a bowling
   ball, a kitchen sink): when a phrase explains with a comparison, show the real subject it explains instead (e.g. "black hole
   image from the Event Horizon Telescope", "galaxy photographed by the Hubble Space Telescope"). For space, astronomy and
-  physics, prefer real telescope, spacecraft, observatory and laboratory photos (NASA, ESA) over illustrations.
+  physics, prefer real telescope, spacecraft, observatory and laboratory photos (NASA, ESA) over illustrations; for places,
+  real photos and aerial views of that place; for the past, real sites, objects and period artworks.
 Rules for "avoid": 0 to 4 short phrases for things the description's words could wrongly bring up
 (e.g. ["citrus fruit", "lemon", "lime fruit"] for quicklime); [] when nothing is likely.
 Give exactly one entry per draft, in order.
@@ -55,7 +70,7 @@ Answer with JSON only, in this shape:
 """
 
 CHECK_PROMPT = """You check the pictures chosen for a YouTube video about: {topic}
-
+{channel}
 The pictures are attached in order, picture 1 first. For each, the sentence being spoken while it is on screen and what it was searched for:
 {rows}
 
@@ -71,7 +86,7 @@ Answer with JSON only, in this shape:
 """
 
 CHOOSE_PROMPT = """You choose a picture for a YouTube video about: {topic}
-
+{channel}
 Being said while the picture is on screen: {said}
 Searched for: {description}
 
@@ -132,7 +147,7 @@ def direct_pictures(topic: str, groups: list[tuple[list[str], list[str]]], llm,
     if not groups:
         return drafts, {}
     parts = [{"part": n, "sentences": s, "drafts": d} for n, (s, d) in enumerate(groups)]
-    prompt = DIRECTOR_PROMPT.format(topic=topic, parts=json.dumps(parts, ensure_ascii=False))
+    prompt = DIRECTOR_PROMPT.format(topic=topic, channel=_channel_rules(), parts=json.dumps(parts, ensure_ascii=False))
     for attempt in (1, 2):
         try:
             entries = _parts(llm.complete(prompt), len(groups))
@@ -266,7 +281,7 @@ class PictureJudge:
             + (f' (in the sentence "{i["sentence"]}")' if i.get("sentence") and i["sentence"] != i["said"] else "")
             + f'; searched for: "{i["description"]}"' for n, i in enumerate(chunk, 1)
         )
-        data = self._ask(CHECK_PROMPT.format(topic=topic, rows=rows), [i["jpeg"] for i in chunk], scope)
+        data = self._ask(CHECK_PROMPT.format(topic=topic, channel=_channel_rules(), rows=rows), [i["jpeg"] for i in chunk], scope)
         if data is None:
             return  # over, or failed: these stay unjudged (check() asks once more at the end)
         results = [r for r in data.get("results") or [] if isinstance(r, dict)]
@@ -321,7 +336,7 @@ class PictureJudge:
             return None
         current = (" Candidate 1 is the picture chosen now: choose another only when it clearly shows what is said better."
                    if current_first else "")
-        data = self._ask(CHOOSE_PROMPT.format(topic=topic, said=said, description=description, count=len(jpegs), current=current), jpegs, scope)
+        data = self._ask(CHOOSE_PROMPT.format(topic=topic, channel=_channel_rules(), said=said, description=description, count=len(jpegs), current=current), jpegs, scope)
         best = None if data is None else data.get("best")
         return best - 1 if isinstance(best, int) and not isinstance(best, bool) and 1 <= best <= len(jpegs) else None
 

@@ -21,6 +21,7 @@ concept = true
 count = 3  # exactly three reels
 
 [visuals]
+bank_padding = ["history", "photo", "illustration", "museum", "ruins", "diagram"]  # the old built-in angles, now history only
 # 16 Dec: owner: nothing written over the pictures except subtitles, charts and diagrams (the Part N/M badge stays)
 text_overlays = false
 max_ai_images = 50

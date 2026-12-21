@@ -87,9 +87,11 @@ SOURCES (use only these; a line [...] marks text left out):
 {sources}
 {questions}
 Plan the story. Use only what the sources state.
-- "hook": one or two sentences that open on a person in a scene, in the middle of the moment (not "In this video").
+- "hook": one or two sentences for the first 15 seconds, made the way the playbook's hook rule says (a person in a scene, a
+  question made vivid, a surprising number or map fact). When the playbook gives no hook rule, open on a person or a moment in a
+  scene, in the middle of it. Never "In this video".
 - "question": the one open question that runs through the whole video, in plain words.
-- "reveals": exactly three things the viewer learns, in order, one about every 45 to 60 seconds; each one changes how the question looks. The last one answers the question and shows why it matters today.
+- "reveals": exactly three things the viewer learns, in order, one about every 45 to 60 seconds; each one changes how the question looks. The last one answers the question and shows why it matters to the viewer today (in the playbook's terms: its ending).
 - "beats": at least 4 planned data scenes, one about every 30 to 45 seconds, each {{"type": one of {types}, "section": 1-based section number, "what": "what it shows, using only numbers, dates and places the sources state", "guess": true or false}}. Make "guess" true for one or two beats that come right before a reveal: the narration pauses and asks the viewer to guess, then the beat gives the answer.
 Mix the types; prefer a map_route for a journey, a timeline for dates, compare_bars or a counter for sizes and amounts, a process for how something worked.
 
@@ -187,7 +189,7 @@ def plan_concept(topic: str, sources: list[Source], playbook: str, llm: LLM, que
 def _concept_text(concept: Concept, plan: list[dict]) -> str:
     lines = [
         "\nCONCEPT (decided before writing; the script must deliver it):",
-        f"- Open on this scene: {concept.hook}",
+        f"- Open with this hook: {concept.hook}",
         f"- The one question kept open through the whole video: {concept.question}",
         "- Three reveals, in this order, one about every 45 to 60 seconds, the last one answering the question and saying why it matters today:",
         *[f"  {n}. {r}" for n, r in enumerate(concept.reveals, 1)],

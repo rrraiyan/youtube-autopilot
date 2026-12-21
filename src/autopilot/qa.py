@@ -65,6 +65,21 @@ def _duration(path: Path) -> float:
     return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
 
 
+BLANK_YMAX = 40  # brightest pixel (0-255) of a truly blank frame: video black is 16; a dark photo with any star or glow is far above
+
+
+def _has_picture(path: Path, at: float) -> bool:
+    """True when the frame at `at` s has visible content (a dark space photo, a night scene), so a "black" stretch there is not a
+    gap. blackdetect counts a frame as black when 98% of it is dark, which a black-hole or night-sky photo is (issue 6). When the
+    frame cannot be read the stretch is kept as black (the safe side)."""
+    try:
+        err = _ffmpeg(["-ss", f"{at:.2f}", "-i", path, "-frames:v", "1", "-vf", "scale=320:-2,signalstats,metadata=print", "-f", "null", "-"])
+    except Exception:
+        return False
+    m = re.search(r"lavfi\.signalstats\.YMAX=([\d.]+)", err)
+    return bool(m) and float(m.group(1)) > BLANK_YMAX
+
+
 def _scan(path: Path, scenes: bool) -> dict:
     """One ffmpeg pass over a small copy of the video: black stretches, frozen stretches and (when asked) scene cuts."""
     filters = "blackdetect=d=0.4:pix_th=0.1,freezedetect=n=-60dB:d=2"
@@ -76,6 +91,7 @@ def _scan(path: Path, scenes: bool) -> dict:
     err = _ffmpeg(args)
     length = _duration(path)
     black = [(float(a), float(b)) for a, b in re.findall(r"black_start:([\d.]+) black_end:([\d.]+)", err)]
+    black = [(a, b) for a, b in black if not _has_picture(path, (a + b) / 2)]
     starts = [float(x) for x in re.findall(r"freeze_start: ([\d.]+)", err)]
     ends = [float(x) for x in re.findall(r"freeze_end: ([\d.]+)", err)]
     frozen = [(s, ends[i] if i < len(ends) else length) for i, s in enumerate(starts)]

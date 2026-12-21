@@ -637,3 +637,17 @@ def test_shows_text_scores_the_file_itself(tmp_path, monkeypatch):
     monkeypatch.setattr(relevance, "score", lambda text, images: seen.extend(images) or [0.3] * len(images))
     relevance.shows_text("a dome", picture)
     assert seen and all(isinstance(i, (str, bytes)) or hasattr(i, "read_bytes") for i in seen)  # paths or bytes, never an opened picture
+
+
+def test_backup_searches_follow_the_channel_and_go_back_to_neutral():
+    from autopilot import judge, pipeline
+    try:
+        pipeline.configure_channel(["NASA photo", "telescope image"], "- real telescope photos")
+        qs = bank_queries("Black hole", None)
+        assert "Black hole NASA photo" in qs and not any("museum" in q or "ruins" in q for q in qs)
+        assert "real telescope photos" in judge.DIRECTOR_PROMPT.format(topic="t", channel=judge._channel_rules(), parts="[]")
+        assert "real telescope photos" in judge.CHECK_PROMPT.format(topic="t", channel=judge._channel_rules(), rows="")
+    finally:
+        pipeline.configure_channel(None, "")
+    assert not any("museum" in q or "history" in q for q in bank_queries("Black hole", None))
+    assert judge._channel_rules() == ""

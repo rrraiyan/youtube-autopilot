@@ -80,4 +80,41 @@ def test_history_profile_fixes_three_reels_and_photographic_ai_pictures():
     p = load_profile("history")
     assert p.reel_count == 3 and p.max_ai_images == 50 and p.max_ai_reel_images == 30
     assert "photo" in p.ai_style and "no text" in p.ai_style and "painterly" not in p.ai_style
-    assert load_profile("geography").reel_count is None
+    assert load_profile("geography").reel_count == 3  # 22 Dec: the shared settings give every category three reels
+
+
+# 22 Dec: settings tuned on history used to stay with history; science fell back to old defaults and broke (issue 6)
+CHANNELS = [n for n in available() if load_profile(n).kind == "channel"]  # series (lighthouse-tales) use the story pipeline
+
+
+@pytest.mark.parametrize("name", CHANNELS)
+def test_every_category_gets_the_shared_tuned_settings(name):
+    p = load_profile(name)
+    assert p.concept and p.reel_count == 3 and not p.text_overlays
+    assert p.max_ai_images == 50 and p.max_ai_reel_images == 30
+    assert (p.long_pacing.min_shot, p.long_pacing.max_shot) == (3.0, 4.0)
+    assert p.ai_style and p.bank_padding and p.picture_rules  # each playbook has picture rules the director and judge follow
+
+
+@pytest.mark.parametrize("name", [n for n in CHANNELS if n != "history"])
+def test_backup_searches_carry_no_history_words_outside_history(name):
+    words = " ".join(load_profile(name).bank_padding).lower()
+    assert not any(w in words for w in ("history", "museum", "ruins"))
+
+
+def test_a_profile_key_beats_the_shared_one_and_other_shared_keys_stay(folder):
+    (folder / "_shared.toml").write_text('[visuals]\nmax_ai_images = 50\nai_style = "photo"\n[reels]\ncount = 3\n', encoding="utf-8")
+    make(folder, "toys", '[visuals]\nai_style = "wooden toys"\n')
+    p = load_profile("toys")
+    assert p.ai_style == "wooden toys" and p.max_ai_images == 50 and p.reel_count == 3
+    assert "visuals" in p.raw and "reels" not in p.raw  # raw keeps the profile's own file
+
+
+def test_lighthouse_keeps_its_own_look():
+    assert "figurines" in load_profile("lighthouse-tales").ai_style
+
+
+def test_picture_rules_are_the_pictures_section():
+    from autopilot.profile import picture_rules
+    assert picture_rules("# T\n\n## Pictures\n\n- real photos\n\n## Never do\n\n- x\n") == "- real photos"
+    assert picture_rules("# T\n## Other\n") == ""

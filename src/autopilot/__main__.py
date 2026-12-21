@@ -19,6 +19,7 @@ from autopilot.judge import PictureJudge
 from autopilot.providers import OPENROUTER_VISION_BACKUP, build_models, check_models, openrouter_vision
 from autopilot.llm import GeminiLLM, TryEach, tiny_jpeg
 from autopilot.package import slugify
+from autopilot import pipeline
 from autopilot.pipeline import _direct_sections, _write_reels, load_avoid, load_package, make_video, music_track, render_package, save_directed
 from autopilot.profile import Profile, load_profile
 from autopilot.voice import GeminiVoice, KokoroVoice, VoiceSlot
@@ -266,6 +267,7 @@ def main(argv: list[str] | None = None) -> int:
 
     profile = load_profile(args.profile)
     playbook_text = profile.brief()
+    pipeline.configure_channel(profile.bank_padding, profile.picture_rules)
     if args.notes:
         if not args.notes.is_file():
             print(f"Notes file not found: {args.notes}", file=sys.stderr)

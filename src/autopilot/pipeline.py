@@ -20,7 +20,7 @@ import httpx
 from autopilot import calllog, captions, relevance, scenes, timeline as tl
 from autopilot.checks import ffmpeg_exe, trim_joined_quotes, check_claims, check_facts, check_limits, check_media, check_policy, check_similarity
 from autopilot.footage import shape_rank
-from autopilot.judge import GOOD, WEAK as WEAK_SCORE, PictureJudge, direct_pictures
+from autopilot.judge import GOOD, WEAK as WEAK_SCORE, PictureJudge, direct_pictures, set_picture_rules
 from autopilot.llm import LLM
 from autopilot.models import Clip, Issue, Reel, Script, Source
 from autopilot.package import shots_json, slugify, write_package
@@ -38,7 +38,8 @@ HOLD_LONG, HOLD_REEL = 4.5, 3.0  # the longest one picture may stay on screen, i
 MAX_USES = 2  # shots one picture may fill in a video; never two in a row
 MAX_FALLBACKS = 5  # more shots than this that fall back to a picture already shown or from the bank are reported as an issue
 BANK_MIN_QUERIES, BANK_MAX_QUERIES, BANK_MAX = 6, 10, 60
-BANK_PADDING = ("history", "photo", "illustration", "museum", "ruins", "diagram")
+BANK_PADDING = ("photo", "close-up", "aerial view", "people", "illustration", "diagram")  # neutral; a profile sets its own (configure_channel)
+_NEUTRAL_PADDING = BANK_PADDING
 BANK_CACHE_SECONDS = 7 * 24 * 3600
 BANK_TRIES = 6  # bank pictures looked at, best first, for the picture check before the bank is given up on
 CANDIDATES = 4  # fresh pictures offered to the judge when it has sent one back
@@ -670,6 +671,14 @@ def _another_crop(first: tuple | None, vertical: bool) -> tuple:
     """The crop box that overlaps `first` (None: the whole picture) least, so a picture shown again looks different."""
     seen = first or (0.0, 0.0, 1.0, 1.0)
     return min(CROPS_TALL if vertical else CROPS_WIDE, key=lambda box: _iou(box, seen))
+
+
+def configure_channel(bank_padding=None, picture_rules: str = "") -> None:
+    """The channel's own backup search angles and picture rules, set once per run from its profile, so every category
+    (not only history) gets searches and picture checks that fit it. Empty values keep the neutral defaults."""
+    global BANK_PADDING
+    BANK_PADDING = tuple(w for w in (bank_padding or ()) if str(w).strip()) or _NEUTRAL_PADDING
+    set_picture_rules(picture_rules)
 
 
 def bank_queries(topic: str, script: Script | None = None) -> list[str]:

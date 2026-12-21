@@ -9,6 +9,10 @@ on:
       urls:
         description: Source page URLs, separated by spaces (optional)
         required: false
+      profile:
+        description: Profile folder under profiles/ (history, geography, science); empty uses playbook.md
+        required: false
+        default: history
 
 permissions:
   contents: read
@@ -16,7 +20,7 @@ permissions:
 jobs:
   make-video:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -39,8 +43,10 @@ jobs:
         env:
           TOPIC: ${{ inputs.topic }}
           URLS: ${{ inputs.urls }}
+          PROFILE: ${{ inputs.profile }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           OPENVERSE_CLIENT_ID: ${{ secrets.OPENVERSE_CLIENT_ID }}
           OPENVERSE_CLIENT_SECRET: ${{ secrets.OPENVERSE_CLIENT_SECRET }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
@@ -51,6 +57,7 @@ jobs:
           read -ra urls <<< "$URLS"
           args=()
           for u in "${urls[@]}"; do args+=(--url "$u"); done
+          if [ -n "$PROFILE" ]; then args+=(--profile "$PROFILE"); fi
           uv run python -m autopilot "${args[@]}" -- "$TOPIC"
       - if: always()
         uses: actions/cache/save@v4

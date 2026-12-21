@@ -253,7 +253,11 @@ def _counter(draw, img, beat, size, t, seconds, u):
     k = out_expo(_window(t, 0.3, seconds * 0.62))
     shown = _fmt(value * k, _decimals(beat["value"]))
     pop = 1 + 0.10 * math.sin(_window(t, 0.3 + seconds * 0.62, 0.5) * math.pi)  # a small bump when it lands
-    big = min(240 * u * pop, (w * 0.9) / max(1, len(shown)) * 1.75)
+    final = _fmt(value, _decimals(beat["value"]))
+    base = min(240 * u, (w * 0.9) / max(1, len(final)) * 1.75)
+    while base > 8 and _font(round(base * 1.10)).getlength(final) > w * 0.9:  # measured, so the landed number (with its bump) stays inside
+        base *= 0.95
+    big = base * pop
     _text(draw, (w / 2, h * 0.47), shown, big, GOLD, "mm")
     unit = str(beat.get("unit", "")).strip()
     if unit:

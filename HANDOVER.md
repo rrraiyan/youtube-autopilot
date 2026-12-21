@@ -40,7 +40,7 @@ Plan to a finished product, updated 18 Dec:
 4. 🔴 Owner decides: merge the live branch into `main` and delete the stale branches.
 5. 🔴 then 🟢: account steps (YouTube channel and sign-in, Cloudflare dashboard, GitHub secrets), then the weekly schedule, dashboard approval and comments (design doc phases 3-5).
 
-Waiting on the owner: yes or no to installing the project's packages on the cloud machine, so it can run the tests.
+21 Dec (cloud cleanup, owner asked): the owner says the full render on his PC came out pretty good and paused refinement. Fixed the one failing test (the counter scene's big number now measures its real width, so it stays inside the vertical frame), the "Make video" workflow (passes `GROQ_API_KEY`, new `profile` input defaulting to `history`, timeout 120 min), and the README (Nov text brought up to date: keys, run files, stops, secrets). The owner says his secrets are in GitHub; the names the workflows read are listed in the README. Next: 🔴 owner decides on merging into `main`, then step 5.
 
 ## TAKE OVER HERE: v2d fixes in progress (16 December 2026, night)
 

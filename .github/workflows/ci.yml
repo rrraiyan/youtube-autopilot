@@ -6,5 +6,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync
+      - name: Install FFmpeg and the speech engine's helper
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg espeak-ng
+      # the voice extra (Kokoro, soundfile) so the backup-voice tests run here instead of being skipped
+      - run: uv sync --extra voice
       - run: uv run pytest -q

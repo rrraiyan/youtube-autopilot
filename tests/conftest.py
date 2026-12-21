@@ -31,6 +31,28 @@ def empty_call_log():
 
 
 @pytest.fixture(autouse=True)
+def channel_defaults():
+    """A run sets the channel's caption look, picture rules and backup search words once (process-wide); each test starts
+    from the neutral defaults and leaves them so."""
+    from autopilot import captions, pipeline
+    captions.set_look("classic")
+    pipeline.configure_channel(None, "")
+    yield
+    captions.set_look("classic")
+    pipeline.configure_channel(None, "")
+
+
+@pytest.fixture(autouse=True)
+def no_web_music(monkeypatch, request):
+    """No test searches the web for music or reads the shared library; test_music_library tests them with fakes."""
+    if request.module.__name__.endswith("test_music_library"):
+        return
+    from autopilot import library, music
+    monkeypatch.setattr(music, "web_track", lambda *a, **k: None)
+    monkeypatch.setattr(library, "fetch", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
 def no_voice_waits(monkeypatch):
     """A failed voice chunk waits 30 s before its second try: tests do not wait."""
     from autopilot import voice

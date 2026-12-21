@@ -118,3 +118,8 @@ def test_picture_rules_are_the_pictures_section():
     from autopilot.profile import picture_rules
     assert picture_rules("# T\n\n## Pictures\n\n- real photos\n\n## Never do\n\n- x\n") == "- real photos"
     assert picture_rules("# T\n## Other\n") == ""
+
+
+@pytest.mark.parametrize("name", CHANNELS)
+def test_every_category_uses_the_chosen_caption_look(name):
+    assert load_profile(name).caption_look == "marker"  # 22 Dec: the owner's pick, one look across the channel

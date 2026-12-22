@@ -12,7 +12,7 @@ It never uploads anything. You watch the video and upload it yourself.
 2. In this folder run `uv sync --extra voice`. This installs everything, including the speech voice.
 3. Get a free Gemini key (the AI that writes the script). This one is required.
 4. Optional but recommended: a free Pixabay key for stock video clips. Sign up at pixabay.com, then open pixabay.com/api/docs while logged in and the key is shown there.
-   - Already have a Pexels key? It still works (`PEXELS_API_KEY`). If you set both, Pixabay is used.
+   - Pexels no longer issues API keys, so this project does not use Pexels and there is no `PEXELS_API_KEY` to set. An empty Pexels key in a run's log is expected, not a missing step. (A key issued before Pexels stopped still works if you have one.)
    - With neither key, the video still works: sections use plain title cards instead of clips.
 5. Recommended for a good video (all have free tiers):
    - `GROQ_API_KEY`: word timing for captions and picture cuts (otherwise a slower local model does it) and a backup writer.
@@ -80,7 +80,7 @@ The folder is `out/<topic-as-words-and-hyphens>/`.
 ## Run it on GitHub
 
 1. In your GitHub repository open Settings, then Secrets and variables, then Actions.
-2. Choose "New repository secret" and add `GEMINI_API_KEY`. The names must match exactly. The "Make video" workflow also reads, when set: `PIXABAY_API_KEY` (or `PEXELS_API_KEY`), `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN`, `OPENVERSE_CLIENT_ID`, `OPENVERSE_CLIENT_SECRET`.
+2. Choose "New repository secret" and add `GEMINI_API_KEY`. The names must match exactly. The "Make video" workflow also reads, when set: `PIXABAY_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN`, `OPENVERSE_CLIENT_ID`, `OPENVERSE_CLIENT_SECRET`. There is no Pexels secret: Pexels no longer issues API keys, so Pexels is off and its empty variable in the log is normal.
    The "Modal run" workflow needs `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` (its pipeline keys live in the Modal secret `autopilot-keys`, see `cloud/README.md`). The engine workflows need more; see `docs/setup-guide.md`.
 3. Open the Actions tab, choose "Make video", press "Run workflow", type the topic (and optional source URLs separated by spaces), pick the profile (default `history`) and run it. A run is allowed up to 5 hours (GitHub runners have 4 cores, so it is slower than a PC).
 4. When it finishes, open the run and download the `video-package` artifact (a zip of the output, kept for 3 days).

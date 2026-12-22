@@ -67,7 +67,7 @@ Access asks for your email and sends a one-time code. The free plan covers up to
    | `DASHBOARD_URL` | both workflows | Part 2, step 4 |
    | `ENGINE_TOKEN` | both | Part 2, step 5 |
    | `GEMINI_API_KEY` | both | Google AI Studio |
-   | `PIXABAY_API_KEY` or `PEXELS_API_KEY` | make | stock clips (optional) |
+   | `PIXABAY_API_KEY` | make | stock clips (optional). There is no Pexels key: Pexels no longer issues them, so Pexels is off. |
    | `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | make | Part 1 |
    | `YOUTUBE_API_KEY` | daily | Part 5 |
    | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN` | daily | Part 5 |

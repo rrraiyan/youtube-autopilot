@@ -184,11 +184,35 @@ def test_data_scenes_are_counted_per_video_from_shots_json(tmp_path):
     assert qa.check_data_scenes(folder, None) == []
 
 
-def test_a_dark_space_photo_is_not_a_black_gap(tmp_path):
-    """Issue 6: a black-hole photo is 98% dark, so blackdetect called it black; a small bright glow means it is a picture."""
+def test_a_dark_space_photo_is_not_a_black_gap_but_is_noted(tmp_path):
+    """Issue 6: a black-hole photo is 98% dark, so blackdetect called it black; a glow in the picture area makes it a picture."""
     folder = tmp_path / "v"
     folder.mkdir()
-    dark = "color=c=black:s=320x240:r=30:d=3,drawbox=x=150:y=110:w=4:h=4:color=white:t=fill"
+    dark = "color=c=black:s=320x240:r=30:d=3,drawbox=x=148:y=60:w=24:h=16:color=0xd08030:t=fill"
     _make(folder, "video.mp4", f"testsrc2=s=320x240:r=30:d=2[a];{dark}[b];testsrc2=s=320x240:r=30:d=2[c];[a][b][c]concat=n=3:v=1:a=0", "sine=f=440:d=7:r=48000")
     scan = qa._scan(folder / "video.mp4", False)
-    assert scan["black"] == []
+    assert scan["black"] == [] and len(scan["dark"]) == 1
+    notes = qa.check_frames(folder, {"video.mp4": scan})
+    info = [i for i in notes if i.check == "qa:info"]  # a still test frame is also "frozen"; real shots move
+    assert not any(i.check == "qa:black" for i in notes) and len(info) == 1 and "very dark picture" in info[0].detail
+
+
+def test_captions_or_a_speck_over_a_blank_screen_are_still_a_black_gap(tmp_path):
+    """Burned-in captions sit outside the picture area, and one bright speck is not a picture, so neither hides a real gap."""
+    folder = tmp_path / "v"
+    folder.mkdir()
+    captions = "color=c=black:s=320x180:r=30:d=3,drawbox=x=40:y=140:w=240:h=24:color=white:t=fill"
+    speck = "color=c=black:s=320x180:r=30:d=3,drawbox=x=150:y=50:w=3:h=3:color=white:t=fill"
+    _make(folder, "video.mp4", f"testsrc2=s=320x180:r=30:d=2[a];{captions}[b];testsrc2=s=320x180:r=30:d=2[c];{speck}[d];testsrc2=s=320x180:r=30:d=2[e];[a][b][c][d][e]concat=n=5:v=1:a=0", "sine=f=440:d=13:r=48000")
+    scan = qa._scan(folder / "video.mp4", False)
+    assert len(scan["black"]) == 2 and scan["dark"] == []
+
+
+def test_reel_captions_over_a_blank_screen_are_still_a_black_gap(tmp_path):
+    folder = tmp_path / "v"
+    folder.mkdir()
+    captions = "color=c=black:s=180x320:r=30:d=3,drawbox=x=10:y=215:w=160:h=30:color=white:t=fill,drawbox=x=40:y=10:w=100:h=20:color=white:t=fill"
+    _make(folder, "reel_1.mp4", f"testsrc2=s=180x320:r=30:d=2[a];{captions}[b];testsrc2=s=180x320:r=30:d=4[c];[a][b][c]concat=n=3:v=1:a=0", "sine=f=440:d=9:r=48000")
+    scan = qa._scan(folder / "reel_1.mp4", False)
+    assert len(scan["black"]) == 1 and scan["dark"] == []
+

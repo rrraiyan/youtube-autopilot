@@ -65,38 +65,65 @@ def _duration(path: Path) -> float:
     return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
 
 
-BLANK_YMAX = 40  # brightest pixel (0-255) of a truly blank frame: video black is 16; a dark photo with any star or glow is far above
+LIT_LUMA = 40  # a pixel brighter than this (0-255) is lit: video black is 16, the darkest visible detail of a photo is above
+DARK_PICTURE_MIN = 0.5  # % of the picture area that must be lit for a "black" stretch to count as a dark picture
+# The picture area leaves out the burned-in captions (16:9: lower third; 9:16: about 55-85% down) and a reel's top badge, so
+# words over a blank screen never make it look like a picture.
+PICTURE_AREA = "crop=iw:if(gt(ih\\,iw)\\,ih*0.43\\,ih*0.68):0:if(gt(ih\\,iw)\\,ih*0.12\\,0)"
 
 
-def _has_picture(path: Path, at: float) -> bool:
-    """True when the frame at `at` s has visible content (a dark space photo, a night scene), so a "black" stretch there is not a
-    gap. blackdetect counts a frame as black when 98% of it is dark, which a black-hole or night-sky photo is (issue 6). When the
-    frame cannot be read the stretch is kept as black (the safe side)."""
-    try:
-        err = _ffmpeg(["-ss", f"{at:.2f}", "-i", path, "-frames:v", "1", "-vf", "scale=320:-2,signalstats,metadata=print", "-f", "null", "-"])
-    except Exception:
-        return False
-    m = re.search(r"lavfi\.signalstats\.YMAX=([\d.]+)", err)
-    return bool(m) and float(m.group(1)) > BLANK_YMAX
+def _lit_share(path: Path, at: float) -> float | None:
+    """% of the picture area that is lit in the frame at `at` s, or None when the frame cannot be read."""
+    r = subprocess.run(
+        [ffmpeg_exe(), "-nostdin", "-v", "error", "-ss", f"{at:.2f}", "-i", str(path), "-frames:v", "1",
+         "-vf", f"scale=320:-2,{PICTURE_AREA}", "-pix_fmt", "gray", "-f", "rawvideo", "-"], capture_output=True)
+    pixels = r.stdout
+    if r.returncode or not pixels:
+        return None
+    return 100.0 * sum(1 for v in pixels if v > LIT_LUMA) / len(pixels)
+
+
+def _dark_picture(path: Path, start: float, end: float) -> float | None:
+    """When a stretch blackdetect called black is really a dark picture (a black-hole or night-sky photo is 98% dark, issue 6),
+    the lowest lit share seen; else None. Three frames are read and every one must show real content in the picture area, so a
+    blank screen with captions, a single bright speck or one stray frame stays black. A frame that cannot be read keeps it black."""
+    shares = []
+    for f in (0.25, 0.5, 0.75):
+        try:
+            share = _lit_share(path, start + (end - start) * f)
+        except Exception:
+            return None
+        if share is None or share < DARK_PICTURE_MIN:
+            return None
+        shares.append(share)
+    return min(shares)
 
 
 def _scan(path: Path, scenes: bool) -> dict:
     """One ffmpeg pass over a small copy of the video: black stretches, frozen stretches and (when asked) scene cuts."""
-    filters = "blackdetect=d=0.4:pix_th=0.1,freezedetect=n=-60dB:d=2"
+    # black is judged on the picture area only, so burned-in captions over a blank shot cannot hide it
+    black_f, freeze_f = f"{PICTURE_AREA},blackdetect=d=0.4:pix_th=0.1", "freezedetect=n=-60dB:d=2"
     if scenes:
-        chain = f"[0:v]scale=320:-2,split=2[a][b];[a]{filters}[x];[b]select='gt(scene,{SCENE_THRESHOLD})',showinfo[y]"
-        args = ["-i", path, "-filter_complex", chain, "-map", "[x]", "-f", "null", "-", "-map", "[y]", "-f", "null", "-"]
+        chain = (f"[0:v]scale=320:-2,split=3[a][b][c];[a]{black_f}[x];[b]{freeze_f}[z];"
+                 f"[c]select='gt(scene,{SCENE_THRESHOLD})',showinfo[y]")
+        args = ["-i", path, "-filter_complex", chain, "-map", "[x]", "-f", "null", "-", "-map", "[z]", "-f", "null", "-",
+                "-map", "[y]", "-f", "null", "-"]
     else:
-        args = ["-i", path, "-vf", f"scale=320:-2,{filters}", "-f", "null", "-"]
+        chain = f"[0:v]scale=320:-2,split=2[a][b];[a]{black_f}[x];[b]{freeze_f}[z]"
+        args = ["-i", path, "-filter_complex", chain, "-map", "[x]", "-f", "null", "-", "-map", "[z]", "-f", "null", "-"]
     err = _ffmpeg(args)
     length = _duration(path)
     black = [(float(a), float(b)) for a, b in re.findall(r"black_start:([\d.]+) black_end:([\d.]+)", err)]
-    black = [(a, b) for a, b in black if not _has_picture(path, (a + b) / 2)]
+    dark, really_black = [], []
+    for a, b in black:
+        share = _dark_picture(path, a, b)
+        (dark.append((a, b, share)) if share is not None else really_black.append((a, b)))
+    black = really_black
     starts = [float(x) for x in re.findall(r"freeze_start: ([\d.]+)", err)]
     ends = [float(x) for x in re.findall(r"freeze_end: ([\d.]+)", err)]
     frozen = [(s, ends[i] if i < len(ends) else length) for i, s in enumerate(starts)]
     cuts = sorted({float(x) for x in re.findall(r"pts_time:([\d.]+)", err)}) if scenes else []
-    return {"black": black, "frozen": frozen, "cuts": cuts, "length": length, "scenes": scenes}
+    return {"black": black, "dark": dark, "frozen": frozen, "cuts": cuts, "length": length, "scenes": scenes}
 
 
 # ---------- checks ----------
@@ -213,6 +240,9 @@ def check_frames(folder: Path, scans: dict) -> list[Issue]:
                     continue
                 what = "the screen is black" if label == "black" else "the picture is frozen"
                 out.append(Issue(f"qa:{label}", f"{name}: {what} for {b - a:.1f} s from {_clock(a)}."))
+        for a, b, share in scan.get("dark", []):
+            if a < deliberate:
+                out.append(Issue("qa:info", f"{name}: very dark picture for {b - a:.1f} s from {_clock(a)} (only {share:.1f}% of it is lit); it is not counted as a black gap, but worth a glance."))
     return out
 
 

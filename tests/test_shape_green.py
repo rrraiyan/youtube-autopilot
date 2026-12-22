@@ -89,3 +89,15 @@ def test_reuse_tie_goes_to_matching_shape(tmp_path):
     long = _Footage(lambda *a: None, vertical=False)  # the long video has no shape preference: a tie keeps the list order
     assert long._reuse({"ship", "sea"}, 3.0, set(), [tall, wide])[0].path.name == "tall.jpg"
     assert long._reuse({"ship", "sea"}, 3.0, set(), [wide, tall])[0].path.name == "wide.jpg"
+
+
+def test_a_clip_that_fades_in_from_black_is_dark(tmp_path):
+    """Run 50977551510: every black gap was a dark stock clip (space clips fade in through black)."""
+    from autopilot.footage import is_dark_clip
+    fade = tmp_path / "fade.mp4"
+    subprocess.run([ffmpeg_exe(), "-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:d=6:r=10,fade=t=in:st=0:d=2",
+                    "-pix_fmt", "yuv420p", str(fade)], check=True)
+    _make(tmp_path / "r.mp4", "0x884422")
+    assert is_dark_clip(fade, 6.0)
+    assert not is_dark_clip(tmp_path / "r.mp4", 3.0)
+    assert not is_dark_clip(tmp_path / "missing.mp4", 3.0)  # unreadable is not called dark

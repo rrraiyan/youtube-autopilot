@@ -149,6 +149,38 @@ def is_green_screen(path: Path, seconds: float = 0.0) -> bool:
     return _green_verdicts[key]
 
 
+DARK_LUMA, DARK_LIT_MIN = 40, 0.5  # as qa: a frame with under 0.5% of pixels brighter than 40 (0-255) reads as a black screen
+_dark_verdicts: dict[str, bool] = {}
+
+
+def _dark_frame(path: Path, at: float) -> bool | None:
+    """Whether the frame at `at` seconds reads as black (a fade from black, a night shot with nothing lit); None when no frame
+    could be read."""
+    try:
+        r = subprocess.run(
+            [ffmpeg_exe(), "-nostdin", "-hide_banner", "-loglevel", "error", "-ss", f"{at:.2f}", "-i", str(path),
+             "-frames:v", "1", "-vf", "scale=160:-2", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+            capture_output=True, timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    data = r.stdout
+    if r.returncode or len(data) < 160 * 40:
+        return None
+    return 100.0 * sum(1 for v in data if v > DARK_LUMA) / len(data) < DARK_LIT_MIN
+
+
+def is_dark_clip(path: Path, seconds: float = 0.0) -> bool:
+    """Whether a video clip shows a black screen in any of five sampled frames, so a viewer would see a black gap wherever the
+    shot starts in it (stock space and night clips often fade in or out through black). Unreadable clips are not called dark;
+    the final quality check still looks at every frame. Cached per file."""
+    key = str(path)
+    if key not in _dark_verdicts:
+        times = [0.3] + ([seconds * f for f in (0.25, 0.5, 0.75)] if seconds > 2 else []) + ([max(seconds - 0.5, 0.3)] if seconds > 2 else [])
+        _dark_verdicts[key] = any(_dark_frame(path, t) for t in times)
+    return _dark_verdicts[key]
+
+
 def _words(text: str) -> set[str]:
     """Lower-case words of 3+ letters, plurals made singular, so "ships" matches "ship"."""
     words = set()
@@ -273,7 +305,7 @@ def pick_clip(
                 part = path.with_name(path.name + f".{threading.get_ident()}.part")
                 part.write_bytes(d.content)
                 part.replace(path)
-            if is_green_screen(path, c.seconds):
+            if is_green_screen(path, c.seconds) or is_dark_clip(path, c.seconds):
                 continue
             return Clip(path, page_url=c.page_url, author=c.author, seconds=c.seconds, tags=frozenset(c.tags))
         except (httpx.HTTPError, OSError):

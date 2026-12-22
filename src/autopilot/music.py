@@ -57,43 +57,68 @@ def _credit(item: dict) -> str:
     return f"\"{item.get('title') or 'Untitled'}\" by {item.get('creator') or 'unknown'} ({licence}){', ' + page if page else ''}"
 
 
-def web_track(client: httpx.Client, mood: str, seed: str, cache_dir: Path) -> Track | None:
-    """A CC0 / CC BY music track from Openverse for the mood, downloaded once and cached."""
-    query = " ".join((mood or DEFAULT_MOOD).split())[:120]
+FALLBACK_MOODS = ("ambient", "cinematic", "piano", "documentary")  # plain words that always have free tracks on Openverse
+
+
+def _search(client: httpx.Client, query: str, cache_dir: Path) -> list:
     saved = cache_dir / "music" / f"openverse_{hashlib.sha1(query.encode('utf-8')).hexdigest()[:16]}.json"
-    try:
-        if saved.exists():
-            results = json.loads(saved.read_text(encoding="utf-8"))
-        else:
-            r = client.get(OPENVERSE_AUDIO, params={"q": query, "license": LICENCES, "category": "music", "page_size": 20,
-                                                    "mature": "false"},
-                           headers={"User-Agent": AGENT, **_openverse_auth(client)}, timeout=30)
-            r.raise_for_status()
-            results = r.json().get("results", [])
-            saved.parent.mkdir(parents=True, exist_ok=True)
-            saved.write_text(json.dumps(results), encoding="utf-8")
-        fit = [i for i in results if str(i.get("license", "")).lower() in ("cc0", "by") and i.get("url")
-               and (i.get("duration") or 0) >= MIN_SECONDS * 1000 and (i.get("filesize") or 0) <= MAX_BYTES]
-        fit.sort(key=lambda i: str(i.get("id")))
+    if saved.exists():
+        return json.loads(saved.read_text(encoding="utf-8"))
+    r = client.get(OPENVERSE_AUDIO, params={"q": query, "license": LICENCES, "category": "music", "page_size": 20,
+                                            "mature": "false"},
+                   headers={"User-Agent": AGENT, **_openverse_auth(client)}, timeout=30)
+    r.raise_for_status()
+    results = r.json().get("results", [])
+    if results:  # an empty answer is not cached, so the next run asks again
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        saved.write_text(json.dumps(results), encoding="utf-8")
+    return results
+
+
+def _fits(results: list) -> list:
+    fit = [i for i in results if str(i.get("license", "")).lower() in ("cc0", "by") and i.get("url")
+           and (i.get("duration") or 0) >= MIN_SECONDS * 1000 and (i.get("filesize") or 0) <= MAX_BYTES]
+    return sorted(fit, key=lambda i: str(i.get("id")))
+
+
+def _download(client: httpx.Client, item: dict, cache_dir: Path) -> Track | None:
+    suffix = "." + (item.get("filetype") or Path(item["url"]).suffix.lstrip(".") or "mp3").lower()
+    path = cache_dir / "music" / f"openverse_{hashlib.sha1(str(item['id']).encode()).hexdigest()[:16]}{suffix if suffix in TYPES else '.mp3'}"
+    if not path.exists():
+        got = client.get(item["url"], headers={"User-Agent": AGENT}, timeout=120, follow_redirects=True)
+        got.raise_for_status()
+        if len(got.content) < 50_000:  # an error page, not a song
+            return None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(got.content)
+    credit = _credit(item)
+    path.with_name(path.name + ".credit").write_text(credit, encoding="utf-8")  # the pipeline puts it in the description
+    return Track(path, credit)
+
+
+def web_track(client: httpx.Client, mood: str, seed: str, cache_dir: Path) -> Track | None:
+    """A CC0 / CC BY music track from Openverse, downloaded once and cached. The profile's mood words are tried first, then
+    plainer words (a long mood phrase can match nothing); what each search found goes into the note when none works."""
+    first = " ".join((mood or DEFAULT_MOOD).split())[:120]
+    tried = []
+    for query in dict.fromkeys([first, *FALLBACK_MOODS]):
+        try:
+            results = _search(client, query, cache_dir)
+        except ERRORS as e:
+            tried.append(f"'{query}': search failed ({type(e).__name__})")
+            continue
+        fit, failed = _fits(results), 0
         for item in [_pick(fit, seed)] + fit if fit else []:  # the seeded one first, then any that downloads
-            suffix = "." + (item.get("filetype") or Path(item["url"]).suffix.lstrip(".") or "mp3").lower()
-            path = cache_dir / "music" / f"openverse_{hashlib.sha1(str(item['id']).encode()).hexdigest()[:16]}{suffix if suffix in TYPES else '.mp3'}"
             try:
-                if not path.exists():
-                    got = client.get(item["url"], headers={"User-Agent": AGENT}, timeout=120, follow_redirects=True)
-                    got.raise_for_status()
-                    if len(got.content) < 50_000:  # an error page, not a song
-                        continue
-                    path.write_bytes(got.content)
-                credit = _credit(item)
-                path.with_name(path.name + ".credit").write_text(credit, encoding="utf-8")  # the pipeline puts it in the description
-                return Track(path, credit)
+                track = _download(client, item, cache_dir)
             except ERRORS:
-                continue
-        return None
-    except ERRORS as e:
-        calllog.degrade("music", f"free-licence music search failed ({type(e).__name__})")
-        return None
+                track = None
+            if track:
+                return track
+            failed += 1
+        tried.append(f"'{query}': {len(results)} found, {len(fit)} free and long enough, {failed} failed to download")
+    calllog.degrade("music", "free-licence music search found no usable track (" + "; ".join(tried) + ")")
+    return None
 
 
 def find_track(profile: str | None, mood: str, seed: str, cache_dir: Path, client: httpx.Client | None = None,

@@ -85,3 +85,20 @@ def test_web_music_only_free_licences_long_enough_with_credit(tmp_path):
 def test_nothing_found_is_no_music_not_a_failure(tmp_path):
     client = _client([(lambda r: True, lambda r: httpx.Response(500))])
     assert music.find_track("science", "", "s", tmp_path, client=client, env={}) is None
+
+
+def test_web_music_falls_back_to_plain_words_when_the_mood_finds_nothing(tmp_path):
+    """A long mood phrase can match nothing on Openverse (the first cloud run): plainer words are tried next."""
+    asked = []
+    def search(r):
+        q = r.url.params["q"]
+        asked.append(q)
+        if q != "ambient":
+            return httpx.Response(200, json={"results": []})
+        return httpx.Response(200, json={"results": [{"id": "amb", "license": "cc0", "url": "https://a/amb.mp3", "duration": 240000,
+                                                      "title": "Drift", "creator": "B"}]})
+    client = _client([(lambda r: "openverse" in r.url.host, search),
+                      (lambda r: r.url.path.endswith("amb.mp3"), lambda r: httpx.Response(200, content=SONG))])
+    t = music.find_track("science", "calm wondrous unhurried space documentary", "s", tmp_path, client=client, env={})
+    assert asked == ["calm wondrous unhurried space documentary", "ambient"] and t.credit.startswith('"Drift" by B (CC0')
+    assert not list((tmp_path / "music").glob("openverse_*.json"))[1:]  # only the search that found tracks is cached

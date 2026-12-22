@@ -3,7 +3,7 @@
 // and sends back small preview pictures. Explainers are Raiyan's and stay on his pages.
 import { requireEngine } from "./auth";
 import { Env, now } from "./db";
-import { EpisodeRow, STATUS_WORDS, steps } from "./episodes";
+import { EpisodeRow, pcStatus, runCard, STATUS_WORDS, steps } from "./episodes";
 import { queueEpisode } from "./studio";
 import { esc } from "./pages";
 import { CSP, FOOT, masthead, THEME_CSS } from "./theme";
@@ -170,11 +170,10 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
   const pics = (kind: string) => (media.results as any[]).filter((r) => r.kind === kind)
     .map((r) => `<figure class="${kind}"><img src="${esc(r.data)}" alt="${esc(r.name)}"><figcaption>${esc(r.name.replace(/_/g, " "))}</figcaption></figure>`).join("");
   const cast = pics("character"), places = pics("place");
+  const pc = await pcStatus(env);
   const episodes = (eps.results as unknown as EpisodeRow[]).map((e) => {
     const n = commentCount.get(e.id) ?? 0;
-    return `<a class="card epcard" href="/episodes/${encodeURIComponent(e.id)}"><b>${esc(e.title || e.id)}</b>
-    <span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span>${steps(e.stage)}
-    <small class="muted">${esc(e.detail)}</small><br><small>${n ? `${n} comment${n === 1 ? "" : "s"}` : "No comments yet"} · open to watch, comment, approve</small></a>`;
+    return runCard(e, pc.online, `<br><small><a href="/episodes/${encodeURIComponent(e.id)}">${n ? `${n} comment${n === 1 ? "" : "s"}` : "No comments yet"} · open to watch and comment</a></small>`);
   }).join("");
   const ready = s.status === "ready";
   const base = `/shows/${esc(s.slug)}`;

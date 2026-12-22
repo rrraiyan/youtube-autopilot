@@ -70,7 +70,7 @@ describe("episodes owner pages", () => {
     expect(list).toContain("&lt;b&gt;x&lt;/b&gt;");
     const one = await (await get("/episodes/ep01")).text();
     expect(one).toContain("hole 1");
-    expect(one).toContain("Approve");
+    expect(one).not.toContain("Approve"); // only a finished run can be approved
   });
 
   it("approve writes a decision; a cross-site post is refused", async () => {

@@ -2,7 +2,7 @@
 // Needs you (everything waiting on a person, both shows, with the buttons right there), and
 // Library (everything made). Explainer data and actions are Raiyan's, reused as they are.
 import { Env, decide, getSettings, now } from "./db";
-import { EpisodeRow, STATUS_WORDS, steps } from "./episodes";
+import { EpisodeRow, pcBanner, pcStatus, runCard, STATUS_WORDS, steps } from "./episodes";
 import { dispatch } from "./github";
 import { attentionCards, esc } from "./pages";
 import { CSP, FOOT, libraryTabs, masthead, THEME_CSS } from "./theme";
@@ -101,23 +101,29 @@ const episodeCard = (e: EpisodeRow, actions: string) => `<div class="card"><a hr
   <span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span><br><small class="muted">${esc(e.series || "episode")} · ${esc(e.detail)}</small>${actions}</div>`;
 
 async function needsYou(env: Env, msg: string): Promise<Response> {
-  const [mine, running, making] = await env.DB.batch([
-    env.DB.prepare("SELECT * FROM episodes WHERE status IN ('awaiting_approval','stopped','failed') ORDER BY updated_at DESC"),
+  const [mine, running, making, ideas] = await env.DB.batch([
+    env.DB.prepare("SELECT * FROM episodes WHERE status IN ('awaiting_approval','stopped','failed') ORDER BY CASE status WHEN 'awaiting_approval' THEN 0 ELSE 1 END, updated_at DESC"),
     env.DB.prepare("SELECT * FROM episodes WHERE status IN ('queued','running','waiting') ORDER BY updated_at DESC"),
     env.DB.prepare("SELECT id, title FROM topics WHERE status = 'making' ORDER BY id DESC"),
+    env.DB.prepare("SELECT s.slug, s.name, COUNT(i.id) AS n FROM shows s JOIN show_ideas i ON i.show = s.slug AND i.status = 'new' GROUP BY s.slug"),
   ]);
-  const sitcom = (mine.results as unknown as EpisodeRow[]).map((e) => {
-    const base = `/episodes/${encodeURIComponent(e.id)}`;
-    const acts = e.status === "awaiting_approval" ? btn(`${base}/approve`, "Approve") + btn(`${base}/reject`, "Reject") : btn(`${base}/rerun`, "Rerun");
-    return episodeCard(e, `<div class="row">${acts}<a href="${base}">Open</a></div>`);
-  }).join("");
+  const pc = await pcStatus(env);
+  const waiting = (mine.results as unknown as EpisodeRow[]);
+  const approve = waiting.filter((e) => e.status === "awaiting_approval").map((e) => runCard(e, pc.online)).join("");
+  const stuck = waiting.filter((e) => e.status !== "awaiting_approval").map((e) => runCard(e, pc.online)).join("");
   const explainer = await attentionCards(env);
   const quiet = explainer.includes("Nothing needs you right now.");
-  const top = sitcom + (quiet ? (sitcom ? "" : explainer) : explainer);
-  const progress = (running.results as unknown as EpisodeRow[]).map((e) => `<div class="card"><a href="/episodes/${encodeURIComponent(e.id)}"><b>${esc(e.title || e.id)}</b></a>
-    <span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span>${steps(e.stage)}<small class="muted">${esc(e.detail)}</small></div>`).join("")
+  const ideaLine = (ideas.results as any[]).map((r) => `<a class="pill" href="/shows/${esc(r.slug)}">${esc(r.name)}: ${r.n} new idea${r.n === 1 ? "" : "s"}</a>`).join("");
+  const progress = (running.results as unknown as EpisodeRow[]).map((e) => runCard(e, pc.online)).join("")
     + (making.results as any[]).map((t) => `<div class="card"><b>${esc(t.title)}</b> <span class="chip running">Explainer being made</span></div>`).join("");
-  return page("Needs you", "/", `${top}<h2>In progress</h2>${progress || `<p class="muted" style="text-align:center">Nothing running. <a href="/new">Start something</a>.</p>`}`, msg);
+  const section = (title: string, body: string, empty: string) => `<h2>${title}</h2>${body || `<p class="muted center">${empty}</p>`}`;
+  return page("Today", "/", pcBanner(pc)
+    + section("To approve", approve, "Nothing waiting for approval.")
+    + section("Stuck", stuck, "Nothing stuck.")
+    + (quiet ? "" : `<h2>Explainers</h2>${explainer}`)
+    + section("Running now", progress, `Nothing running. <a href="/new">Start something</a>.`)
+    + (ideaLine ? `<h2>Ideas ready</h2><p class="center">${ideaLine}</p>` : "")
+    + section("Posting today", "", "Posting to YouTube is coming next: approved videos will be scheduled here."), msg);
 }
 
 // ---------- Library ----------

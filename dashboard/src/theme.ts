@@ -131,6 +131,9 @@ pre{white-space:pre-wrap;font:12.5px/1.5 ui-monospace,Consolas,monospace;backgro
 .epcard{display:block;color:var(--ink);text-decoration:none}.epcard:hover{background:rgba(201,141,23,.12)}
 .comment{border-left:2px solid var(--ink);padding:2px 0 2px 12px;margin:12px 0}.comment p{margin:4px 0 0}
 .idea p{margin:6px 0}
+.pc{text-align:center;padding:10px 14px;border:var(--line);margin:0 0 8px;letter-spacing:.04em}.pc.on{color:var(--soft)}.pc.off{border-color:#b8432b;color:#b8432b;font-weight:600}
+.pill{display:inline-block;margin:4px;padding:6px 12px;border:var(--line);border-radius:999px;color:var(--ink);text-decoration:none}.center{text-align:center}
+button.go{background:var(--ink);color:var(--paper)}
 .foot{margin-top:48px;text-align:center;font-size:12px;letter-spacing:.3em;text-transform:uppercase;color:var(--soft)}
 .foot::before{content:"";display:block;height:22px;margin-bottom:8px;background:${vine} repeat-x center/64px 22px}
 .gate{max-width:380px;margin:0 auto}
@@ -143,7 +146,7 @@ body{background:radial-gradient(circle at 1px 1px,rgba(236,223,196,.13) .8px,tra
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 `;
 
-const NAV: [string, string][] = [["/new", "✦ New"], ["/", "Needs you"], ["/shows", "Shows"], ["/library", "Library"], ["/team", "Team"], ["/settings", "Settings"]];
+const NAV: [string, string][] = [["/new", "✦ New"], ["/", "Today"], ["/shows", "Shows"], ["/library", "Library"], ["/team", "Team"], ["/settings", "Settings"]];
 const LIBRARY = ["/library", "/episodes", "/videos", "/topics", "/comments"];
 
 /** Masthead and menu; `path` marks the current section. */

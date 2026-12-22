@@ -56,13 +56,17 @@ describe("Needs you and Library", () => {
   const ep = (id: string, status: string) =>
     env.DB.prepare("INSERT INTO episodes (id, title, stage, status, created_at, updated_at) VALUES (?, ?, 'voices', ?, 'x', ?)").bind(id, `T-${id}`, status, `2026-12-19T0${id.length}`).run();
 
-  it("puts approvals with their buttons first, and runs under In progress", async () => {
+  it("Today: approvals first, then stuck runs with Continue, then what is running", async () => {
     await ep("a", "awaiting_approval");
+    await ep("cc", "stopped");
     await ep("bb", "waiting");
     const html = await get("/");
     expect(html).toContain('action="/episodes/a/approve"');
-    expect(html.indexOf("T-a")).toBeLessThan(html.indexOf("In progress"));
-    expect(html.indexOf("T-bb")).toBeGreaterThan(html.indexOf("In progress"));
+    expect(html).toContain('action="/episodes/cc/continue"');
+    expect(html).not.toContain('action="/episodes/bb/continue"');
+    expect(html.indexOf("T-a")).toBeLessThan(html.indexOf("T-cc"));
+    expect(html.indexOf("T-cc")).toBeLessThan(html.indexOf("Running now"));
+    expect(html.indexOf("T-bb")).toBeGreaterThan(html.indexOf("Running now"));
   });
 
   it("library lists both shows", async () => {
@@ -75,6 +79,8 @@ describe("Needs you and Library", () => {
 
   it("says when nothing needs you", async () => {
     await env.DB.prepare("INSERT INTO topics (profile, title, source, status, created_at) VALUES ('geography', 'x', 'manual', 'approved', 'x')").run();
-    expect(await get("/")).toContain("Nothing needs you right now.");
+    const html = await get("/");
+    expect(html).toContain("Nothing waiting for approval.");
+    expect(html).toContain("Nothing stuck.");
   });
 });

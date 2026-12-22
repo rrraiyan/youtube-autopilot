@@ -6,11 +6,13 @@ import { handleJoin, handleLogin } from "./password";
 import { handleTeam } from "./team";
 import { handleStudio } from "./studio";
 import { handleShowPages, handleShowsApi } from "./shows";
-import { handleEpisodePages, handleEpisodesApi } from "./episodes";
+import { handleEpisodePages, handleEpisodesApi, handleEngineStatus } from "./episodes";
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const engineStatus = await handleEngineStatus(request, env);
+    if (engineStatus) return engineStatus;
     const showsApi = await handleShowsApi(request, env);
     if (showsApi) return showsApi;
     const episodesApi = await handleEpisodesApi(request, env);

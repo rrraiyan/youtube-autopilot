@@ -13,7 +13,7 @@ const ID = /^[A-Za-z0-9._-]{1,80}$/;
 
 export interface EpisodeRow {
   id: string; brief?: string; created_by?: string; series: string; title: string; episode_file: string; stage: string; status: string; detail: string;
-  log: string; logic_report: string; video_url: string; rerun: number; note: string; created_at: string; updated_at: string;
+  log: string; logic_report: string; video_url: string; rerun: number; resume?: number; note: string; created_at: string; updated_at: string;
 }
 
 const json = (data: unknown, status = 200): Response =>
@@ -29,12 +29,12 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
   if (denied) return denied;
   const id = m[1] ? decodeURIComponent(m[1]) : "";
   if (request.method === "GET" && !id) {
-    const rows = await env.DB.prepare("SELECT id, episode_file, stage, status, rerun, brief FROM episodes ORDER BY updated_at DESC").all();
+    const rows = await env.DB.prepare("SELECT id, series, episode_file, stage, status, rerun, resume, brief, updated_at FROM episodes ORDER BY updated_at DESC").all();
     return json({ episodes: rows.results });
   }
   if (!ID.test(id)) return json({ error: "bad episode id" }, 400);
   if (request.method === "GET") {
-    const row = await env.DB.prepare("SELECT id, episode_file, stage, status, rerun, brief FROM episodes WHERE id = ?").bind(id).first();
+    const row = await env.DB.prepare("SELECT id, series, episode_file, stage, status, rerun, resume, brief, updated_at FROM episodes WHERE id = ?").bind(id).first();
     return row ? json(row) : json({ error: "not found" }, 404);
   }
   if (request.method !== "POST") return json({ error: "not found" }, 404);
@@ -66,6 +66,7 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
   const add = str(body.log_append);
   if (add) row.log = (row.log + add + (add.endsWith("\n") ? "" : "\n")).slice(-LOG_KEEP);
   if (body.rerun_taken === true) row.rerun = 0;
+  if (body.resume_taken === true) row.resume = 0;
   row.updated_at = t;
   await env.DB.prepare(
     `INSERT INTO episodes (id, series, title, episode_file, stage, status, detail, log, logic_report, video_url, rerun, note, created_at, updated_at)
@@ -75,7 +76,70 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
        video_url=excluded.video_url, rerun=excluded.rerun, updated_at=excluded.updated_at`,
   ).bind(row.id, row.series, row.title, row.episode_file, row.stage, row.status, row.detail, row.log, row.logic_report,
     row.video_url, row.rerun, row.note, row.created_at, row.updated_at).run();
+  if (body.resume_taken === true) await env.DB.prepare("UPDATE episodes SET resume = 0 WHERE id = ?").bind(id).run();
   return json({ ok: true, status: row.status, rerun: row.rerun });
+}
+
+/** POST /api/engine: the PC watcher says it is alive (every minute). */
+export async function handleEngineStatus(request: Request, env: Env): Promise<Response | null> {
+  if (new URL(request.url).pathname !== "/api/engine") return null;
+  const denied = await requireEngine(request, env);
+  if (denied) return denied;
+  if (request.method !== "POST") return json({ error: "not found" }, 404);
+  let body: any = {};
+  try { body = await request.json(); } catch { /* empty is fine */ }
+  await env.DB.prepare("INSERT INTO engine_status (id, seen_at, detail) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at, detail = excluded.detail")
+    .bind(now(), String(body?.detail ?? "").slice(0, 200)).run();
+  return json({ ok: true });
+}
+
+const PC_OFFLINE_AFTER = 5 * 60_000;
+
+/** Whether the PC's watcher checked in recently. */
+export async function pcStatus(env: Env): Promise<{ online: boolean; seen: string }> {
+  const r = await env.DB.prepare("SELECT seen_at FROM engine_status WHERE id = 1").first<{ seen_at: string }>();
+  const seen = r?.seen_at ?? "";
+  return { online: !!seen && Date.now() - Date.parse(seen) < PC_OFFLINE_AFTER, seen };
+}
+
+const ago = (iso: string): string => {
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60_000);
+  if (!iso || Number.isNaN(m)) return "never";
+  if (m < 2) return "just now";
+  if (m < 120) return `${m} min ago`;
+  if (m < 2880) return `${Math.round(m / 60)} hours ago`;
+  return `${Math.round(m / 1440)} days ago`;
+};
+
+export function pcBanner(pc: { online: boolean; seen: string }): string {
+  return pc.online
+    ? `<p class="pc on">● The PC is on and working <small>(checked in ${esc(ago(pc.seen))})</small></p>`
+    : `<p class="pc off">○ The PC is off or not running the watcher <small>(last seen ${esc(ago(pc.seen))})</small>. Nothing starts or moves until it is back; your taps are saved and run then.</p>`;
+}
+
+const form = (action: string, label: string, cls = ""): string =>
+  `<form method="post" action="${esc(action)}" style="display:inline"><button${cls ? ` class="${cls}"` : ""}>${esc(label)}</button></form>`;
+
+/** The buttons a run needs right now: approve a finished one, continue or start over a stopped one. */
+export function runActions(e: EpisodeRow): string {
+  const base = `/episodes/${encodeURIComponent(e.id)}`;
+  const b: string[] = [];
+  if (e.status === "awaiting_approval") b.push(form(`${base}/approve`, "✓ Approve", "go"), form(`${base}/reject`, "✗ Reject"));
+  if (["stopped", "failed"].includes(e.status)) {
+    b.push(e.resume ? `<span class="chip running">Continue asked</span>` : form(`${base}/continue`, "▶ Continue", "go"));
+  }
+  if (!["queued", "running", "waiting"].includes(e.status)) {
+    b.push(e.rerun ? `<span class="chip running">Start over asked</span>` : form(`${base}/rerun`, "↻ Start over"));
+  }
+  return b.length ? `<div class="row">${b.join("")}</div>` : "";
+}
+
+/** One run as a card, with its steps and buttons. */
+export function runCard(e: EpisodeRow, pcOnline = true, extra = ""): string {
+  const asleep = !pcOnline && ["queued", "running", "waiting"].includes(e.status);
+  const chip = asleep ? `<span class="chip stopped">Paused, PC is off</span>` : `<span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span>`;
+  return `<div class="card"><a href="/episodes/${encodeURIComponent(e.id)}"><b>${esc(e.title || e.id)}</b></a> ${chip}
+    ${steps(e.stage)}<small class="muted">${esc(e.detail)}</small>${extra}${runActions(e)}</div>`;
 }
 
 // ---------- owner pages ----------
@@ -114,7 +178,7 @@ export async function handleEpisodePages(request: Request, env: Env, who = ""): 
   if (request.method === "GET" && path === "/episodes") return list(env, msg);
   let m: RegExpExecArray | null;
   if (request.method === "GET" && (m = /^\/episodes\/([^/]+)$/.exec(path))) return page(env, decodeURIComponent(m[1]), msg);
-  if (request.method === "POST" && (m = /^\/episodes\/([^/]+)\/(approve|reject|rerun|note|comment)$/.exec(path))) {
+  if (request.method === "POST" && (m = /^\/episodes\/([^/]+)\/(approve|reject|rerun|continue|note|comment)$/.exec(path))) {
     return act(request, env, decodeURIComponent(m[1]), m[2], who);
   }
   return new Response("Not found", { status: 404 });
@@ -139,11 +203,10 @@ async function page(env: Env, id: string, msg: string): Promise<Response> {
   if (!e) return layout("Not found", `<p><a href="/episodes">Back to episodes</a></p>`, msg);
   const base = `/episodes/${encodeURIComponent(e.id)}`;
   const video = e.video_url ? `<video controls preload="metadata" src="${esc(e.video_url)}"></video>` : `<p class="muted">No video online yet.</p>`;
-  const decide = ["approved", "rejected"].includes(e.status) ? "" : button(`${base}/approve`, "Approve") + button(`${base}/reject`, "Reject");
   const body = `<p style="text-align:center"><span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span> <small class="muted">updated ${esc(e.updated_at.slice(0, 16).replace("T", " "))} UTC</small></p>
     ${steps(e.stage)}<p>${esc(e.detail)}</p>${video}
     ${e.brief ? `<div class="card"><small class="muted">THE IDEA${e.created_by ? ` · from ${esc(e.created_by)}` : ""}</small><p>${esc(e.brief)}</p></div>` : ""}
-    <p>${decide}${button(`${base}/rerun`, e.rerun ? "Rerun asked (ask again)" : "Rerun")}</p>
+    ${runActions(e)}
     <h2>Comments</h2>${await commentsHtml(env, e.id, `${base}/comment`)}
     <h2>Logic report</h2>${e.logic_report ? `<pre>${esc(e.logic_report)}</pre>` : `<p class="muted">Not sent yet.</p>`}
     <h2>Log</h2><pre>${esc(e.log.split("\n").slice(-80).join("\n")) || "(empty)"}</pre>
@@ -184,10 +247,16 @@ async function act(request: Request, env: Env, id: string, action: string, who =
     await env.DB.batch([env.DB.prepare("UPDATE episodes SET note = ?, updated_at = ? WHERE id = ?").bind(note, t, id), record("note", "", note)]);
     return redirect(base, "Note saved.");
   }
-  // rerun: flag it for the PC runner, and start the cloud job when GitHub is connected
+  if (action === "continue") {
+    if (!["stopped", "failed"].includes(e.status)) return redirect(base, "It is not stopped, so there is nothing to continue.");
+    await env.DB.batch([env.DB.prepare("UPDATE episodes SET resume = 1, updated_at = ? WHERE id = ?").bind(t, id), record("edit", "continue")]);
+    const pc = await pcStatus(env);
+    return redirect(base, pc.online ? "Continue asked. The PC picks it up within a minute, from where it stopped." : "Continue asked. The PC is off; it continues as soon as the PC is back.");
+  }
+  // rerun (Start over): flag it for the PC runner, and start the cloud job when GitHub is connected
   await env.DB.batch([env.DB.prepare("UPDATE episodes SET rerun = 1, updated_at = ? WHERE id = ?").bind(t, id), record("edit", "rerun")]);
   const cloud = await dispatchEpisode(env, e);
-  return redirect(base, cloud ?? "Rerun asked. The runner on the PC picks it up within a few minutes.");
+  return redirect(base, cloud ?? "Start over asked. The PC starts a fresh run within a minute.");
 }
 
 /** Starts the cloud episode job if GitHub is connected. Returns a message, or null when not connected. */

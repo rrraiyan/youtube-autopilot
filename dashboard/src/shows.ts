@@ -9,11 +9,12 @@ import { esc } from "./pages";
 import { CSP, FOOT, masthead, THEME_CSS } from "./theme";
 
 export const GENRES: [string, string][] = [["comedy", "Comedy"], ["horror", "Horror"], ["thriller", "Thriller"], ["psychological", "Psychological"], ["drama", "Drama"]];
+const DEFAULT_SLOTS = JSON.stringify([{ days: "daily", time: "13:00", type: "short" }, { days: "daily", time: "21:00", type: "short" }, { days: "fri", time: "20:00", type: "video" }]);
 const SHOW_STATUS = ["queued", "building", "painting", "ready", "failed"];
 const SLUG = /^[a-z0-9][a-z0-9-]{1,60}$/;
 const MEDIA_MAX = 400_000; // characters of a data: URL (about 300 kB of picture)
 
-export interface ShowRow { ideas_wanted?: number; ideas_at?: string; slug: string; name: string; genre: string; language: string; premise: string; characters: string; look: string; status: string; detail: string; created_by: string; created_at: string; updated_at: string }
+export interface ShowRow { kind?: string; youtube?: string; slots?: string; settings_dirty?: number; ideas_wanted?: number; ideas_at?: string; slug: string; name: string; genre: string; language: string; premise: string; characters: string; look: string; status: string; detail: string; created_by: string; created_at: string; updated_at: string }
 
 const page = (title: string, path: string, body: string, msg = "", status = 200) =>
   new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${THEME_CSS}</style></head><body>
@@ -78,6 +79,10 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
       .bind(slug, body.kind, body.name, body.data, t).run();
     return json({ ok: true });
   }
+  if (body.settings_taken === true) {
+    await env.DB.prepare("UPDATE shows SET settings_dirty = 0 WHERE slug = ?").bind(slug).run();
+    return json({ ok: true });
+  }
   if (body.status !== undefined && !SHOW_STATUS.includes(body.status)) return json({ error: "bad status" }, 400);
   if (body.genre !== undefined && !GENRES.some(([k]) => k === body.genre)) return json({ error: "bad genre" }, 400);
   const old = await env.DB.prepare("SELECT * FROM shows WHERE slug = ?").bind(slug).first<ShowRow>();
@@ -101,37 +106,50 @@ export async function handleShowPages(request: Request, env: Env, who: string): 
   const url = new URL(request.url);
   const path = url.pathname;
   const msg = url.searchParams.get("msg") ?? "";
-  if (path === "/shows" && request.method === "GET") return list(env, msg);
-  if (path === "/shows/new" && request.method === "GET") return newShow(msg, url.searchParams.get("genre") ?? "");
-  if (path === "/shows/new" && request.method === "POST") return createShow(request, env, who);
-  const m = /^\/shows\/([a-z0-9-]+)$/.exec(path);
+  if (path === "/shows" || path.startsWith("/shows/")) {  // old links
+    return new Response(null, { status: 301, headers: { location: path.replace(/^\/shows/, "/projects") + url.search } });
+  }
+  if (path === "/projects" && request.method === "GET") return list(env, msg);
+  const st = /^\/projects\/([a-z0-9-]+)\/settings$/.exec(path);
+  if (st && request.method === "GET") return settingsPage(env, st[1], msg);
+  if (st && request.method === "POST") return saveSettings(request, env, st[1]);
+  if (path === "/projects/new" && request.method === "GET") return newShow(msg, url.searchParams.get("genre") ?? "");
+  if (path === "/projects/new" && request.method === "POST") return createShow(request, env, who);
+  const m = /^\/projects\/([a-z0-9-]+)$/.exec(path);
   if (m && request.method === "GET") return showPage(env, m[1], msg);
-  const a = /^\/shows\/([a-z0-9-]+)\/ideas(?:\/(\d+)\/(start|dismiss))?$/.exec(path);
+  const a = /^\/projects\/([a-z0-9-]+)\/ideas(?:\/(\d+)\/(start|dismiss))?$/.exec(path);
   if (a && request.method === "POST") return ideaAction(env, a[1], a[2] ? Number(a[2]) : 0, a[3] ?? "ask", who);
   return null;
 }
 
 async function list(env: Env, msg: string): Promise<Response> {
-  const [shows, media] = await env.DB.batch([
+  const [shows, media, eps] = await env.DB.batch([
     env.DB.prepare("SELECT * FROM shows ORDER BY updated_at DESC"),
     env.DB.prepare("SELECT show, data FROM show_media WHERE kind = 'character' GROUP BY show"),
+    env.DB.prepare("SELECT series, COUNT(*) AS n, SUM(status = 'awaiting_approval') AS waiting FROM episodes GROUP BY series"),
   ]);
   const cover = new Map((media.results as any[]).map((r) => [r.show, r.data]));
+  const counts = new Map((eps.results as any[]).map((r) => [r.series, r]));
   const rows = shows.results as unknown as ShowRow[];
-  const folder = (g: string, label: string) => {
-    const mine = rows.filter((s) => s.genre === g);
-    const cards = mine.map((s) => `<a class="card showcard" href="/shows/${esc(s.slug)}">${cover.get(s.slug) ? `<img src="${esc(cover.get(s.slug))}" alt="">` : ""}
-      <b>${esc(s.name)}</b><span class="chip ${s.status === "ready" ? "approved" : s.status === "failed" ? "failed" : "running"}">${esc(SHOW_WORDS[s.status] ?? s.status)}</span></a>`).join("");
-    return `<h2>${esc(label)}</h2><div class="shelfgrid">${cards}<a class="card showcard add" href="/shows/new?genre=${g}"><b>+ New ${esc(label.toLowerCase())} show</b></a></div>`;
+  const card = (s: ShowRow) => {
+    const c: any = counts.get(s.slug);
+    const line = s.kind === "explainers" ? "Raiyan's channel" : c ? `${c.n} episode${c.n === 1 ? "" : "s"}${c.waiting ? ` · ${c.waiting} to approve` : ""}` : "No episodes yet";
+    return `<a class="card showcard" href="/projects/${esc(s.slug)}">${cover.get(s.slug) ? `<img src="${esc(cover.get(s.slug))}" alt="">` : `<span class="glyph">${s.kind === "explainers" ? "✎" : "✦"}</span>`}
+      <b>${esc(s.name)}</b><small class="muted">${esc(s.kind === "explainers" ? "Explainers" : genreLabel(s.genre))} · ${esc(line)}</small>
+      ${s.status === "ready" ? "" : `<span class="chip ${s.status === "failed" ? "failed" : "running"}">${esc(SHOW_WORDS[s.status] ?? s.status)}</span>`}</a>`;
   };
-  const body = GENRES.map(([g, l]) => folder(g, l)).join("") +
-    `<h2>Explainers</h2><div class="card">Raiyan's explainer channel lives on its own pages: <a href="/topics">topics</a> and <a href="/videos">videos</a>.</div>`;
-  return page("Shows", "/shows", body, msg);
+  const series = rows.filter((s) => (s.kind ?? "series") === "series");
+  const others = rows.filter((s) => s.kind === "explainers");
+  const body = `<p class="center muted">Each project has its own look, characters, YouTube channel and posting times.</p>
+    <h2>Story series</h2><div class="shelfgrid">${series.map(card).join("")}<a class="card showcard add" href="/projects/new"><b>+ New series</b><small>comedy · horror · thriller · psychological · drama</small></a></div>
+    <h2>Explainers</h2><div class="shelfgrid">${others.map(card).join("")}</div>
+    <h2>Brand campaigns</h2><p class="center muted">Coming later: a client's brand, products and campaign videos as a project.</p>`;
+  return page("Projects", "/projects", body, msg);
 }
 
 function newShow(msg: string, g: string): Response {
   const options = GENRES.map(([k, l]) => `<option value="${k}"${k === g ? " selected" : ""}>${l}</option>`).join("");
-  return page("New show", "/shows", `<form method="post" action="/shows/new">
+  return page("New series", "/projects", `<form method="post" action="/projects/new">
     <label>Name<input type="text" name="name" required maxlength="80" placeholder="e.g. Night Guard"></label>
     <label>Genre<select name="genre">${options}</select></label>
     <label>Language<select name="language"><option value="bangla">Bangla</option><option value="english">English</option></select></label>
@@ -144,22 +162,24 @@ function newShow(msg: string, g: string): Response {
 
 async function createShow(request: Request, env: Env, who: string): Promise<Response> {
   let f: FormData;
-  try { f = await request.formData(); } catch { return redirect("/shows/new", "That did not send. Try again."); }
+  try { f = await request.formData(); } catch { return redirect("/projects/new", "That did not send. Try again."); }
   const get = (k: string, n: number) => String(f.get(k) ?? "").trim().slice(0, n);
   const name = get("name", 80), premise = get("premise", 3000), genre = get("genre", 20), language = get("language", 10) === "english" ? "english" : "bangla";
-  if (!name || !premise) return redirect("/shows/new", "A show needs a name and a basic story.");
-  if (!GENRES.some(([k]) => k === genre)) return redirect("/shows/new", "Pick a genre.");
+  if (!name || !premise) return redirect("/projects/new", "A show needs a name and a basic story.");
+  if (!GENRES.some(([k]) => k === genre)) return redirect("/projects/new", "Pick a genre.");
   let slug = slugify(name);
   for (let i = 2; await env.DB.prepare("SELECT 1 FROM shows WHERE slug = ?").bind(slug).first(); i++) slug = `${slugify(name)}-${i}`;
   const t = now();
   await env.DB.prepare(`INSERT INTO shows (slug, name, genre, language, premise, characters, look, status, detail, created_by, created_at, updated_at)
     VALUES (?,?,?,?,?,?,?,'queued','Waiting for the PC.',?,?,?)`).bind(slug, name, genre, language, premise, get("characters", 3000), get("look", 300), by(who), t, t).run();
-  return redirect(`/shows/${slug}`, "Show created. The PC starts building it within a minute.");
+  await env.DB.prepare("UPDATE shows SET slots = ? WHERE slug = ?").bind(DEFAULT_SLOTS, slug).run();
+  return redirect(`/projects/${slug}`, "Show created. The PC starts building it within a minute.");
 }
 
 async function showPage(env: Env, slug: string, msg: string): Promise<Response> {
   const s = await env.DB.prepare("SELECT * FROM shows WHERE slug = ?").bind(slug).first<ShowRow>();
-  if (!s) return page("Not found", "/shows", `<p><a href="/shows">Back to shows</a></p>`, msg, 404);
+  if (!s) return page("Not found", "/projects", `<p><a href="/projects">Back to projects</a></p>`, msg, 404);
+  if (s.kind === "explainers") return explainersPage(env, s, msg);
   const [media, eps, ideas, counts] = await env.DB.batch([
     env.DB.prepare("SELECT kind, name, data FROM show_media WHERE show = ? ORDER BY kind, name").bind(slug),
     env.DB.prepare("SELECT * FROM episodes WHERE series = ? ORDER BY created_at DESC LIMIT 50").bind(slug),
@@ -176,7 +196,7 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
     return runCard(e, pc.online, `<br><small><a href="/episodes/${encodeURIComponent(e.id)}">${n ? `${n} comment${n === 1 ? "" : "s"}` : "No comments yet"} · open to watch and comment</a></small>`);
   }).join("");
   const ready = s.status === "ready";
-  const base = `/shows/${esc(s.slug)}`;
+  const base = `/projects/${esc(s.slug)}`;
   const ideaCards = (ideas.results as any[]).map((i) => `<div class="card idea"><b>${esc(i.title)}</b><p>${esc(i.pitch)}</p>${i.why ? `<small class="muted">${esc(i.why)}</small>` : ""}
     <div class="row"><form method="post" action="${base}/ideas/${i.id}/start"><button>Start this episode</button></form>
     <form method="post" action="${base}/ideas/${i.id}/dismiss"><button>Not this one</button></form></div></div>`).join("");
@@ -186,8 +206,9 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
   const start = ready ? `<h2>Your own idea</h2><form method="post" action="/new"><input type="hidden" name="kind" value="story"><input type="hidden" name="show" value="${esc(s.slug)}">
     <textarea name="brief" rows="3" required maxlength="2000" placeholder="What happens in this one?"></textarea><button class="big">Start episode</button></form>`
     : `<p class="msg">${esc(SHOW_WORDS[s.status] ?? s.status)}. ${esc(s.detail)}</p>`;
-  return page(s.name, "/shows", `<p style="text-align:center"><span class="chip">${esc(genreLabel(s.genre))}</span><span class="chip">${esc(s.language)}</span>
+  return page(s.name, "/projects", `<p style="text-align:center"><span class="chip">${esc(genreLabel(s.genre))}</span><span class="chip">${esc(s.language)}</span>
     <span class="chip ${ready ? "approved" : s.status === "failed" ? "failed" : "running"}">${esc(SHOW_WORDS[s.status] ?? s.status)}</span></p>
+    ${projectStrip(s)}
     <div class="card"><small class="muted">THE STORY</small><p>${esc(s.premise)}</p>${s.characters ? `<small class="muted">CHARACTER NOTES</small><p style="white-space:pre-wrap">${esc(s.characters)}</p>` : ""}</div>
     <h2>Episodes</h2>${episodes || `<p class="muted">None yet.</p>`}
     ${ideasBlock}${start}
@@ -197,8 +218,8 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
 
 async function ideaAction(env: Env, slug: string, id: number, action: string, who: string): Promise<Response> {
   const s = await env.DB.prepare("SELECT status FROM shows WHERE slug = ?").bind(slug).first<{ status: string }>();
-  if (!s) return redirect("/shows", "That show is not here.");
-  const base = `/shows/${slug}`;
+  if (!s) return redirect("/projects", "That show is not here.");
+  const base = `/projects/${slug}`;
   if (action === "ask") {
     await env.DB.prepare("UPDATE shows SET ideas_wanted = 1 WHERE slug = ?").bind(slug).run();
     return redirect(base, "Asked for new ideas. They appear here in a few minutes.");
@@ -213,4 +234,76 @@ async function ideaAction(env: Env, slug: string, id: number, action: string, wh
   const epId = await queueEpisode(env, slug, `${idea.title}\n${idea.pitch}`, by(who));
   await env.DB.prepare("UPDATE show_ideas SET status = 'used' WHERE id = ?").bind(id).run();
   return redirect(`/episodes/${epId}`, "Started. The writers' room picks it up within a minute.");
+}
+
+// ---------- project settings ----------
+
+export interface Slot { days: string; time: string; type: string }
+const DAYS: [string, string][] = [["daily", "Every day"], ["weekdays", "Sun to Thu"], ["weekend", "Fri and Sat"], ["sat", "Saturday"], ["sun", "Sunday"], ["mon", "Monday"], ["tue", "Tuesday"], ["wed", "Wednesday"], ["thu", "Thursday"], ["fri", "Friday"]];
+const TYPES: [string, string][] = [["short", "a Short"], ["video", "a full video"], ["any", "anything ready"]];
+const SLOT_ROWS = 6;
+
+export function parseSlots(raw: string | undefined): Slot[] {
+  try {
+    const v = JSON.parse(raw || "[]");
+    return Array.isArray(v) ? v.filter((x) => x && DAYS.some(([k]) => k === x.days) && /^([01]\d|2[0-3]):[0-5]\d$/.test(x.time) && TYPES.some(([k]) => k === x.type)) : [];
+  } catch { return []; }
+}
+
+const slotWords = (x: Slot) => `${DAYS.find(([k]) => k === x.days)?.[1]} at ${x.time}: ${TYPES.find(([k]) => k === x.type)?.[1]}`;
+
+function projectStrip(s: ShowRow): string {
+  const slots = parseSlots(s.slots);
+  return `<div class="card strip"><div><small class="muted">YOUTUBE</small><br>${s.youtube ? esc(s.youtube) : `<span class="muted">Not set</span>`}</div>
+    <div><small class="muted">POSTING (DHAKA TIME)</small><br>${slots.length ? slots.map((x) => esc(slotWords(x))).join("<br>") : `<span class="muted">No slots</span>`}</div>
+    <div><a class="pill" href="/projects/${esc(s.slug)}/settings">⚙ Settings</a></div></div>`;
+}
+
+async function explainersPage(env: Env, s: ShowRow, msg: string): Promise<Response> {
+  const [topics, videos] = await env.DB.batch([
+    env.DB.prepare("SELECT status, COUNT(*) AS n FROM topics GROUP BY status"),
+    env.DB.prepare("SELECT status, COUNT(*) AS n FROM videos GROUP BY status"),
+  ]);
+  const tally = (r: any[]) => r.map((x) => `${x.n} ${esc(String(x.status).replace(/_/g, " "))}`).join(" · ") || "none yet";
+  return page(s.name, "/projects", `${projectStrip(s)}
+    <div class="card"><p>${esc(s.premise)}</p><p><b>Topics:</b> ${tally(topics.results as any[])}<br><b>Videos:</b> ${tally(videos.results as any[])}</p>
+    <div class="row"><a class="pill" href="/topics">Topics</a><a class="pill" href="/videos">Videos</a><a class="pill" href="/settings">Engine settings</a><a class="pill" href="/new?kind=explainer">✦ New explainer</a></div></div>
+    <p class="muted center">The explainer engine is Raiyan's; these pages are his, unchanged.</p>`, msg);
+}
+
+async function settingsPage(env: Env, slug: string, msg: string): Promise<Response> {
+  const s = await env.DB.prepare("SELECT * FROM shows WHERE slug = ?").bind(slug).first<ShowRow>();
+  if (!s) return page("Not found", "/projects", `<p><a href="/projects">Back to projects</a></p>`, msg, 404);
+  const slots = parseSlots(s.slots);
+  const sel = (name: string, opts: [string, string][], v: string, blank = false) =>
+    `<select name="${name}">${blank ? `<option value="">(none)</option>` : ""}${opts.map(([k, l]) => `<option value="${k}"${k === v ? " selected" : ""}>${l}</option>`).join("")}</select>`;
+  const rows = Array.from({ length: SLOT_ROWS }, (_, i) => {
+    const x = slots[i];
+    return `<div class="slot">${sel(`days${i}`, DAYS, x?.days ?? "", true)}<input type="time" name="time${i}" value="${esc(x?.time ?? "")}">${sel(`type${i}`, TYPES, x?.type ?? "short")}</div>`;
+  }).join("");
+  const series = (s.kind ?? "series") === "series";
+  return page(`${s.name}: settings`, "/projects", `<form method="post" action="/projects/${esc(s.slug)}/settings">
+    <label>Name<input type="text" name="name" required maxlength="80" value="${esc(s.name)}"></label>
+    ${series ? `<label>Look (every new picture is painted in this style)<textarea name="look" rows="3" maxlength="300">${esc(s.look)}</textarea></label>
+    <label>Language<select name="language"><option value="bangla"${s.language === "bangla" ? " selected" : ""}>Bangla</option><option value="english"${s.language === "english" ? " selected" : ""}>English</option></select></label>` : ""}
+    <label>YouTube channel (its name or @handle; connecting it comes with posting)<input type="text" name="youtube" maxlength="100" value="${esc(s.youtube ?? "")}" placeholder="@yourchannel"></label>
+    <h2>Posting times (Dhaka)</h2><p class="muted">Approved videos fill these slots in order. Leave a row on (none) to remove it.</p>${rows}
+    <button class="big">Save</button></form><p class="center"><a href="/projects/${esc(s.slug)}">Back to the project</a></p>`, msg);
+}
+
+async function saveSettings(request: Request, env: Env, slug: string): Promise<Response> {
+  const s = await env.DB.prepare("SELECT * FROM shows WHERE slug = ?").bind(slug).first<ShowRow>();
+  if (!s) return redirect("/projects", "That project is not here.");
+  let f: FormData;
+  try { f = await request.formData(); } catch { return redirect(`/projects/${slug}/settings`, "That did not send. Try again."); }
+  const get = (k: string, n: number) => String(f.get(k) ?? "").trim().slice(0, n);
+  const name = get("name", 80) || s.name;
+  const series = (s.kind ?? "series") === "series";
+  const look = series ? get("look", 300) || s.look : s.look;
+  const language = series ? (get("language", 10) === "english" ? "english" : "bangla") : s.language;
+  const slots = parseSlots(JSON.stringify(Array.from({ length: SLOT_ROWS }, (_, i) => ({ days: get(`days${i}`, 10), time: get(`time${i}`, 5), type: get(`type${i}`, 10) }))));
+  const dirty = series && (name !== s.name || look !== s.look || language !== s.language) ? 1 : (s.settings_dirty ?? 0);
+  await env.DB.prepare("UPDATE shows SET name = ?, look = ?, language = ?, youtube = ?, slots = ?, settings_dirty = ?, updated_at = ? WHERE slug = ?")
+    .bind(name, look, language, get("youtube", 100), JSON.stringify(slots), dirty, now(), slug).run();
+  return redirect(`/projects/${slug}`, dirty && series ? "Saved. The PC updates the show folder within a minute; new pictures use the new look." : "Saved.");
 }

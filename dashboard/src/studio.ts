@@ -47,7 +47,7 @@ export async function queueEpisode(env: Env, show: string, brief: string, author
 // ---------- New ----------
 
 async function newPage(env: Env, msg: string, kind: string, show: string): Promise<Response> {
-  const shows = (await env.DB.prepare("SELECT slug, name, genre FROM shows WHERE status = 'ready' ORDER BY genre, name").all<any>()).results;
+  const shows = (await env.DB.prepare("SELECT slug, name, genre FROM shows WHERE status = 'ready' AND kind = 'series' ORDER BY genre, name").all<any>()).results;
   const opt = (k: string, title: string, line: string) =>
     `<label><input type="radio" name="kind" value="${k}"${kind === k ? " checked" : ""}><div class="card"><b>${title}</b>${line}</div></label>`;
   const choices = shows.map((x) => `<option value="${esc(x.slug)}"${x.slug === show ? " selected" : ""}>${esc(x.name)} (${esc(x.genre)})</option>`).join("")
@@ -58,7 +58,7 @@ async function newPage(env: Env, msg: string, kind: string, show: string): Promi
     <label>Show (for an episode)<select name="show">${choices}</select></label>
     <label>The idea, in a few words or a few lines<textarea name="brief" rows="5" required maxlength="2000" placeholder="Episode: Abbu fights the landlord over the water bill, Samira films it for TikTok.&#10;Explainer: first line is the topic, anything below is a note."></textarea></label>
     <button class="big">Start</button></form>
-    <p class="muted" style="text-align:center">Want a whole new series? <a href="/shows/new">Create a show</a> (comedy, horror, thriller, psychological, drama).</p>`, msg);
+    <p class="muted" style="text-align:center">Want a whole new series? <a href="/projects/new">Create one</a> (comedy, horror, thriller, psychological, drama).</p>`, msg);
 }
 
 async function start(request: Request, env: Env, who: string): Promise<Response> {
@@ -73,7 +73,7 @@ async function start(request: Request, env: Env, who: string): Promise<Response>
   if (!brief) return redirect(`/new?kind=${encodeURIComponent(kind)}`, "Write the idea first.");
   if (kind === "sitcom" || kind === "story") {
     const show = String(f.get("show") ?? "bangla-comedy");
-    const known = show === "bangla-comedy" || (await env.DB.prepare("SELECT 1 FROM shows WHERE slug = ? AND status = 'ready'").bind(show).first());
+    const known = show === "bangla-comedy" || (await env.DB.prepare("SELECT 1 FROM shows WHERE slug = ? AND status = 'ready' AND kind = 'series'").bind(show).first());
     if (!known) return redirect("/new", "That show is not ready yet.");
     const id = await queueEpisode(env, show, brief, by(who));
     return redirect(`/episodes/${id}`, "Started. The writers' room picks it up within a minute.");
@@ -113,7 +113,7 @@ async function needsYou(env: Env, msg: string): Promise<Response> {
   const stuck = waiting.filter((e) => e.status !== "awaiting_approval").map((e) => runCard(e, pc.online)).join("");
   const explainer = await attentionCards(env);
   const quiet = explainer.includes("Nothing needs you right now.");
-  const ideaLine = (ideas.results as any[]).map((r) => `<a class="pill" href="/shows/${esc(r.slug)}">${esc(r.name)}: ${r.n} new idea${r.n === 1 ? "" : "s"}</a>`).join("");
+  const ideaLine = (ideas.results as any[]).map((r) => `<a class="pill" href="/projects/${esc(r.slug)}">${esc(r.name)}: ${r.n} new idea${r.n === 1 ? "" : "s"}</a>`).join("");
   const progress = (running.results as unknown as EpisodeRow[]).map((e) => runCard(e, pc.online)).join("")
     + (making.results as any[]).map((t) => `<div class="card"><b>${esc(t.title)}</b> <span class="chip running">Explainer being made</span></div>`).join("");
   const section = (title: string, body: string, empty: string) => `<h2>${title}</h2>${body || `<p class="muted center">${empty}</p>`}`;

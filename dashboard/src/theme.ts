@@ -134,6 +134,8 @@ pre{white-space:pre-wrap;font:12.5px/1.5 ui-monospace,Consolas,monospace;backgro
 .pc{text-align:center;padding:10px 14px;border:var(--line);margin:0 0 8px;letter-spacing:.04em}.pc.on{color:var(--soft)}.pc.off{border-color:#b8432b;color:#b8432b;font-weight:600}
 .pill{display:inline-block;margin:4px;padding:6px 12px;border:var(--line);border-radius:999px;color:var(--ink);text-decoration:none}.center{text-align:center}
 button.go{background:var(--ink);color:var(--paper)}
+.strip{display:grid;grid-template-columns:1fr 1.4fr auto;gap:14px;align-items:center}@media(max-width:560px){.strip{grid-template-columns:1fr}}
+.slot{display:grid;grid-template-columns:1.3fr 1fr 1.2fr;gap:8px;margin:6px 0}.glyph{font-size:44px;line-height:1.4}
 .foot{margin-top:48px;text-align:center;font-size:12px;letter-spacing:.3em;text-transform:uppercase;color:var(--soft)}
 .foot::before{content:"";display:block;height:22px;margin-bottom:8px;background:${vine} repeat-x center/64px 22px}
 .gate{max-width:380px;margin:0 auto}
@@ -146,7 +148,7 @@ body{background:radial-gradient(circle at 1px 1px,rgba(236,223,196,.13) .8px,tra
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 `;
 
-const NAV: [string, string][] = [["/new", "✦ New"], ["/", "Today"], ["/shows", "Shows"], ["/library", "Library"], ["/team", "Team"], ["/settings", "Settings"]];
+const NAV: [string, string][] = [["/new", "✦ New"], ["/", "Today"], ["/projects", "Projects"], ["/library", "Library"], ["/team", "Team"], ["/settings", "Settings"]];
 const LIBRARY = ["/library", "/episodes", "/videos", "/topics", "/comments"];
 
 /** Masthead and menu; `path` marks the current section. */

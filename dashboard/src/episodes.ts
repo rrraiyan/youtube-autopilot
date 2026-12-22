@@ -210,7 +210,7 @@ async function page(env: Env, id: string, msg: string): Promise<Response> {
     <h2>Comments</h2>${await commentsHtml(env, e.id, `${base}/comment`)}
     <h2>Logic report</h2>${e.logic_report ? `<pre>${esc(e.logic_report)}</pre>` : `<p class="muted">Not sent yet.</p>`}
     <h2>Log</h2><pre>${esc(e.log.split("\n").slice(-80).join("\n")) || "(empty)"}</pre>
-    <p>${e.series ? `<a href="/shows/${esc(e.series)}">Back to the show</a> · ` : ""}<a href="/episodes">All episodes</a></p>`;
+    <p>${e.series ? `<a href="/projects/${esc(e.series)}">Back to the show</a> · ` : ""}<a href="/episodes">All episodes</a></p>`;
   return layout(e.title || e.id, body, msg);
 }
 

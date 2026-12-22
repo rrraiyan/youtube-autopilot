@@ -289,6 +289,23 @@ def check_runs(dash: "Dashboard", episodes: list[dict], start) -> None:
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def apply_settings(dash: "Dashboard", s: dict) -> bool:
+    """A project's name, look or language changed on the dashboard: write it into the show folder's show.json."""
+    from autopilot.shows.show import load
+    slug = s.get("slug", "")
+    d = Path("series") / slug
+    if (s.get("kind") or "series") != "series" or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,60}", slug) or not (d / "bible.md").exists():
+        return False
+    show = load(d)
+    show.name = s.get("name") or show.name
+    show.look = s.get("look") or show.look
+    if s.get("language") in ("bangla", "english"):
+        show.language = s["language"]
+    show.save()
+    dash._call(f"/api/shows/{slug}", {"settings_taken": True})
+    return True
+
+
 IDEAS_WAIT = 30 * 60  # one ideas run per show per half hour, however often the button is pressed
 
 
@@ -302,6 +319,8 @@ def watch(dash: Dashboard, every: int = 60, sleep=time.sleep, start=subprocess.P
     while True:
         for s in (dash._call("/api/shows") or {}).get("shows", []):
             slug = s.get("slug", "")
+            if s.get("settings_dirty"):
+                apply_settings(dash, s)
             if s.get("ideas_wanted") and s.get("status") == "ready" and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,60}", slug) \
                     and time.time() - asked.get(slug, 0) > IDEAS_WAIT:
                 asked[slug] = time.time()

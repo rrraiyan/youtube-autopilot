@@ -255,3 +255,18 @@ def test_story_continue_keeps_the_script_and_takes_it_as_sign_off(tmp_path, monk
     run, StubRunner.ran = FakeRun(None), False
     assert d.story(d.Dashboard("https://x", "t", opener=FakeOpen({"brief": "x"})), "s1", run=run, runner=StubRunner(), resume=True) == 0
     assert run.cmds == [] and StubRunner.ran
+
+
+def test_settings_changed_on_the_dashboard_reach_the_show_folder(tmp_path, monkeypatch):
+    from autopilot.shows.show import Show, load
+    monkeypatch.chdir(tmp_path)
+    Show(Path("series/night-guard"), name="Night Guard", genre="horror", language="english", look="ink").save()
+    Path("series/night-guard/bible.md").write_text("# b", encoding="utf-8")
+    r = Router([{"slug": "night-guard", "kind": "series", "status": "ready", "settings_dirty": 1, "name": "Night Guard 2",
+                 "look": "watercolour", "language": "bangla"},
+                {"slug": "explainers", "kind": "explainers", "status": "ready", "settings_dirty": 1}])
+    d.watch(d.Dashboard("https://x", "t", opener=r), start=lambda cmd, **k: None, once=True)
+    s = load("series/night-guard")
+    assert (s.name, s.look, s.language, s.genre) == ("Night Guard 2", "watercolour", "bangla", "horror")
+    assert ("shows/night-guard", {"settings_taken": True}) in r.posts
+    assert not any(u == "shows/explainers" for u, _ in r.posts)

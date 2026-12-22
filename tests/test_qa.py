@@ -216,3 +216,11 @@ def test_reel_captions_over_a_blank_screen_are_still_a_black_gap(tmp_path):
     scan = qa._scan(folder / "reel_1.mp4", False)
     assert len(scan["black"]) == 1 and scan["dark"] == []
 
+
+
+def test_a_black_stretch_names_the_shot_on_screen(tmp_path):
+    scans = {"reel_2.mp4": {"black": [(24.0, 27.9)], "dark": [], "frozen": [], "cuts": [], "length": 40.0, "scenes": False}}
+    shots = {"reel_2.mp4": [{"start": 22.0, "end": 25.0, "kind": "photo", "picture": "cache/pics/m87.jpg"},
+                            {"start": 25.0, "end": 28.0, "kind": "data", "picture": ""}]}
+    found = qa.check_frames(tmp_path, scans, shots)
+    assert found[0].check == "qa:black" and "on screen: photo m87.jpg, data (no picture)" in found[0].detail

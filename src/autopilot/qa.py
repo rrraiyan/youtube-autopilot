@@ -230,7 +230,16 @@ def check_pans(folder: Path, shots: dict | None) -> list[Issue]:
     return notes + out
 
 
-def check_frames(folder: Path, scans: dict) -> list[Issue]:
+def _on_screen(shots: dict | None, name: str, a: float, b: float) -> str:
+    """' (on screen: ...)' naming the shots that overlap a stretch, so a black or dark stretch can be traced to its picture."""
+    if not shots or name not in shots:
+        return ""
+    hit = [s for s in shots[name] if s.get("start", 0) < b and s.get("end", 0) > a]
+    names = [f"{s.get('kind') or 'shot'} {Path(str(s.get('picture') or '')).name or '(no picture)'}" for s in hit[:3]]
+    return f" (on screen: {', '.join(names)})" if names else ""
+
+
+def check_frames(folder: Path, scans: dict, shots: dict | None = None) -> list[Issue]:
     out = []
     for name, scan in scans.items():
         deliberate = scan["length"] - END_CARD - 0.1 if name != "video.mp4" else scan["length"] + 1  # a Short's or reel's closing card
@@ -239,10 +248,10 @@ def check_frames(folder: Path, scans: dict) -> list[Issue]:
                 if a >= deliberate:
                     continue
                 what = "the screen is black" if label == "black" else "the picture is frozen"
-                out.append(Issue(f"qa:{label}", f"{name}: {what} for {b - a:.1f} s from {_clock(a)}."))
+                out.append(Issue(f"qa:{label}", f"{name}: {what} for {b - a:.1f} s from {_clock(a)}{_on_screen(shots, name, a, b)}."))
         for a, b, share in scan.get("dark", []):
             if a < deliberate:
-                out.append(Issue("qa:info", f"{name}: very dark picture for {b - a:.1f} s from {_clock(a)} (only {share:.1f}% of it is lit); it is not counted as a black gap, but worth a glance."))
+                out.append(Issue("qa:info", f"{name}: very dark picture for {b - a:.1f} s from {_clock(a)} (only {share:.1f}% of it is lit); it is not counted as a black gap, but worth a glance{_on_screen(shots, name, a, b)}."))
     return out
 
 
@@ -300,7 +309,7 @@ def check_package(folder: Path) -> list[Issue]:
     for fn, label, args in (
         (check_holds, "hold length", (folder, shots, scans)), (check_repeats, "repeated pictures", (folder, shots)),
         (check_data_scenes, "data scenes", (folder, shots)),
-        (check_pans, "pan speed", (folder, shots)), (check_frames, "black and frozen frames", (folder, scans)),
+        (check_pans, "pan speed", (folder, shots)), (check_frames, "black and frozen frames", (folder, scans, shots)),
         (check_loudness, "loudness", (folder,)),
     ):
         issues += run(label, fn, *args) or []

@@ -139,7 +139,11 @@ class Runner:
         return False
 
     def main(self) -> int:
+        from autopilot import alive
         self.out.mkdir(parents=True, exist_ok=True)
+        if not alive.hold(alive.marker(self.out)):
+            print(f"{self.out} is already running in another process", flush=True)
+            return 1
         try:
             title = json.loads(self.episode.read_text(encoding="utf-8")).get("title", "")
         except (OSError, ValueError):

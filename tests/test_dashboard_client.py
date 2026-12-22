@@ -190,3 +190,68 @@ def test_watch_asks_for_ideas_once_per_half_hour():
     with pytest.raises(KeyboardInterrupt):
         d.watch(d.Dashboard("https://x", "t", opener=r), start=lambda cmd, **k: started.append(cmd), sleep=sleep)
     assert [c[-2:] for c in started] == [["ideas", "bangla-comedy"]]  # three polls, one run
+
+
+def test_a_run_lock_is_seen_from_another_process_and_freed_when_it_ends(tmp_path):
+    import subprocess
+    import sys
+    from autopilot import alive
+    m = tmp_path / "out" / ".running"
+    child = subprocess.Popen([sys.executable, "-c", "import sys,time; from autopilot import alive; alive.hold(sys.argv[1]); "
+                              "print('ok', flush=True); time.sleep(30)", str(m)], stdout=subprocess.PIPE, text=True)
+    assert child.stdout.readline().strip() == "ok"
+    assert alive.is_held(m) and not alive.hold(m)
+    child.kill()
+    child.wait()
+    assert not alive.is_held(m) and alive.hold(m)
+    alive.release(m)
+
+
+OLD = "2026-12-01T00:00:00.000Z"
+
+
+def test_a_silent_dead_run_is_marked_stopped_but_a_live_one_is_left(tmp_path, monkeypatch):
+    from autopilot import alive
+    monkeypatch.chdir(tmp_path)
+    alive.hold(alive.marker(Path("out/live")))
+    fake = FakeOpen()
+    d.check_runs(d.Dashboard("https://x", "t", opener=fake), [
+        {"id": "dead", "status": "waiting", "updated_at": OLD},
+        {"id": "live", "status": "waiting", "updated_at": OLD},
+        {"id": "fresh", "status": "running", "updated_at": "2999-01-01T00:00:00Z"},
+        {"id": "done", "status": "awaiting_approval", "updated_at": OLD}], start=None)
+    stopped = [c[1].rsplit("/", 1)[1] for c in fake.calls if c[2].get("status") == "stopped"]
+    assert stopped == ["dead"]
+    alive.release(alive.marker(Path("out/live")))
+
+
+def test_continue_resumes_in_the_same_folder_or_from_the_script(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path("out/ep01-v4").mkdir(parents=True)
+    Path("ep01.json").write_text("{}", encoding="utf-8")
+    fake, started = FakeOpen(), []
+    d.check_runs(d.Dashboard("https://x", "t", opener=fake), [
+        {"id": "ep01-v4", "status": "stopped", "resume": 1, "episode_file": "ep01.json", "updated_at": OLD},
+        {"id": "s1", "status": "stopped", "resume": 1, "episode_file": "", "updated_at": OLD}],
+        start=lambda cmd, **k: started.append(cmd))
+    assert started[0][started[0].index("--out") + 1] == str(Path("out/ep01-v4"))
+    assert started[1][-3:] == ["story", "s1", "--resume"]
+    assert all(c[2].get("resume_taken") for c in fake.calls)
+
+
+def test_start_over_before_a_script_rewrites_it(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    fake, started = FakeOpen({"episodes": [{"id": "s1", "status": "failed", "rerun": 1, "brief": "idea", "episode_file": ""}]}), []
+    d.watch(d.Dashboard("https://x", "t", opener=fake), start=lambda cmd, **k: started.append(cmd), once=True)
+    assert started == [[started[0][0], "-m", "autopilot.sitcom.dashboard", "story", "s1"]]
+    assert any(c[2] and c[2].get("rerun_taken") for c in fake.calls)
+
+
+def test_story_continue_keeps_the_script_and_takes_it_as_sign_off(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    room = Path("out/s1/room")
+    room.mkdir(parents=True)
+    (room / "script.json").write_text(json.dumps({"title": "T", "scenes": [], "flags": ["religion"]}), encoding="utf-8")
+    run, StubRunner.ran = FakeRun(None), False
+    assert d.story(d.Dashboard("https://x", "t", opener=FakeOpen({"brief": "x"})), "s1", run=run, runner=StubRunner(), resume=True) == 0
+    assert run.cmds == [] and StubRunner.ran

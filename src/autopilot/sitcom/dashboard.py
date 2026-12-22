@@ -92,8 +92,13 @@ def show_dir(slug: str | None) -> Path:
     return Path("series") / DEFAULT_SHOW
 
 
-def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None) -> int:
-    """A story started from the dashboard's New page: the writers' room writes it from the idea, then the run goes on."""
+def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resume: bool = False) -> int:
+    """A story started from the dashboard's New page: the writers' room writes it from the idea, then the run goes on.
+    resume (the dashboard's Continue): keep a script already written, and take Continue on a script that waited for
+    sign-off as the owner's go-ahead."""
+    from autopilot import alive
+    if not alive.hold(alive.marker(Path("out", run_id))):
+        return 1
     info = dash._call(f"/api/episodes/{run_id}") or {}
     brief = info.get("brief", "")
     show = show_dir(info.get("series"))
@@ -103,20 +108,28 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None) -> in
     out = Path("out", run_id)
     room = out / "room"
     room.mkdir(parents=True, exist_ok=True)
-    dash.report(run_id, stage="script", status="running", detail="The writers' room is writing and judging the script.",
-                log_append="writers' room: started")
-    with (out / "room.log").open("a", encoding="utf-8") as log:
-        r = run([sys.executable, "-m", "autopilot.writers_room", "write", "--bible", str(show / "bible.md"), "--brief", brief,
-                 "--out", str(room), "--name", "script"], stdout=log, stderr=subprocess.STDOUT)
     script = room / "script.json"
-    if r.returncode != 0 or not script.exists():
+    if resume and script.exists():
+        dash.report(run_id, status="running", detail="Continuing with the script already written.",
+                    log_append="continue: keeping the written script")
+        code = 0
+    else:
+        dash.report(run_id, stage="script", status="running", detail="The writers' room is writing and judging the script.",
+                    log_append="writers' room: started")
+        script.unlink(missing_ok=True)
+        with (out / "room.log").open("a", encoding="utf-8") as log:
+            code = run([sys.executable, "-m", "autopilot.writers_room", "write", "--bible", str(show / "bible.md"), "--brief", brief,
+                        "--out", str(room), "--name", "script"], stdout=log, stderr=subprocess.STDOUT).returncode
+    if code != 0 or not script.exists():
         tail = (out / "room.log").read_text(encoding="utf-8")[-600:]
         stop = "not signed in" if "Not logged in" in tail else "failed"
         dash.report(run_id, status="failed", detail=f"The writers' room {stop}; see the log.", log_append=tail)
         return 1
     ep = json.loads(script.read_text(encoding="utf-8"))
     panel = (room / "script.md").read_text(encoding="utf-8") if (room / "script.md").exists() else ""
-    if ep.get("flags"):
+    if ep.get("flags") and resume:
+        dash.report(run_id, log_append="continue: the owner signed off the script (" + ", ".join(ep["flags"]) + ")")
+    elif ep.get("flags"):
         dash.report(run_id, stage="script", status="stopped", title=ep.get("title"),
                     detail="The script touches religion or a group of people: it waits for your sign-off before voicing.",
                     logic_report=panel, log_append="writers' room: needs the owner's sign-off: " + ", ".join(ep["flags"]))
@@ -237,6 +250,45 @@ def make_ideas(dash: "Dashboard", slug: str, llm=None) -> int:
     return 0
 
 
+STALE = 3 * 60  # a run silent this long, whose lock nobody holds, is marked stopped
+
+
+def age(stamp: str | None) -> float:
+    from datetime import datetime, timezone
+    try:
+        return (datetime.now(timezone.utc) - datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))).total_seconds()
+    except ValueError:
+        return 1e9
+
+
+def check_runs(dash: "Dashboard", episodes: list[dict], start) -> None:
+    """Marks runs that died (PC off, crash) as stopped, and carries out Continue and Start over from the dashboard."""
+    from autopilot import alive
+    for e in episodes:
+        run_id = e.get("id", "")
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", run_id):
+            continue
+        out = Path("out", run_id)
+        live = alive.is_held(alive.marker(out))
+        if e.get("status") in ("running", "waiting") and not live and age(e.get("updated_at")) > STALE:
+            dash.report(run_id, status="stopped", detail="The run on the PC stopped (the PC was off, or it crashed). Tap Continue.",
+                        log_append="watcher: no live process for this run; marked stopped")
+            continue
+        if e.get("resume"):
+            if live:
+                dash.report(run_id, resume_taken=True, log_append="continue: already running")
+                continue
+            dash.report(run_id, resume_taken=True, status="running", detail="Continuing on the PC from where it stopped.",
+                        log_append="continue: asked on the dashboard")
+            ep_file = e.get("episode_file") or ""
+            if ep_file and Path(ep_file).exists():
+                start([sys.executable, "-m", "autopilot.sitcom.run", "--episode", ep_file, "--out", str(out),
+                       "--show", str(show_dir(e.get("series")))], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                start([sys.executable, "-m", "autopilot.sitcom.dashboard", "story", run_id, "--resume"],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 IDEAS_WAIT = 30 * 60  # one ideas run per show per half hour, however often the button is pressed
 
 
@@ -259,7 +311,16 @@ def watch(dash: Dashboard, every: int = 60, sleep=time.sleep, start=subprocess.P
                 dash._call(f"/api/shows/{s['slug']}", {"status": "building", "detail": "Picked up by the PC."})
                 start([sys.executable, "-m", "autopilot.sitcom.dashboard", "show", s["slug"]],
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for e in dash.episodes():
+        dash._call("/api/engine", {"detail": "watching"})
+        episodes = dash.episodes()
+        check_runs(dash, episodes, start)
+        for e in episodes:
+            if e.get("rerun") and not e.get("episode_file") and e.get("brief"):  # Start over before a script existed
+                dash.report(e["id"], rerun_taken=True, status="running", stage="script", detail="Starting over on the PC.",
+                            log_append="start over: asked on the dashboard")
+                start([sys.executable, "-m", "autopilot.sitcom.dashboard", "story", e["id"]],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                continue
             if e.get("status") == "queued" and e.get("brief"):
                 dash.report(e["id"], status="running", detail="Picked up by the PC.")
                 start([sys.executable, "-m", "autopilot.sitcom.dashboard", "story", e["id"]],
@@ -287,11 +348,19 @@ if __name__ == "__main__":
     if not d.on:
         sys.exit("DASHBOARD_URL and DASHBOARD_ENGINE_TOKEN are not set")
     if sys.argv[1:] == ["watch"]:
+        import socket
+        guard = socket.socket()
+        try:  # one watcher per PC: a second copy (autostart plus a manual start) would start every run twice
+            guard.bind(("127.0.0.1", 47613))
+        except OSError:
+            sys.exit("a watcher is already running on this PC")
         watch(d)
     elif len(sys.argv) == 3 and sys.argv[1] == "ideas" and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,60}", sys.argv[2]):
         sys.exit(make_ideas(d, sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == "show" and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,60}", sys.argv[2]):
         sys.exit(build_show(d, sys.argv[2]))
+    elif len(sys.argv) == 4 and sys.argv[1] == "story" and sys.argv[3] == "--resume" and re.fullmatch(r"[A-Za-z0-9._-]{1,80}", sys.argv[2]):
+        sys.exit(story(d, sys.argv[2], resume=True))
     elif len(sys.argv) == 3 and sys.argv[1] == "story" and re.fullmatch(r"[A-Za-z0-9._-]{1,80}", sys.argv[2]):
         sys.exit(story(d, sys.argv[2]))
     else:

@@ -2,7 +2,7 @@
 // Needs you (everything waiting on a person, both shows, with the buttons right there), and
 // Library (everything made). Explainer data and actions are Raiyan's, reused as they are.
 import { Env, decide, getSettings, now } from "./db";
-import { budgetHtml, EpisodeRow, pcBanner, pcStatus, runCard, STATUS_WORDS, steps } from "./episodes";
+import { budgetHtml, engineNote, EpisodeRow, pcBanner, pcStatus, runCard, STATUS_WORDS, steps } from "./episodes";
 import { dispatch } from "./github";
 import { attentionCards, esc } from "./pages";
 import { todayPosts, when } from "./posts";
@@ -37,7 +37,7 @@ export async function queueEpisode(env: Env, show: string, brief: string, author
   const t = now();
   await env.DB.batch([
     env.DB.prepare(`INSERT INTO episodes (id, series, title, stage, status, detail, brief, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, 'script', 'queued', 'Waiting for the writers'' room on the PC.', ?, ?, ?, ?)`)
+       VALUES (?, ?, ?, 'script', 'queued', 'Waiting for the writers'' room.', ?, ?, ?, ?)`)
       .bind(id, show, brief.split("\n")[0].slice(0, 80), brief, author, t, t),
     env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('episode', ?, 'note', '', 'queued', ?, ?)")
       .bind(id, `started by ${author}`, t),
@@ -77,7 +77,7 @@ async function start(request: Request, env: Env, who: string): Promise<Response>
     const known = show === "bangla-comedy" || (await env.DB.prepare("SELECT 1 FROM shows WHERE slug = ? AND status = 'ready' AND kind = 'series'").bind(show).first());
     if (!known) return redirect("/new", "That show is not ready yet.");
     const id = await queueEpisode(env, show, brief, by(who));
-    return redirect(`/episodes/${id}`, "Started. The writers' room picks it up within a minute.");
+    return redirect(`/episodes/${id}`, `Episode added. ${await engineNote(env)}`);
   }
   if (kind === "explainer") {
     const [first, ...rest] = brief.split("\n");
@@ -110,12 +110,12 @@ async function needsYou(env: Env, msg: string): Promise<Response> {
   ]);
   const pc = await pcStatus(env);
   const waiting = (mine.results as unknown as EpisodeRow[]);
-  const approve = waiting.filter((e) => !["stopped", "failed"].includes(e.status)).map((e) => runCard(e, pc.online)).join("");
-  const stuck = waiting.filter((e) => ["stopped", "failed"].includes(e.status)).map((e) => runCard(e, pc.online)).join("");
+  const approve = waiting.filter((e) => !["stopped", "failed"].includes(e.status)).map((e) => runCard(e, pc)).join("");
+  const stuck = waiting.filter((e) => ["stopped", "failed"].includes(e.status)).map((e) => runCard(e, pc)).join("");
   const explainer = await attentionCards(env);
   const quiet = explainer.includes("Nothing needs you right now.");
   const ideaLine = (ideas.results as any[]).map((r) => `<a class="pill" href="/projects/${esc(r.slug)}">${esc(r.name)}: ${r.n} new idea${r.n === 1 ? "" : "s"}</a>`).join("");
-  const progress = (running.results as unknown as EpisodeRow[]).map((e) => runCard(e, pc.online)).join("")
+  const progress = (running.results as unknown as EpisodeRow[]).map((e) => runCard(e, pc)).join("")
     + (making.results as any[]).map((t) => `<div class="card">${t.video ? `<a href="/videos/${t.video}"><b>${esc(t.title)}</b></a>` : `<b>${esc(t.title)}</b>`} <span class="chip running">Explainer being made</span>${t.progress ? `<br><small class="muted">${esc(t.progress)} · since ${esc(when(t.updated_at))}</small>` : ""}</div>`).join("");
   const section = (title: string, body: string, empty: string) => `<h2>${title}</h2>${body || `<p class="muted center">${empty}</p>`}`;
   return page("Today", "/", pcBanner(pc)

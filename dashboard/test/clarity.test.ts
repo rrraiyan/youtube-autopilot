@@ -25,11 +25,11 @@ describe("the dashboard says what happened", () => {
     expect(to.hash).toBe("#comments");
   });
 
-  it("says the full episode is only on the PC when it cannot be played", async () => {
+  it("says the full episode has not been sent when it cannot be played", async () => {
     await engine("/api/episodes/ep1", { title: "One", stage: "done", status: "awaiting_approval" });
-    expect(await (await get("/episodes/ep1")).text()).toContain("only on the PC");
+    expect(await (await get("/episodes/ep1")).text()).toContain("hasn't been sent here");
     await engine("/api/episodes/ep1", { video_url: "https://x.example/v.mp4" });
-    expect(await (await get("/episodes/ep1")).text()).not.toContain("only on the PC");
+    expect(await (await get("/episodes/ep1")).text()).not.toContain("hasn't been sent here");
   });
 
   it("names a posting row that was left out, and does not for full or empty rows", async () => {

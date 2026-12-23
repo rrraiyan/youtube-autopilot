@@ -136,6 +136,7 @@ pre{white-space:pre-wrap;font:12.5px/1.5 ui-monospace,Consolas,monospace;backgro
 button.go{background:var(--ink);color:var(--paper)}
 .strip{display:grid;grid-template-columns:1fr 1.4fr auto;gap:14px;align-items:center}@media(max-width:560px){.strip{grid-template-columns:1fr}}
 .slot{display:grid;grid-template-columns:1.3fr 1fr 1.2fr;gap:8px;margin:6px 0}.glyph{font-size:44px;line-height:1.4}
+.short{display:grid;grid-template-columns:200px 1fr;gap:18px}.short video,.short img{width:100%;aspect-ratio:9/16;background:#000}@media(max-width:560px){.short{grid-template-columns:1fr}.short video,.short img{max-width:240px;display:block;margin:auto}}
 .foot{margin-top:48px;text-align:center;font-size:12px;letter-spacing:.3em;text-transform:uppercase;color:var(--soft)}
 .foot::before{content:"";display:block;height:22px;margin-bottom:8px;background:${vine} repeat-x center/64px 22px}
 .gate{max-width:380px;margin:0 auto}
@@ -148,7 +149,7 @@ body{background:radial-gradient(circle at 1px 1px,rgba(236,223,196,.13) .8px,tra
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 `;
 
-const NAV: [string, string][] = [["/new", "✦ New"], ["/", "Today"], ["/projects", "Projects"], ["/library", "Library"], ["/team", "Team"], ["/settings", "Settings"]];
+const NAV: [string, string][] = [["/new", "✦ New"], ["/", "Today"], ["/projects", "Projects"], ["/calendar", "Calendar"], ["/library", "Library"], ["/team", "Team"], ["/settings", "Settings"]];
 const LIBRARY = ["/library", "/episodes", "/videos", "/topics", "/comments"];
 
 /** Masthead and menu; `path` marks the current section. */
@@ -168,4 +169,4 @@ export function libraryTabs(path: string): string {
 export const FOOT = `<footer class="foot">made by hand, run by machine</footer>`;
 
 export const CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; media-src https:; img-src https: data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+  "default-src 'none'; style-src 'unsafe-inline'; media-src 'self' https:; img-src https: data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";

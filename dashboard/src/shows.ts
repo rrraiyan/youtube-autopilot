@@ -14,7 +14,7 @@ const SHOW_STATUS = ["queued", "building", "painting", "ready", "failed"];
 const SLUG = /^[a-z0-9][a-z0-9-]{1,60}$/;
 const MEDIA_MAX = 400_000; // characters of a data: URL (about 300 kB of picture)
 
-export interface ShowRow { kind?: string; youtube?: string; slots?: string; settings_dirty?: number; ideas_wanted?: number; ideas_at?: string; slug: string; name: string; genre: string; language: string; premise: string; characters: string; look: string; status: string; detail: string; created_by: string; created_at: string; updated_at: string }
+export interface ShowRow { yt_channel?: string; kind?: string; youtube?: string; slots?: string; settings_dirty?: number; ideas_wanted?: number; ideas_at?: string; slug: string; name: string; genre: string; language: string; premise: string; characters: string; look: string; status: string; detail: string; created_by: string; created_at: string; updated_at: string }
 
 const page = (title: string, path: string, body: string, msg = "", status = 200) =>
   new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${THEME_CSS}</style></head><body>
@@ -45,14 +45,18 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
   }
   if (!SLUG.test(slug)) return json({ error: "bad show" }, 400);
   if (request.method === "GET" && m[2] === "/context") {
-    const [eps, comments, ideas] = await env.DB.batch([
+    const [eps, comments, ideas, posted] = await env.DB.batch([
       env.DB.prepare("SELECT id, title, brief, status, created_at FROM episodes WHERE series = ? ORDER BY created_at").bind(slug),
       env.DB.prepare("SELECT c.episode, c.author, c.text, c.created_at FROM episode_comments c JOIN episodes e ON e.id = c.episode WHERE e.series = ? ORDER BY c.id").bind(slug),
       env.DB.prepare("SELECT title, pitch, status FROM show_ideas WHERE show = ? ORDER BY id DESC LIMIT 30").bind(slug),
+      env.DB.prepare("SELECT p.episode, p.n, p.views, p.avg_pct, p.subs, s.title FROM posts p LEFT JOIN shorts s ON s.episode = p.episode AND s.n = p.n WHERE p.show = ? AND p.views IS NOT NULL ORDER BY p.n").bind(slug),
     ]);
+    const seen = new Map<string, string[]>();
+    for (const p of posted.results as any[]) seen.set(p.episode, [...(seen.get(p.episode) ?? []),
+      `${p.n === 0 ? "full episode" : `Short "${p.title ?? p.n}"`}: ${p.views} views${p.avg_pct === null ? "" : `, ${Math.round(p.avg_pct)}% watched`}${p.subs === null ? "" : `, ${p.subs} new subscribers`}`]);
     const byEp = new Map<string, any[]>();
     for (const c of comments.results as any[]) byEp.set(c.episode, [...(byEp.get(c.episode) ?? []), { author: c.author, text: c.text }]);
-    return json({ episodes: (eps.results as any[]).map((e) => ({ ...e, comments: byEp.get(e.id) ?? [] })), ideas: ideas.results });
+    return json({ episodes: (eps.results as any[]).map((e) => ({ ...e, comments: byEp.get(e.id) ?? [], results: (seen.get(e.id) ?? []).join("; ") })), ideas: ideas.results });
   }
   if (request.method !== "POST") return json({ error: "not found" }, 404);
   let body: any;
@@ -182,7 +186,7 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
   if (s.kind === "explainers") return explainersPage(env, s, msg);
   const [media, eps, ideas, counts] = await env.DB.batch([
     env.DB.prepare("SELECT kind, name, data FROM show_media WHERE show = ? ORDER BY kind, name").bind(slug),
-    env.DB.prepare("SELECT * FROM episodes WHERE series = ? ORDER BY created_at DESC LIMIT 50").bind(slug),
+    env.DB.prepare("SELECT e.*, (SELECT COUNT(*) FROM shorts s WHERE s.episode = e.id AND s.status = 'awaiting_approval') AS shorts_waiting FROM episodes e WHERE series = ? ORDER BY created_at DESC LIMIT 50").bind(slug),
     env.DB.prepare("SELECT * FROM show_ideas WHERE show = ? AND status = 'new' ORDER BY id").bind(slug),
     env.DB.prepare("SELECT c.episode, COUNT(*) AS n FROM episode_comments c JOIN episodes e ON e.id = c.episode WHERE e.series = ? GROUP BY c.episode").bind(slug),
   ]);
@@ -254,7 +258,7 @@ const slotWords = (x: Slot) => `${DAYS.find(([k]) => k === x.days)?.[1]} at ${x.
 
 function projectStrip(s: ShowRow): string {
   const slots = parseSlots(s.slots);
-  return `<div class="card strip"><div><small class="muted">YOUTUBE</small><br>${s.youtube ? esc(s.youtube) : `<span class="muted">Not set</span>`}</div>
+  return `<div class="card strip"><div><small class="muted">YOUTUBE</small><br>${s.yt_channel ? `${esc(s.yt_channel)} ✓` : `${s.youtube ? esc(s.youtube) + " · " : ""}<span class="muted">not connected</span>`}</div>
     <div><small class="muted">POSTING (DHAKA TIME)</small><br>${slots.length ? slots.map((x) => esc(slotWords(x))).join("<br>") : `<span class="muted">No slots</span>`}</div>
     <div><a class="pill" href="/projects/${esc(s.slug)}/settings">⚙ Settings</a></div></div>`;
 }

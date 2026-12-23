@@ -2,9 +2,10 @@
 // Needs you (everything waiting on a person, both shows, with the buttons right there), and
 // Library (everything made). Explainer data and actions are Raiyan's, reused as they are.
 import { Env, decide, getSettings, now } from "./db";
-import { EpisodeRow, pcBanner, pcStatus, runCard, STATUS_WORDS, steps } from "./episodes";
+import { budgetHtml, EpisodeRow, pcBanner, pcStatus, runCard, STATUS_WORDS, steps } from "./episodes";
 import { dispatch } from "./github";
 import { attentionCards, esc } from "./pages";
+import { todayPosts } from "./posts";
 import { CSP, FOOT, libraryTabs, masthead, THEME_CSS } from "./theme";
 
 const page = (title: string, path: string, body: string, msg = "", status = 200) =>
@@ -102,15 +103,15 @@ const episodeCard = (e: EpisodeRow, actions: string) => `<div class="card"><a hr
 
 async function needsYou(env: Env, msg: string): Promise<Response> {
   const [mine, running, making, ideas] = await env.DB.batch([
-    env.DB.prepare("SELECT * FROM episodes WHERE status IN ('awaiting_approval','stopped','failed') ORDER BY CASE status WHEN 'awaiting_approval' THEN 0 ELSE 1 END, updated_at DESC"),
+    env.DB.prepare("SELECT e.*, (SELECT COUNT(*) FROM shorts s WHERE s.episode = e.id AND s.status = 'awaiting_approval') AS shorts_waiting FROM episodes e WHERE status IN ('awaiting_approval','stopped','failed') OR (status IN ('approved','rejected') AND EXISTS (SELECT 1 FROM shorts s WHERE s.episode = e.id AND s.status = 'awaiting_approval')) ORDER BY CASE status WHEN 'awaiting_approval' THEN 0 ELSE 1 END, updated_at DESC"),
     env.DB.prepare("SELECT * FROM episodes WHERE status IN ('queued','running','waiting') ORDER BY updated_at DESC"),
     env.DB.prepare("SELECT id, title FROM topics WHERE status = 'making' ORDER BY id DESC"),
     env.DB.prepare("SELECT s.slug, s.name, COUNT(i.id) AS n FROM shows s JOIN show_ideas i ON i.show = s.slug AND i.status = 'new' GROUP BY s.slug"),
   ]);
   const pc = await pcStatus(env);
   const waiting = (mine.results as unknown as EpisodeRow[]);
-  const approve = waiting.filter((e) => e.status === "awaiting_approval").map((e) => runCard(e, pc.online)).join("");
-  const stuck = waiting.filter((e) => e.status !== "awaiting_approval").map((e) => runCard(e, pc.online)).join("");
+  const approve = waiting.filter((e) => !["stopped", "failed"].includes(e.status)).map((e) => runCard(e, pc.online)).join("");
+  const stuck = waiting.filter((e) => ["stopped", "failed"].includes(e.status)).map((e) => runCard(e, pc.online)).join("");
   const explainer = await attentionCards(env);
   const quiet = explainer.includes("Nothing needs you right now.");
   const ideaLine = (ideas.results as any[]).map((r) => `<a class="pill" href="/projects/${esc(r.slug)}">${esc(r.name)}: ${r.n} new idea${r.n === 1 ? "" : "s"}</a>`).join("");
@@ -123,7 +124,8 @@ async function needsYou(env: Env, msg: string): Promise<Response> {
     + (quiet ? "" : `<h2>Explainers</h2>${explainer}`)
     + section("Running now", progress, `Nothing running. <a href="/new">Start something</a>.`)
     + (ideaLine ? `<h2>Ideas ready</h2><p class="center">${ideaLine}</p>` : "")
-    + section("Posting today", "", "Posting to YouTube is coming next: approved videos will be scheduled here."), msg);
+    + section("Posting today", await todayPosts(env), `Nothing goes out today. <a href="/calendar">See the calendar</a>.`)
+    + await budgetHtml(env), msg);
 }
 
 // ---------- Library ----------

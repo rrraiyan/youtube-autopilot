@@ -4,6 +4,8 @@
 import { requireEngine } from "./auth";
 import { Env, now } from "./db";
 import { esc } from "./pages";
+import { ON_YOUTUBE, schedule, slotNote, unschedule } from "./posts";
+import { shortsHtml } from "./shorts";
 import { CSP, FOOT, libraryTabs, masthead, THEME_CSS } from "./theme";
 
 export const STAGES = ["script", "logic", "voices", "render", "done"];
@@ -13,7 +15,7 @@ const ID = /^[A-Za-z0-9._-]{1,80}$/;
 
 export interface EpisodeRow {
   id: string; brief?: string; created_by?: string; series: string; title: string; episode_file: string; stage: string; status: string; detail: string;
-  log: string; logic_report: string; video_url: string; rerun: number; resume?: number; note: string; created_at: string; updated_at: string;
+  log: string; logic_report: string; video_url: string; rerun: number; resume?: number; shorts_waiting?: number; post_title?: string; post_description?: string; post_tags?: string; note: string; created_at: string; updated_at: string;
 }
 
 const json = (data: unknown, status = 200): Response =>
@@ -88,8 +90,9 @@ export async function handleEngineStatus(request: Request, env: Env): Promise<Re
   if (request.method !== "POST") return json({ error: "not found" }, 404);
   let body: any = {};
   try { body = await request.json(); } catch { /* empty is fine */ }
-  await env.DB.prepare("INSERT INTO engine_status (id, seen_at, detail) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at, detail = excluded.detail")
-    .bind(now(), String(body?.detail ?? "").slice(0, 200)).run();
+  const usage = Array.isArray(body?.usage) ? JSON.stringify(body.usage.slice(0, 5)).slice(0, 1000) : "[]";
+  await env.DB.prepare("INSERT INTO engine_status (id, seen_at, detail, usage) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at, detail = excluded.detail, usage = excluded.usage")
+    .bind(now(), String(body?.detail ?? "").slice(0, 200), usage).run();
   return json({ ok: true });
 }
 
@@ -100,6 +103,19 @@ export async function pcStatus(env: Env): Promise<{ online: boolean; seen: strin
   const r = await env.DB.prepare("SELECT seen_at FROM engine_status WHERE id = 1").first<{ seen_at: string }>();
   const seen = r?.seen_at ?? "";
   return { online: !!seen && Date.now() - Date.parse(seen) < PC_OFFLINE_AFTER, seen };
+}
+
+/** What is left today of each free service, as counted on the PC. */
+export async function budgetHtml(env: Env): Promise<string> {
+  let list: any[] = [];
+  try { list = JSON.parse((await env.DB.prepare("SELECT usage FROM engine_status WHERE id = 1").first<{ usage: string }>())?.usage || "[]"); } catch { /* none yet */ }
+  const bars = list.filter((u) => u && Number(u.limit) > 0).map((u) => {
+    const past = Date.parse(u.resets) < Date.now(); // the PC has been off since the last reset
+    const used = past ? 0 : Math.max(0, Number(u.used) || 0), limit = Number(u.limit);
+    const back = Number.isNaN(Date.parse(u.resets)) || past ? "" : ` · fresh at ${new Date(Date.parse(u.resets) + 6 * 3600_000).toISOString().slice(11, 16)}`;
+    return `<div><small class="muted">${esc(String(u.label).toUpperCase())}</small><br><b>${Math.max(0, limit - used)}</b> of about ${limit} left<br><meter min="0" max="${limit}" value="${Math.min(used, limit)}"></meter><br><small class="muted">${used} used${back}</small></div>`;
+  }).join("");
+  return bars ? `<h2>Free allowance today</h2><div class="card strip">${bars}</div>` : "";
 }
 
 const ago = (iso: string): string => {
@@ -139,7 +155,7 @@ export function runCard(e: EpisodeRow, pcOnline = true, extra = ""): string {
   const asleep = !pcOnline && ["queued", "running", "waiting"].includes(e.status);
   const chip = asleep ? `<span class="chip stopped">Paused, PC is off</span>` : `<span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span>`;
   return `<div class="card"><a href="/episodes/${encodeURIComponent(e.id)}"><b>${esc(e.title || e.id)}</b></a> ${chip}
-    ${steps(e.stage)}<small class="muted">${esc(e.detail)}</small>${extra}${runActions(e)}</div>`;
+    ${steps(e.stage)}<small class="muted">${esc(e.detail)}</small>${extra}${e.shorts_waiting ? `<br><a class="pill" href="/episodes/${encodeURIComponent(e.id)}#shorts">▶ ${e.shorts_waiting} Short${e.shorts_waiting === 1 ? "" : "s"} to approve</a>` : ""}${runActions(e)}</div>`;
 }
 
 // ---------- owner pages ----------
@@ -178,7 +194,7 @@ export async function handleEpisodePages(request: Request, env: Env, who = ""): 
   if (request.method === "GET" && path === "/episodes") return list(env, msg);
   let m: RegExpExecArray | null;
   if (request.method === "GET" && (m = /^\/episodes\/([^/]+)$/.exec(path))) return page(env, decodeURIComponent(m[1]), msg);
-  if (request.method === "POST" && (m = /^\/episodes\/([^/]+)\/(approve|reject|rerun|continue|note|comment)$/.exec(path))) {
+  if (request.method === "POST" && (m = /^\/episodes\/([^/]+)\/(approve|reject|rerun|continue|note|comment|texts)$/.exec(path))) {
     return act(request, env, decodeURIComponent(m[1]), m[2], who);
   }
   return new Response("Not found", { status: 404 });
@@ -198,6 +214,11 @@ export async function commentsHtml(env: Env, id: string, action: string): Promis
   return `${list || `<p class="muted">No comments yet.</p>`}<form method="post" action="${esc(action)}"><textarea name="text" required maxlength="2000" rows="3" placeholder="What worked, what didn't, what should happen next"></textarea><button>Add comment</button></form>`;
 }
 
+const postTexts = (e: EpisodeRow, base: string): string => e.post_title ? `<h2>Full episode: texts for YouTube</h2><form method="post" action="${base}/texts" class="card">
+    <label>Title<input type="text" name="title" required maxlength="100" value="${esc(e.post_title)}"></label>
+    <label>Description<textarea name="description" rows="3" maxlength="4000">${esc(e.post_description ?? "")}</textarea></label>
+    <label>Hashtags<input type="text" name="tags" maxlength="300" value="${esc(e.post_tags ?? "")}"></label><button>Save texts</button></form>` : "";
+
 async function page(env: Env, id: string, msg: string): Promise<Response> {
   const e = await env.DB.prepare("SELECT * FROM episodes WHERE id = ?").bind(id).first<EpisodeRow>();
   if (!e) return layout("Not found", `<p><a href="/episodes">Back to episodes</a></p>`, msg);
@@ -207,7 +228,8 @@ async function page(env: Env, id: string, msg: string): Promise<Response> {
     ${steps(e.stage)}<p>${esc(e.detail)}</p>${video}
     ${e.brief ? `<div class="card"><small class="muted">THE IDEA${e.created_by ? ` · from ${esc(e.created_by)}` : ""}</small><p>${esc(e.brief)}</p></div>` : ""}
     ${runActions(e)}
-    <h2>Comments</h2>${await commentsHtml(env, e.id, `${base}/comment`)}
+    ${postTexts(e, base)}${await shortsHtml(env, e.id)}
+    <h2 id="comments">Comments</h2>${await commentsHtml(env, e.id, `${base}/comment`)}
     <h2>Logic report</h2>${e.logic_report ? `<pre>${esc(e.logic_report)}</pre>` : `<p class="muted">Not sent yet.</p>`}
     <h2>Log</h2><pre>${esc(e.log.split("\n").slice(-80).join("\n")) || "(empty)"}</pre>
     <p>${e.series ? `<a href="/projects/${esc(e.series)}">Back to the show</a> · ` : ""}<a href="/episodes">All episodes</a></p>`;
@@ -237,7 +259,17 @@ async function act(request: Request, env: Env, id: string, action: string, who =
     await env.DB.batch([env.DB.prepare("UPDATE episodes SET status = ?, updated_at = ? WHERE id = ?").bind(status, t, id), record(action, status),
       // a finished episode changes what should come next: ask for fresh ideas for its show
       env.DB.prepare("UPDATE shows SET ideas_wanted = 1 WHERE slug = ?").bind(e.series)]);
-    return redirect(base, action === "approve" ? "Approved." : "Rejected.");
+    if (action === "approve") return redirect(base, `Approved.${slotNote(await schedule(env, e.series, id, 0))}`);
+    return redirect(base, `Rejected.${(await unschedule(env, id, 0)) ? "" : ON_YOUTUBE}`);
+  }
+  if (action === "texts") {
+    let f = new FormData();
+    try { f = await request.formData(); } catch { /* handled below */ }
+    const get = (k: string, n: number) => String(f.get(k) ?? "").trim().slice(0, n);
+    if (!get("title", 100)) return redirect(base, "The episode needs a title.");
+    await env.DB.batch([env.DB.prepare("UPDATE episodes SET post_title = ?, post_description = ?, post_tags = ?, updated_at = ? WHERE id = ?")
+      .bind(get("title", 100), get("description", 4000), get("tags", 300).replace(/[#<>,]/g, " ").replace(/\s+/g, " ").trim(), t, id), record("edit", "texts")]);
+    return redirect(base, "Saved.");
   }
   if (action === "note") {
     let note = "";

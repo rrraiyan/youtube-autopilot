@@ -76,6 +76,14 @@ describe("an engine that runs in the cloud only while there is work", () => {
     expect(html).not.toContain("Paused, engine is off");
   });
 
+  it("counts a show being painted, but not one waiting for the free painting allowance", async () => {
+    const old = new Date(Date.now() - 5 * 3600_000).toISOString();
+    await env.DB.prepare("INSERT INTO shows (slug, name, genre, status, detail, created_at, updated_at) VALUES ('ng', 'Night Guard', 'horror', 'painting', 'Painting every character.', '', ?)").bind(old).run();
+    expect(await get("/", cloud)).toContain("waited over 30 minutes");
+    await env.DB.prepare("UPDATE shows SET detail = 'Waiting for the free painting allowance. It continues by itself.' WHERE slug = 'ng'").run();
+    expect(await get("/", cloud)).toContain("The engine starts when there is work");
+  });
+
   it("starts the job for a request, and keeps the request when GitHub refuses", async () => {
     await engine("/api/episodes/ep1", { ...done, status: "stopped", stage: "voices" });
     const call = vi.fn(async (_: string, __: any) => new Response(null, { status: 204 }));

@@ -122,7 +122,8 @@ export async function pcStatus(env: Env): Promise<EngineState> {
     env.DB.prepare("SELECT seen_at, detail FROM engine_status WHERE id = 1"),
     env.DB.prepare(`SELECT MIN(updated_at) AS since FROM (
       SELECT updated_at FROM episodes WHERE status IN ('queued','running') OR rerun = 1 OR resume = 1
-      UNION ALL SELECT updated_at FROM shows WHERE status IN ('queued','building','painting'))`),
+      UNION ALL SELECT updated_at FROM shows WHERE status IN ('queued','building')
+        OR (status = 'painting' AND detail NOT LIKE 'Waiting for the free%'))`),
   ]);
   const last = st.results[0] as { seen_at: string; detail: string } | undefined;
   const seen = last?.seen_at ?? "", cloud = last?.detail === "cloud";

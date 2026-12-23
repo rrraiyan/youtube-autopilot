@@ -1,9 +1,12 @@
+import contextlib
+import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from autopilot import calllog
 from autopilot.engine.make import choose_topic, make, run_maker, upload
 from autopilot.package import slugify
 
@@ -174,6 +177,44 @@ def test_crash_marks_failed_and_needs_attention():
         make(api, {}, None, run=crash)
     assert api.updates == [(42, {"status": "needs_attention", "issues": [{"check": "run", "detail": "OSError: disk full"}]})]
     assert api.topic_status == [(1, "failed")]
+
+
+def _maker_with_steps(maker):
+    printed = io.StringIO()  # filled before the run: redirecting stdout during it would also catch the reader thread's printing
+    with contextlib.redirect_stdout(printed):
+        calllog.step("Script: writing (writer model)")
+        print("an ordinary line")
+        calllog.step("Long video: rendering 7 sections")
+
+    def run(cmd, **kw):
+        if cmd[0] != "aws":
+            kw["stdout"].write(printed.getvalue())
+        return maker(cmd, **kw)
+    return run
+
+
+def test_each_step_is_sent_to_the_dashboard_and_the_log_is_still_printed(capfd):
+    api = FakeApi(state([topic(1)]))
+    make(api, {}, None, run=_maker_with_steps(Maker()))
+    assert [f["metadata"] for _, f in api.updates[:-1]] == [
+        {"title": "Topic 1", "progress": "Script: writing (writer model)"},
+        {"title": "Topic 1", "progress": "Long video: rendering 7 sections"}]
+    assert api.updates[-1][1]["metadata"]["title"] == "T" and "progress" not in api.updates[-1][1]["metadata"]
+    assert "an ordinary line" in capfd.readouterr().out
+
+
+def test_a_dashboard_that_drops_out_during_a_step_does_not_stop_the_video():
+    api = FakeApi(state([topic(1)]))
+    keep = api.update_video
+
+    def update(video_id, **fields):
+        if "status" not in fields:
+            raise RuntimeError("dashboard API: 503")
+        keep(video_id, **fields)
+
+    api.update_video = update
+    make(api, {}, None, run=_maker_with_steps(Maker()))
+    assert api.updates[0][1]["status"] == "awaiting_approval"
 
 
 def test_notes_file_has_learned_notes_and_topic_note():

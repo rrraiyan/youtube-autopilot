@@ -1,33 +1,23 @@
 import { decide, Env, getSettings, now, setSetting } from "./db";
 import { dispatch } from "./github";
 import { deleteKeys, signedUrl } from "./store";
+import { CSP, FOOT, libraryTabs, masthead, THEME_CSS } from "./theme";
 
 const PROFILES = ["geography", "history", "science"];
 
 export const esc = (v: unknown): string =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
-const CSS = `body{font-family:system-ui,sans-serif;margin:0;padding:0 12px 40px;max-width:720px;margin-inline:auto;line-height:1.4;color:#222}
-nav a{display:inline-block;margin:8px 10px 8px 0}
-h1{font-size:1.3em}h2{font-size:1.1em;margin-top:1.6em}
-.card{border:1px solid #ccc;border-radius:6px;padding:10px;margin:10px 0}
-.msg{background:#eef6ff;border:1px solid #9bc;padding:8px;border-radius:6px}
-.bad{color:#a00}
-video{width:100%;max-height:60vh;background:#000}
-input[type=text],input[type=number],textarea,select{width:100%;box-sizing:border-box;font:inherit;padding:6px;margin:4px 0}
-textarea{min-height:5em}
-button{font:inherit;padding:8px 12px;margin:4px 4px 4px 0}
-small,.muted{color:#666}`;
+const SHELF: Record<string, string> = { Videos: "/videos", Topics: "/topics", Comments: "/comments", Settings: "/settings" };
 
 function layout(title: string, body: string, msg = ""): Response {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style></head><body>
-<nav><a href="/">Needs attention</a><a href="/videos">Videos</a><a href="/topics">Topics</a><a href="/comments">Comments</a><a href="/settings">Settings</a></nav>
-${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h1>${esc(title)}</h1>${body}</body></html>`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${THEME_CSS}</style></head><body>
+${masthead(SHELF[title] ?? "")}
+${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h1>${esc(title)}</h1>${SHELF[title] ? libraryTabs(SHELF[title]) : ""}${body}${FOOT}</body></html>`;
   return new Response(html, {
     headers: {
       "content-type": "text/html; charset=utf-8",
-      "content-security-policy":
-        "default-src 'none'; style-src 'unsafe-inline'; media-src https:; img-src https:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "content-security-policy": CSP,
       "x-content-type-options": "nosniff",
       "cache-control": "no-store",
     },
@@ -97,6 +87,8 @@ interface FileEntry {
 }
 
 const videoTitle = (v: VideoRow): string => String(jsonOr<any>(v.metadata, {}).title || v.slug || `Video ${v.id}`);
+/** A finished long video, Short or reel that is still in storage, so it can be watched here. */
+const watchable = (f: FileEntry): boolean => Boolean(f.key) && /\.(mp4|webm|mov)$/i.test(f.file);
 const issueList = (s: string): string =>
   jsonOr<any[]>(s, [])
     .map((i) => `<li class="bad">${esc(i?.check)}: ${esc(i?.detail)}</li>`)
@@ -144,6 +136,11 @@ export async function handlePages(request: Request, env: Env): Promise<Response>
 // ---------- Needs attention ----------
 
 async function home(env: Env, msg: string): Promise<Response> {
+  return layout("Needs attention", await attentionCards(env), msg);
+}
+
+/** The explainer side of "needs you": videos to check, stuck replies, failed jobs. */
+export async function attentionCards(env: Env): Promise<string> {
   const db = env.DB;
   const settings = await getSettings(env);
   const [attn, waiting, replies, runs, approved] = await db.batch([
@@ -159,7 +156,7 @@ async function home(env: Env, msg: string): Promise<Response> {
     body += card(`<a href="/videos/${v.id}">${esc(videoTitle(v))}</a> <small>needs attention</small><ul>${issueList(v.issues)}</ul>`);
   }
   for (const v of waiting.results as unknown as VideoRow[]) {
-    body += card(`<a href="/videos/${v.id}">${esc(videoTitle(v))}</a> <small>waiting for your approval</small>`);
+    body += card(`<a href="/videos/${v.id}">${esc(videoTitle(v))}</a> <small>waiting for your approval</small><br>${button(`/videos/${v.id}/approve`, "Approve")}<a href="/videos/${v.id}">Watch first</a>`);
   }
   for (const c of replies.results as any[]) {
     const label =
@@ -178,7 +175,7 @@ async function home(env: Env, msg: string): Promise<Response> {
   if (settings.topic_mode === "manual" && (approved.results[0] as { n: number }).n === 0) {
     body += card(`No topic chosen for this week. <a href="/topics">Pick one</a>.`);
   }
-  return layout("Needs attention", body || "<p>Nothing needs you right now.</p>", msg);
+  return body || "<p>Nothing needs you right now.</p>";
 }
 
 // ---------- Videos ----------
@@ -199,11 +196,14 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
   const files = jsonOr<FileEntry[]>(v.files, []);
   const tags = Array.isArray(meta.tags) ? meta.tags.join(", ") : "";
   let body = `<p>Status: <b>${esc(v.status)}</b>${v.note ? `<br>Note: ${esc(v.note)}` : ""}</p>`;
+  if (meta.progress) body += `<p>${v.status === "making" ? "Now" : "Stopped during"}: ${esc(meta.progress)}</p>`;
   if (v.issues !== "[]") body += `<h2>Issues</h2><ul>${issueList(v.issues)}</ul>`;
+  const notes = [...(Array.isArray(meta.qa) ? meta.qa : []).filter((q: any) => q?.check !== "qa:info"), ...(Array.isArray(meta.degraded) ? meta.degraded : [])];
+  if (notes.length) body += `<h2>Quality notes</h2><ul>${notes.map((q: any) => `<li>${esc(q?.detail)}</li>`).join("")}</ul>`;
 
   let players = "";
   for (const f of files) {
-    if (!f.key || f.role === "metadata" || f.role === "script" || !/\.(mp4|webm|mov)$/i.test(f.file)) continue;
+    if (!watchable(f)) continue;
     const link = await signedUrl(env, f.key);
     if (link) players += `<p>${esc(f.role)}: ${esc(f.file)}<br><video controls preload="metadata" src="${esc(link)}"></video></p>`;
   }
@@ -218,6 +218,7 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
 <button>Save changes</button></form>`;
   }
   if (v.status === "awaiting_approval") body += button(`/videos/${id}/approve`, "Approve");
+  if (v.status === "needs_attention" && files.some(watchable)) body += button(`/videos/${id}/approve`, "Approve anyway");
   if (open) {
     body += `<form method="post" action="/videos/${id}/reject"><label>Why reject? (required)<input type="text" name="note"></label><button>Reject and delete files</button></form>`;
   }
@@ -262,9 +263,11 @@ async function videoAction(env: Env, id: number, action: string, f: FormData): P
   const stamp = now();
   const ref = String(id);
   if (action === "approve") {
-    if (v.status !== "awaiting_approval") return redirect(back, "This video is not waiting for approval.");
+    const anyway = v.status === "needs_attention" && jsonOr<FileEntry[]>(v.files, []).some(watchable);
+    if (v.status !== "awaiting_approval" && !anyway) return redirect(back, "This video is not waiting for approval.");
     await env.DB.prepare("UPDATE videos SET status = 'approved', updated_at = ? WHERE id = ?").bind(stamp, id).run();
-    await decide(env, "video", ref, "approve");
+    if (anyway) await env.DB.prepare("UPDATE topics SET status = 'made' WHERE id = ? AND status = 'failed'").bind(v.topic_id).run();
+    await decide(env, "video", ref, "approve", "", "", anyway ? "approved with issues" : "");
     return redirect(back, "Approved. It is ready to upload.");
   }
   if (action === "reject") {

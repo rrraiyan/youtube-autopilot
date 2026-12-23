@@ -19,7 +19,7 @@ async function post(path: string, fields: Record<string, string> = {}, e = dev) 
 }
 const msgOf = (location: string): string => new URL(location, ORIGIN).searchParams.get("msg") ?? "";
 
-async function addVideo(status: string, extra: Record<string, unknown> = {}): Promise<number> {
+async function addVideo(status: string, extra: { issues?: unknown; meta?: object; files?: unknown } = {}): Promise<number> {
   const t = await env.DB.prepare("INSERT INTO topics (profile, title, source, created_at) VALUES ('geography', ?, 'manual', 'x')")
     .bind(`topic ${Math.random()}`)
     .run();
@@ -30,8 +30,8 @@ async function addVideo(status: string, extra: Record<string, unknown> = {}): Pr
     .bind(
       t.meta.last_row_id,
       status,
-      JSON.stringify({ title: "Old title", description: "Desc", tags: ["a", "b"] }),
-      JSON.stringify([
+      JSON.stringify({ title: "Old title", description: "Desc", tags: ["a", "b"], ...extra.meta }),
+      JSON.stringify(extra.files ?? [
         { file: "long.mp4", role: "long", key: "videos/1/long.mp4" },
         { file: "short1.mp4", role: "short", key: "videos/1/short1.mp4" },
         { file: "metadata.json", role: "metadata", key: "videos/1/metadata.json" },
@@ -96,6 +96,48 @@ describe("videos", () => {
     await post(`/videos/${id}/approve`);
     expect((await videoRow(id)).status).toBe("approved");
     expect(await decisions()).toMatchObject([{ kind: "video", ref: String(id), action: "approve" }]);
+  });
+
+  it("video_with_issues_can_be_approved_anyway", async () => {
+    const id = await addVideo("needs_attention", { issues: [{ check: "media", detail: "18 shots fell back" }] });
+    const topicId = (await videoRow(id)).topic_id;
+    await env.DB.prepare("UPDATE topics SET status = 'failed' WHERE id = ?").bind(topicId).run();
+    const page = await get(`/videos/${id}`);
+    expect(page.text).toContain("Approve anyway");
+    expect(page.text).toContain("18 shots fell back");
+    await post(`/videos/${id}/approve`);
+    expect((await videoRow(id)).status).toBe("approved");
+    expect(await decisions()).toMatchObject([{ kind: "video", action: "approve", note: "approved with issues" }]);
+    const topic = await env.DB.prepare("SELECT status FROM topics WHERE id = ?").bind(topicId).first<any>();
+    expect(topic.status).toBe("made"); // no longer offered as "Try again"
+  });
+
+  it("run_without_a_stored_video_cannot_be_approved", async () => {
+    const issues = [{ check: "claims", detail: "no source" }];
+    for (const files of [[], [{ file: "video.mp4", role: "long", key: "" }], [{ file: "script.json", role: "script", key: "videos/1/script.json" }]]) {
+      const id = await addVideo("needs_attention", { issues, files });
+      expect((await get(`/videos/${id}`)).text).not.toContain("Approve anyway");
+      await post(`/videos/${id}/approve`);
+      expect((await videoRow(id)).status).toBe("needs_attention");
+    }
+    expect(await decisions()).toHaveLength(0);
+  });
+
+  it("quality_notes_are_shown_without_the_routine_ones", async () => {
+    const id = await addVideo("awaiting_approval", { meta: {
+      qa: [{ check: "qa:black", detail: "black for 2.4 s from 0:25 <b>" }, { check: "qa:info", detail: "longest hold is 4.4 s" }],
+      degraded: [{ kind: "picture_judge", detail: "165 of 165 pictures unjudged" }],
+    } });
+    const { text } = await get(`/videos/${id}`);
+    expect(text).toContain("black for 2.4 s from 0:25 &lt;b&gt;");
+    expect(text).toContain("165 of 165 pictures unjudged");
+    expect(text).not.toContain("longest hold");
+    expect((await get(`/videos/${await addVideo("awaiting_approval")}`)).text).not.toContain("Quality notes");
+  });
+
+  it("video_being_made_shows_its_step", async () => {
+    const id = await addVideo("making", { files: [], meta: { progress: "Script: writing <x>" } });
+    expect((await get(`/videos/${id}`)).text).toContain("Script: writing &lt;x&gt;");
   });
 
   it("reject_requires_note_and_deletes_files", async () => {

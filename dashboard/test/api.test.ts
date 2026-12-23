@@ -95,7 +95,7 @@ describe("videos", () => {
 
   it("stuck_making_marked_on_new_video", async () => {
     const { topicId, videoId } = await newTopicAndVideo("Old");
-    const old = new Date(Date.now() - 3 * 3600_000).toISOString();
+    const old = new Date(Date.now() - 6 * 3600_000).toISOString();
     await env.DB.prepare("UPDATE videos SET updated_at = ? WHERE id = ?").bind(old, videoId).run();
     await post("/api/topics", { topics: [topic("New")] });
     const newId = (await env.DB.prepare("SELECT id FROM topics WHERE title = 'New'").first<{ id: number }>())!.id;
@@ -117,7 +117,7 @@ describe("videos", () => {
 
   it("state_sweeps_stuck_videos_and_runs", async () => {
     const { topicId, videoId } = await newTopicAndVideo("Old");
-    const old = new Date(Date.now() - 3 * 3600_000).toISOString();
+    const old = new Date(Date.now() - 6 * 3600_000).toISOString();
     await env.DB.prepare("UPDATE videos SET updated_at = ? WHERE id = ?").bind(old, videoId).run();
     await env.DB.prepare("INSERT INTO runs (job, last_start, status) VALUES ('make', ?, 'started')").bind(old).run();
     await env.DB.prepare("INSERT INTO runs (job, last_start, status) VALUES ('trends', ?, 'started')").bind(new Date().toISOString()).run();
@@ -128,6 +128,16 @@ describe("videos", () => {
     const make = await env.DB.prepare("SELECT status, detail FROM runs WHERE job = 'make'").first<any>();
     expect(make).toEqual({ status: "failed", detail: "Run stopped before it finished (timed out or cancelled)." });
     expect((await env.DB.prepare("SELECT status FROM runs WHERE job = 'trends'").first<any>()).status).toBe("started");
+  });
+
+  it("run_inside_githubs_5_hours_is_not_stuck", async () => {
+    const { videoId } = await newTopicAndVideo("Slow");
+    const started = new Date(Date.now() - 5 * 3600_000).toISOString();
+    await env.DB.prepare("UPDATE videos SET updated_at = ? WHERE id = ?").bind(started, videoId).run();
+    await env.DB.prepare("INSERT INTO runs (job, last_start, status) VALUES ('make', ?, 'started')").bind(started).run();
+    await state();
+    expect((await env.DB.prepare("SELECT status FROM videos WHERE id = ?").bind(videoId).first<any>()).status).toBe("making");
+    expect((await env.DB.prepare("SELECT status FROM runs WHERE job = 'make'").first<any>()).status).toBe("started");
   });
 
   it("video_fields_are_stored", async () => {

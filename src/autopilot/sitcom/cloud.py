@@ -8,7 +8,7 @@ A cloud machine starts empty and lasts at most six hours, so everything a run ne
     shows/series/<show>/     bible, cast, painted characters and places
     shows/out/<run>/         one episode's script, voices, logs and videos
     shows/usage/             today's count of free requests
-    episodes/<run>/episode.mp4   the finished episode, for the dashboard to play
+    episodes/<run>/episode-*.mp4 the finished episode, for the dashboard to play
 A run that meets a long wait (a free daily allowance is used up) or the time limit is parked as "waiting"; the next start
 takes it up again from the last finished step.
 
@@ -17,6 +17,7 @@ to the dashboard and to the private run folder.
 
 Run either this or the PC watcher against one dashboard, not both.
 """
+import hashlib
 import json
 import os
 import re
@@ -255,10 +256,12 @@ class Engine:
                       capture_output=True)
         if r.returncode != 0:
             raise RuntimeError("the finished video could not be read")
-        key = f"episodes/{run_id}/episode.mp4"
+        with ready.open("rb") as f:  # a new cut gets a new name: the dashboard then asks for approval again
+            key = f"episodes/{run_id}/episode-{hashlib.file_digest(f, 'sha256').hexdigest()[:8]}.mp4"
         self.storage.put(ready, key)
         ready.unlink(missing_ok=True)
-        self.dash.report(run_id, stage="done", status="awaiting_approval", video_key=key, log_append="cloud: the video is on the dashboard")
+        if self.dash.report(run_id, stage="done", status="awaiting_approval", video_key=key, log_append="cloud: the video is in the storage") is None:
+            raise RuntimeError("the dashboard did not take the finished video")
 
     # ---- shows ----
 

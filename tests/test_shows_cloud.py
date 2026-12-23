@@ -1,5 +1,6 @@
 """The shows engine on GitHub's computers (sitcom/cloud.py), against a stand-in dashboard and storage."""
 import json
+import re
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -111,8 +112,9 @@ def test_continue_picks_up_the_stored_run_and_delivers_the_video(world):
     e = engine(world, dash)
     assert e.main() == 0
     assert e.ran == [("out/story-1/episode.json", "out/story-1")]
-    assert e.storage.sent == ["episodes/story-1/episode.mp4"]
-    assert dash.eps["story-1"]["video_key"] == "episodes/story-1/episode.mp4" and dash.eps["story-1"]["status"] == "awaiting_approval"
+    key = dash.eps["story-1"]["video_key"]
+    assert re.fullmatch(r"episodes/story-1/episode-[0-9a-f]{8}\.mp4", key) and e.storage.sent == [key]
+    assert dash.eps["story-1"]["status"] == "awaiting_approval"
     assert "shows/out/story-1" in e.storage.saved
 
 

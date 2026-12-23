@@ -3,10 +3,13 @@
 // decisions when the owner approves or rejects), so nothing of the explainer side changes.
 import { requireEngine } from "./auth";
 import { Env, now } from "./db";
-import { esc } from "./pages";
-import { ON_YOUTUBE, schedule, slotNote, unschedule } from "./posts";
+import { esc, notFound } from "./pages";
+import { ON_YOUTUBE, schedule, slotNote, unschedule, when } from "./posts";
 import { shortsHtml } from "./shorts";
+import { startShowsEngine } from "./github";
+import { signedUrl } from "./store";
 import { CSP, FOOT, libraryTabs, masthead, THEME_CSS } from "./theme";
+import { plain } from "./words";
 
 export const STAGES = ["script", "logic", "voices", "render", "done"];
 export const STATUSES = ["queued", "running", "waiting", "stopped", "failed", "awaiting_approval", "approved", "rejected"];
@@ -15,7 +18,7 @@ const ID = /^[A-Za-z0-9._-]{1,80}$/;
 
 export interface EpisodeRow {
   id: string; brief?: string; created_by?: string; series: string; title: string; episode_file: string; stage: string; status: string; detail: string;
-  log: string; logic_report: string; video_url: string; rerun: number; resume?: number; shorts_waiting?: number; post_title?: string; post_description?: string; post_tags?: string; note: string; created_at: string; updated_at: string;
+  log: string; logic_report: string; video_url: string; video_key?: string; rerun: number; resume?: number; shorts_waiting?: number; post_title?: string; post_description?: string; post_tags?: string; note: string; created_at: string; updated_at: string;
 }
 
 const json = (data: unknown, status = 200): Response =>
@@ -51,6 +54,12 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
   if (body.status !== undefined && !STATUSES.includes(body.status)) return json({ error: "bad status" }, 400);
   if (body.video_url !== undefined && !/^(https:\/\/|$)/.test(String(body.video_url))) return json({ error: "video_url must be https" }, 400);
 
+  // only this episode's own files can be named, since the dashboard makes viewing links for them
+  const folder = `episodes/${id}/`;
+  if (body.video_key !== undefined && !(typeof body.video_key === "string" && body.video_key.startsWith(folder) && /^[\w-][\w.-]*\.(mp4|webm)$/.test(body.video_key.slice(folder.length)))) {
+    return json({ error: `video_key must be ${folder}<file>.mp4` }, 400);
+  }
+
   const t = now();
   const old = await env.DB.prepare("SELECT * FROM episodes WHERE id = ?").bind(id).first<EpisodeRow>();
   const row: EpisodeRow = old ? { ...old } : {
@@ -64,6 +73,11 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
   // the engine must not undo the owner's decision; a new run (stage script/logic) starts the review again
   if (old && (old.status === "approved" || old.status === "rejected") && !["script", "logic"].includes(row.stage)) {
     row.status = old.status;
+    // a different video from the one decided on has to be watched and decided on again
+    if (old.video_key && body.video_key && body.video_key !== old.video_key) {
+      row.status = "awaiting_approval";
+      await unschedule(env, id, 0);
+    }
   }
   const add = str(body.log_append);
   if (add) row.log = (row.log + add + (add.endsWith("\n") ? "" : "\n")).slice(-LOG_KEEP);
@@ -78,6 +92,7 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
        video_url=excluded.video_url, rerun=excluded.rerun, updated_at=excluded.updated_at`,
   ).bind(row.id, row.series, row.title, row.episode_file, row.stage, row.status, row.detail, row.log, row.logic_report,
     row.video_url, row.rerun, row.note, row.created_at, row.updated_at).run();
+  if (body.video_key) await env.DB.prepare("UPDATE episodes SET video_key = ? WHERE id = ?").bind(body.video_key, id).run();
   if (body.resume_taken === true) await env.DB.prepare("UPDATE episodes SET resume = 0 WHERE id = ?").bind(id).run();
   return json({ ok: true, status: row.status, rerun: row.rerun });
 }
@@ -98,12 +113,28 @@ export async function handleEngineStatus(request: Request, env: Env): Promise<Re
 
 const PC_OFFLINE_AFTER = 5 * 60_000;
 
-/** Whether the PC's watcher checked in recently. */
-export async function pcStatus(env: Env): Promise<{ online: boolean; seen: string }> {
-  const r = await env.DB.prepare("SELECT seen_at FROM engine_status WHERE id = 1").first<{ seen_at: string }>();
-  const seen = r?.seen_at ?? "";
-  return { online: !!seen && Date.now() - Date.parse(seen) < PC_OFFLINE_AFTER, seen };
+export interface EngineState { online: boolean; seen: string; cloud: boolean; state: "on" | "idle" | "soon" | "stuck" | "off" }
+const WAITED_TOO_LONG = 30 * 60_000;
+
+/** Whether the engine is working. In the cloud it only runs while there is work, so silence alone is not a problem. */
+export async function pcStatus(env: Env): Promise<EngineState> {
+  const [st, work] = await env.DB.batch([
+    env.DB.prepare("SELECT seen_at, detail FROM engine_status WHERE id = 1"),
+    env.DB.prepare(`SELECT MIN(updated_at) AS since FROM (
+      SELECT updated_at FROM episodes WHERE status IN ('queued','running') OR rerun = 1 OR resume = 1
+      UNION ALL SELECT updated_at FROM shows WHERE status IN ('queued','building')
+        OR (status = 'painting' AND detail NOT LIKE 'Waiting for the free%'))`),
+  ]);
+  const last = st.results[0] as { seen_at: string; detail: string } | undefined;
+  const seen = last?.seen_at ?? "", cloud = last?.detail === "cloud";
+  const since = (work.results[0] as { since: string | null } | undefined)?.since ?? "";
+  if (seen && Date.now() - Date.parse(seen) < PC_OFFLINE_AFTER) return { online: true, seen, cloud, state: "on" };
+  if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return { online: false, seen, cloud, state: "off" };
+  return { online: false, seen, cloud, state: !since ? "idle" : Date.now() - Date.parse(since) < WAITED_TOO_LONG ? "soon" : "stuck" };
 }
+
+/** Whether nothing will move until someone looks at the engine. */
+export const engineDown = (pc: EngineState): boolean => pc.state === "off" || pc.state === "stuck";
 
 /** What is left today of each free service, as counted on the PC. */
 export async function budgetHtml(env: Env): Promise<string> {
@@ -127,19 +158,23 @@ const ago = (iso: string): string => {
   return `${Math.round(m / 1440)} days ago`;
 };
 
-export function pcBanner(pc: { online: boolean; seen: string }): string {
-  return pc.online
-    ? `<p class="pc on">● The PC is on and working <small>(checked in ${esc(ago(pc.seen))})</small></p>`
-    : `<p class="pc off">○ The PC is off or not running the watcher <small>(last seen ${esc(ago(pc.seen))})</small>. Nothing starts or moves until it is back; your taps are saved and run then.</p>`;
+export function pcBanner(pc: EngineState): string {
+  const seen = `<small>(last seen ${esc(ago(pc.seen))})</small>`;
+  if (pc.state === "on") return `<p class="pc on">● The engine is working <small>(checked in ${esc(ago(pc.seen))})</small></p>`;
+  if (pc.state === "idle") return `<p class="pc on">○ Nothing to do. The engine starts when there is work.</p>`;
+  if (pc.state === "soon") return `<p class="pc on">○ Work is waiting, and the engine should start soon.</p>`;
+  if (pc.state === "stuck") return `<p class="pc off">○ Work has waited over 30 minutes and the engine hasn't started ${seen}. Your taps are saved.</p>`;
+  return `<p class="pc off">○ The engine is off ${seen}. Your taps are saved and run when it is back.</p>`;
 }
 
 const form = (action: string, label: string, cls = ""): string =>
   `<form method="post" action="${esc(action)}" style="display:inline"><button${cls ? ` class="${cls}"` : ""}>${esc(label)}</button></form>`;
 
 /** The buttons a run needs right now: approve a finished one, continue or start over a stopped one. */
-export function runActions(e: EpisodeRow): string {
+export function runActions(e: EpisodeRow, onPage = false): string {
   const base = `/episodes/${encodeURIComponent(e.id)}`;
   const b: string[] = [];
+  if (e.status === "awaiting_approval" && !onPage) b.push(`<a class="pill" href="${base}">▶ Watch first</a>`);
   if (e.status === "awaiting_approval") b.push(form(`${base}/approve`, "✓ Approve", "go"), form(`${base}/reject`, "✗ Reject"));
   if (["stopped", "failed"].includes(e.status)) {
     b.push(e.resume ? `<span class="chip running">Continue asked</span>` : form(`${base}/continue`, "▶ Continue", "go"));
@@ -151,11 +186,12 @@ export function runActions(e: EpisodeRow): string {
 }
 
 /** One run as a card, with its steps and buttons. */
-export function runCard(e: EpisodeRow, pcOnline = true, extra = ""): string {
-  const asleep = !pcOnline && ["queued", "running", "waiting"].includes(e.status);
-  const chip = asleep ? `<span class="chip stopped">Paused, PC is off</span>` : `<span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span>`;
+export function runCard(e: EpisodeRow, pc?: EngineState, extra = ""): string {
+  // a waiting run paused itself until later: in the cloud it is picked up then, but a PC that is off never comes back to it
+  const asleep = !!pc && engineDown(pc) && (["queued", "running"].includes(e.status) || (e.status === "waiting" && pc.state === "off"));
+  const chip = asleep ? `<span class="chip stopped">Paused, engine is off</span>` : `<span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span>`;
   return `<div class="card"><a href="/episodes/${encodeURIComponent(e.id)}"><b>${esc(e.title || e.id)}</b></a> ${chip}
-    ${steps(e.stage)}<small class="muted">${esc(e.detail)}</small>${extra}${e.shorts_waiting ? `<br><a class="pill" href="/episodes/${encodeURIComponent(e.id)}#shorts">▶ ${e.shorts_waiting} Short${e.shorts_waiting === 1 ? "" : "s"} to approve</a>` : ""}${runActions(e)}</div>`;
+    ${steps(e.stage)}<small class="muted">${esc(plain(e.detail))}</small>${extra}${e.shorts_waiting ? `<br><a class="pill" href="/episodes/${encodeURIComponent(e.id)}#shorts">▶ ${e.shorts_waiting} Short${e.shorts_waiting === 1 ? "" : "s"} to approve</a>` : ""}${runActions(e)}</div>`;
 }
 
 // ---------- owner pages ----------
@@ -168,21 +204,21 @@ ${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h1>${esc(title)}</h1>${body}${FOO
   });
 }
 
-const redirect = (path: string, msg = ""): Response =>
-  new Response(null, { status: 303, headers: { location: msg ? `${path}?msg=${encodeURIComponent(msg)}` : path, "cache-control": "no-store" } });
+const redirect = (path: string, msg = "", hash = ""): Response =>
+  new Response(null, { status: 303, headers: { location: `${msg ? `${path}?msg=${encodeURIComponent(msg)}` : path}${hash}`, "cache-control": "no-store" } });
 
 const button = (action: string, label: string): string =>
   `<form method="post" action="${esc(action)}" style="display:inline"><button>${esc(label)}</button></form>`;
 
 export const STATUS_WORDS: Record<string, string> = {
-  queued: "Queued, starts within a minute", running: "Running", waiting: "Waiting (will carry on by itself)", stopped: "Stopped, needs you", failed: "Failed",
+  queued: "Queued", running: "Running", waiting: "Waiting (will carry on by itself)", stopped: "Stopped, needs you", failed: "Failed",
   awaiting_approval: "Ready for your approval", approved: "Approved", rejected: "Rejected",
 };
 
 export const steps = (stage: string): string => {
   const at = STAGES.indexOf(stage);
   const names = ["Script", "Logic check", "Voices", "Video", "Done"];
-  return `<div class="steps">${STAGES.map((s, i) => `<span class="${i < at ? "past" : i === at ? "now" : ""}">${names[i]}</span>`).join("")}</div>`;
+  return `<div class="steps">${STAGES.map((s, i) => `<span class="${i < at || stage === "done" ? "past" : i === at ? "now" : ""}">${names[i]}</span>`).join("")}</div>`;
 };
 
 /** Owner side, called after sign-in. Returns null when the path is not an episodes path. */
@@ -197,20 +233,20 @@ export async function handleEpisodePages(request: Request, env: Env, who = ""): 
   if (request.method === "POST" && (m = /^\/episodes\/([^/]+)\/(approve|reject|rerun|continue|note|comment|texts)$/.exec(path))) {
     return act(request, env, decodeURIComponent(m[1]), m[2], who);
   }
-  return new Response("Not found", { status: 404 });
+  return notFound("/episodes", "Back to episodes");
 }
 
 async function list(env: Env, msg: string): Promise<Response> {
   const rows = (await env.DB.prepare("SELECT * FROM episodes ORDER BY updated_at DESC LIMIT 100").all<EpisodeRow>()).results;
   const cards = rows.map((e) => `<div class="card"><a href="/episodes/${encodeURIComponent(e.id)}"><b>${esc(e.title || e.id)}</b></a>
     <small class="muted">${esc(e.series)} · ${esc(e.id)}</small><br>${esc(STATUS_WORDS[e.status] ?? e.status)}${e.rerun ? " · rerun asked" : ""}
-    ${steps(e.stage)}<small class="muted">${esc(e.detail)}</small></div>`).join("");
+    ${steps(e.stage)}<small class="muted">${esc(plain(e.detail))}</small></div>`).join("");
   return layout("Sitcom episodes", libraryTabs("/episodes") + (cards || `<p class="muted">No episodes yet. Start one from <a href="/new">New</a>.</p>`), msg, "/library");
 }
 
 export async function commentsHtml(env: Env, id: string, action: string): Promise<string> {
   const rows = (await env.DB.prepare("SELECT * FROM episode_comments WHERE episode = ? ORDER BY id").bind(id).all<any>()).results;
-  const list = rows.map((c) => `<div class="comment"><b>${esc(c.author)}</b> <small class="muted">${esc(String(c.created_at).slice(0, 16).replace("T", " "))}</small><p>${esc(c.text)}</p></div>`).join("");
+  const list = rows.map((c) => `<div class="comment"><b>${esc(c.author)}</b> <small class="muted">${esc(when(c.created_at))}</small><p>${esc(c.text)}</p></div>`).join("");
   return `${list || `<p class="muted">No comments yet.</p>`}<form method="post" action="${esc(action)}"><textarea name="text" required maxlength="2000" rows="3" placeholder="What worked, what didn't, what should happen next"></textarea><button>Add comment</button></form>`;
 }
 
@@ -219,19 +255,28 @@ const postTexts = (e: EpisodeRow, base: string): string => e.post_title ? `<h2>F
     <label>Description<textarea name="description" rows="3" maxlength="4000">${esc(e.post_description ?? "")}</textarea></label>
     <label>Hashtags<input type="text" name="tags" maxlength="300" value="${esc(e.post_tags ?? "")}"></label><button>Save texts</button></form>` : "";
 
+/** Why there is no player on an episode's page. */
+function noVideo(e: EpisodeRow): string {
+  const text = e.stage !== "done" ? "No video yet."
+    : e.video_key ? "The full episode is in storage, but it can't play here until the dashboard is connected to that storage."
+    : "The full episode hasn't been sent here, so it can't be played yet. Watch it on the computer that made it before you approve it.";
+  return `<p class="${e.status === "awaiting_approval" ? "msg" : "muted center"}">${text}</p>`;
+}
+
 async function page(env: Env, id: string, msg: string): Promise<Response> {
   const e = await env.DB.prepare("SELECT * FROM episodes WHERE id = ?").bind(id).first<EpisodeRow>();
-  if (!e) return layout("Not found", `<p><a href="/episodes">Back to episodes</a></p>`, msg);
+  if (!e) return notFound("/episodes", "Back to episodes");
   const base = `/episodes/${encodeURIComponent(e.id)}`;
-  const video = e.video_url ? `<video controls preload="metadata" src="${esc(e.video_url)}"></video>` : `<p class="muted">No video online yet.</p>`;
-  const body = `<p style="text-align:center"><span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span> <small class="muted">updated ${esc(e.updated_at.slice(0, 16).replace("T", " "))} UTC</small></p>
-    ${steps(e.stage)}<p>${esc(e.detail)}</p>${video}
+  const src = (e.video_key ? await signedUrl(env, e.video_key) : "") || e.video_url;
+  const video = src ? `<video controls playsinline preload="metadata" src="${esc(src)}"></video>` : noVideo(e);
+  const body = `<p style="text-align:center"><span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span> <small class="muted">updated ${esc(when(e.updated_at))}, Dhaka time</small></p>
+    ${steps(e.stage)}<p class="center">${esc(plain(e.detail))}</p>${video}
     ${e.brief ? `<div class="card"><small class="muted">THE IDEA${e.created_by ? ` · from ${esc(e.created_by)}` : ""}</small><p>${esc(e.brief)}</p></div>` : ""}
-    ${runActions(e)}
+    ${runActions(e, true)}
     ${postTexts(e, base)}${await shortsHtml(env, e.id)}
     <h2 id="comments">Comments</h2>${await commentsHtml(env, e.id, `${base}/comment`)}
-    <h2>Logic report</h2>${e.logic_report ? `<pre>${esc(e.logic_report)}</pre>` : `<p class="muted">Not sent yet.</p>`}
-    <h2>Log</h2><pre>${esc(e.log.split("\n").slice(-80).join("\n")) || "(empty)"}</pre>
+    ${e.logic_report ? `<details><summary>Story check</summary><pre>${esc(e.logic_report)}</pre></details>` : ""}
+    <details><summary>Technical log</summary><pre>${esc(e.log.split("\n").slice(-80).join("\n")) || "(empty)"}</pre></details>
     <p>${e.series ? `<a href="/projects/${esc(e.series)}">Back to the show</a> · ` : ""}<a href="/episodes">All episodes</a></p>`;
   return layout(e.title || e.id, body, msg);
 }
@@ -252,7 +297,7 @@ async function act(request: Request, env: Env, id: string, action: string, who =
     } catch { /* empty */ }
     if (!text) return redirect(base, "Write something first.");
     await env.DB.prepare("INSERT INTO episode_comments (episode, author, text, created_at) VALUES (?, ?, ?, ?)").bind(id, by, text, t).run();
-    return redirect(`${base}#comments`, "Comment added.");
+    return redirect(base, "Comment added.", "#comments");
   }
   if (action === "approve" || action === "reject") {
     const status = action === "approve" ? "approved" : "rejected";
@@ -282,26 +327,17 @@ async function act(request: Request, env: Env, id: string, action: string, who =
   if (action === "continue") {
     if (!["stopped", "failed"].includes(e.status)) return redirect(base, "It is not stopped, so there is nothing to continue.");
     await env.DB.batch([env.DB.prepare("UPDATE episodes SET resume = 1, updated_at = ? WHERE id = ?").bind(t, id), record("edit", "continue")]);
-    const pc = await pcStatus(env);
-    return redirect(base, pc.online ? "Continue asked. The PC picks it up within a minute, from where it stopped." : "Continue asked. The PC is off; it continues as soon as the PC is back.");
+    return redirect(base, `Continue asked. ${await engineNote(env)}`);
   }
-  // rerun (Start over): flag it for the PC runner, and start the cloud job when GitHub is connected
+  // rerun (Start over)
   await env.DB.batch([env.DB.prepare("UPDATE episodes SET rerun = 1, updated_at = ? WHERE id = ?").bind(t, id), record("edit", "rerun")]);
-  const cloud = await dispatchEpisode(env, e);
-  return redirect(base, cloud ?? "Start over asked. The PC starts a fresh run within a minute.");
+  return redirect(base, `Start over asked. ${await engineNote(env)}`);
 }
 
-/** Starts the cloud episode job if GitHub is connected. Returns a message, or null when not connected. */
-async function dispatchEpisode(env: Env, e: EpisodeRow): Promise<string | null> {
-  if (!env.GITHUB_TOKEN || !env.GITHUB_REPO || !e.episode_file) return null;
-  try {
-    const res = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/sitcom-episode.yml/dispatches`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "youtube-autopilot-dashboard", "content-type": "application/json" },
-      body: JSON.stringify({ ref: env.GITHUB_REF || "main", inputs: { episode: e.episode_file, run_id: e.id } }),
-    });
-    return res.ok ? "Rerun started in the cloud." : `Rerun asked; the cloud job refused (status ${res.status}), so the PC runner will do it.`;
-  } catch {
-    return "Rerun asked; GitHub could not be reached, so the PC runner will do it.";
-  }
+/** Starts the cloud engine if it is connected, and says when the work just asked for will begin. */
+export async function engineNote(env: Env): Promise<string> {
+  const pc = await pcStatus(env);
+  // a cloud run may be about to end, so it is asked again; only one copy runs at a time and nothing is done twice
+  if (pc.online && !pc.cloud) return "The engine picks it up within a minute.";
+  return (await startShowsEngine(env))?.message ?? "The engine is off, so it starts as soon as the engine is back.";
 }

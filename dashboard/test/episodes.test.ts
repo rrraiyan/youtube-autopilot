@@ -86,8 +86,8 @@ describe("episodes owner pages", () => {
     await engine("/api/episodes/ep01", { stage: "done", episode_file: "series/bangla-comedy/episodes/ep01.json" });
     const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
     const res = await post("/episodes/ep01/rerun");
-    expect(spy.mock.calls[0][0]).toContain("sitcom-episode.yml");
-    expect(decodeURIComponent(res.headers.get("location") ?? "")).toContain("started in the cloud");
+    expect(spy.mock.calls[0][0]).toContain("shows-engine.yml");
+    expect(decodeURIComponent(res.headers.get("location") ?? "")).toContain("cloud engine is starting");
     spy.mockRestore();
   });
 

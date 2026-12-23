@@ -1,6 +1,7 @@
 import { decide, Env, getSettings, now, setSetting } from "./db";
 import { dispatch } from "./github";
 import { deleteKeys, signedUrl } from "./store";
+import { when } from "./posts";
 import { CSP, FOOT, libraryTabs, masthead, THEME_CSS } from "./theme";
 
 const PROFILES = ["geography", "history", "science"];
@@ -10,11 +11,12 @@ export const esc = (v: unknown): string =>
 
 const SHELF: Record<string, string> = { Videos: "/videos", Topics: "/topics", Comments: "/comments", Settings: "/settings" };
 
-function layout(title: string, body: string, msg = ""): Response {
+function layout(title: string, body: string, msg = "", status = 200): Response {
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${THEME_CSS}</style></head><body>
 ${masthead(SHELF[title] ?? "")}
 ${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h1>${esc(title)}</h1>${SHELF[title] ? libraryTabs(SHELF[title]) : ""}${body}${FOOT}</body></html>`;
   return new Response(html, {
+    status,
     headers: {
       "content-type": "text/html; charset=utf-8",
       "content-security-policy": CSP,
@@ -23,6 +25,16 @@ ${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h1>${esc(title)}</h1>${SHELF[titl
     },
   });
 }
+
+/** A missing page, with the menu, so nobody is stranded on a blank one. */
+export const notFound = (back = "/", label = "Back to Today"): Response =>
+  layout("Not found", `<p class="center">There is nothing at this address. <a href="${back}">${label}</a></p>`, "", 404);
+
+const VIDEO_WORDS: Record<string, string> = {
+  making: "Being made", needs_attention: "Needs attention", awaiting_approval: "Ready for your approval",
+  approved: "Approved, ready to upload", rejected: "Rejected", published: "Published",
+};
+const statusWords = (s: string): string => VIDEO_WORDS[s] ?? s;
 
 const redirect = (path: string, msg = ""): Response =>
   new Response(null, {
@@ -118,9 +130,9 @@ export async function handlePages(request: Request, env: Env): Promise<Response>
     if (path === "/topics") return topicsPage(env, msg);
     if (path === "/comments") return commentsPage(env, msg);
     if (path === "/settings") return settingsPage(env, msg);
-    return new Response("Not found", { status: 404 });
+    return notFound();
   }
-  if (request.method !== "POST") return new Response("Not found", { status: 404 });
+  if (request.method !== "POST") return notFound();
   const f = await form(request);
   if (!f) return new Response("Bad form", { status: 400 });
   if ((m = /^\/videos\/(\d+)\/(approve|reject|edit|publish)$/.exec(path))) return videoAction(env, Number(m[1]), m[2], f);
@@ -130,7 +142,7 @@ export async function handlePages(request: Request, env: Env): Promise<Response>
     return commentAction(env, decodeURIComponent(m[1]), m[2], f);
   }
   if (path === "/settings") return settingsSave(env, f);
-  return new Response("Not found", { status: 404 });
+  return notFound();
 }
 
 // ---------- Needs attention ----------
@@ -170,7 +182,7 @@ export async function attentionCards(env: Env): Promise<string> {
     );
   }
   for (const r of runs.results as any[]) {
-    body += card(`Job <b>${esc(r.job)}</b> failed${r.last_end ? ` at ${esc(r.last_end)}` : ""}<br><span class="bad">${esc(r.detail)}</span>`);
+    body += card(`Job <b>${esc(r.job)}</b> failed${r.last_end ? ` at ${esc(when(r.last_end))}, Dhaka time` : ""}<br><span class="bad">${esc(r.detail)}</span>`);
   }
   if (settings.topic_mode === "manual" && (approved.results[0] as { n: number }).n === 0) {
     body += card(`No topic chosen for this week. <a href="/topics">Pick one</a>.`);
@@ -183,19 +195,19 @@ export async function attentionCards(env: Env): Promise<string> {
 async function videoList(env: Env, msg: string): Promise<Response> {
   const rows = (await env.DB.prepare("SELECT * FROM videos ORDER BY id DESC LIMIT 100").all<VideoRow>()).results;
   const body = rows
-    .map((v) => `<div class="card"><a href="/videos/${v.id}">${esc(videoTitle(v))}</a> <small>${esc(v.status)}</small></div>`)
+    .map((v) => `<div class="card"><a href="/videos/${v.id}">${esc(videoTitle(v))}</a> <small>${esc(statusWords(v.status))}</small></div>`)
     .join("");
   return layout("Videos", body || "<p>No videos yet.</p>", msg);
 }
 
 async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
   const v = await env.DB.prepare("SELECT * FROM videos WHERE id = ?").bind(id).first<VideoRow>();
-  if (!v) return new Response("Not found", { status: 404 });
+  if (!v) return notFound();
   const meta = jsonOr<any>(v.metadata, {});
   const script = jsonOr<any>(v.script, {});
   const files = jsonOr<FileEntry[]>(v.files, []);
   const tags = Array.isArray(meta.tags) ? meta.tags.join(", ") : "";
-  let body = `<p>Status: <b>${esc(v.status)}</b>${v.note ? `<br>Note: ${esc(v.note)}` : ""}</p>`;
+  let body = `<p>Status: <b>${esc(statusWords(v.status))}</b>${v.note ? `<br>Note: ${esc(v.note)}` : ""}</p>`;
   if (meta.progress) body += `<p>${v.status === "making" ? "Now" : "Stopped during"}: ${esc(meta.progress)}</p>`;
   if (v.issues !== "[]") body += `<h2>Issues</h2><ul>${issueList(v.issues)}</ul>`;
   const notes = [...(Array.isArray(meta.qa) ? meta.qa : []).filter((q: any) => q?.check !== "qa:info"), ...(Array.isArray(meta.degraded) ? meta.degraded : [])];
@@ -258,7 +270,7 @@ async function deleteVideoFiles(env: Env, v: VideoRow): Promise<number> {
 
 async function videoAction(env: Env, id: number, action: string, f: FormData): Promise<Response> {
   const v = await env.DB.prepare("SELECT * FROM videos WHERE id = ?").bind(id).first<VideoRow>();
-  if (!v) return new Response("Not found", { status: 404 });
+  if (!v) return notFound();
   const back = `/videos/${id}`;
   const stamp = now();
   const ref = String(id);
@@ -360,7 +372,7 @@ async function topicAdd(env: Env, f: FormData): Promise<Response> {
 
 async function topicAction(env: Env, id: number, action: string, f: FormData): Promise<Response> {
   const t = await env.DB.prepare("SELECT * FROM topics WHERE id = ?").bind(id).first<any>();
-  if (!t) return new Response("Not found", { status: 404 });
+  if (!t) return notFound();
   const ref = String(id);
   if (action === "reject") {
     await env.DB.prepare("UPDATE topics SET status = 'rejected', note = ? WHERE id = ?").bind(field(f, "note"), id).run();
@@ -408,7 +420,7 @@ ${button(`/comments/${q}/approve`, "Approve")}${button(`/comments/${q}/reject`, 
 
 async function commentAction(env: Env, id: string, action: string, f: FormData): Promise<Response> {
   const c = await env.DB.prepare("SELECT * FROM comments WHERE id = ?").bind(id).first<any>();
-  if (!c) return new Response("Not found", { status: 404 });
+  if (!c) return notFound();
   const stamp = now();
   const open = action === "reject" ? ["drafted", "posting", "failed"] : action === "approve" ? ["drafted", "failed"] : ["drafted"];
   if (!open.includes(c.reply_status)) return redirect("/comments", "That reply is no longer waiting.");

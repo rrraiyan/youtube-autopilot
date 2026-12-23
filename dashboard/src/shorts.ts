@@ -145,5 +145,5 @@ export async function shortsHtml(env: Env, id: string): Promise<string> {
       <div class="row">${acts.join("")}</div></form></div>`;
   }).join("");
   const all = waiting > 1 ? `<form method="post" action="${base}/approve-all" class="center"><button class="go">✓ Approve all ${waiting}</button></form>` : "";
-  return `<h2 id="shorts">Shorts</h2>${all}${cards}<p class="muted center">Previews are small copies; the full-quality files are on the PC.</p>`;
+  return `<h2 id="shorts">Shorts</h2>${all}${cards}<p class="muted center">Previews are small copies; the full-quality files are kept with the engine.</p>`;
 }

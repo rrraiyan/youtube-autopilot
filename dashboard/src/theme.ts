@@ -69,11 +69,13 @@ body{margin:0 auto;max-width:780px;padding:0 14px 72px;color:var(--ink);font:16p
 background:radial-gradient(circle at 1px 1px,rgba(27,22,17,.16) .8px,transparent 1.2px) 0 0/14px 14px,linear-gradient(var(--paper),var(--paper2));min-height:100vh}
 a{color:var(--teal);text-decoration-thickness:1px;text-underline-offset:3px}a:hover{color:var(--red)}
 .mast{text-align:center;padding:22px 0 6px;position:relative}
+.top{display:flex;align-items:center;justify-content:center;gap:10px;padding:12px 0 6px;color:var(--ink);text-decoration:none}.top:hover{color:var(--ink)}
+.top .emblem .f{fill:currentColor;stroke:none}.top .emblem .accent{fill:var(--red)}.top .word{font-size:22px;letter-spacing:.3em;line-height:1}
 .mast .emblem{display:block;margin:0 auto;color:var(--ink)}.mast .emblem .f{fill:currentColor;stroke:none}.mast .emblem .accent{fill:var(--red)}
 .mast .word{font-size:clamp(30px,8vw,52px);letter-spacing:.32em;margin:6px 0 0 .32em;font-weight:400;line-height:1}
 .mast .tag{font:italic 13px/1.4 inherit;letter-spacing:.24em;text-transform:uppercase;color:var(--soft);margin:6px 0 0}
 .mast::after{content:"";display:block;height:22px;margin:12px auto 0;background:${vine} repeat-x center/64px 22px;max-width:100%}
-nav{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:8px 0 18px}
+nav{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:6px 0 16px}
 nav a{color:var(--ink);text-decoration:none;font-size:12px;letter-spacing:.18em;text-transform:uppercase;padding:7px 14px 6px;border:var(--line);
 border-radius:999px;background:var(--paper);box-shadow:2px 2px 0 var(--ink);transition:transform .12s,box-shadow .12s}
 nav a:hover,nav a.on{background:var(--ink);color:var(--paper);transform:translate(2px,2px);box-shadow:0 0 0 var(--ink)}
@@ -137,6 +139,9 @@ button.go{background:var(--ink);color:var(--paper)}
 .strip{display:grid;grid-template-columns:1fr 1.4fr auto;gap:14px;align-items:center}@media(max-width:560px){.strip{grid-template-columns:1fr}}
 .slot{display:grid;grid-template-columns:1.3fr 1fr 1.2fr;gap:8px;margin:6px 0}.glyph{font-size:44px;line-height:1.4}
 .short{display:grid;grid-template-columns:200px 1fr;gap:18px}.short video,.short img{width:100%;aspect-ratio:9/16;background:#000}@media(max-width:560px){.short{grid-template-columns:1fr}.short video,.short img{max-width:240px;display:block;margin:auto}}
+@media(max-width:560px){nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}nav a{text-align:center;padding:11px 2px 10px;font-size:11px;letter-spacing:.04em}
+.card{margin:14px 0;padding:18px 18px 16px 22px}h2{margin:26px 0 10px;letter-spacing:.2em}h2::before,h2::after{min-width:24px}}
+details{margin:14px 0}summary{cursor:pointer;padding:10px 0;font-size:13px;letter-spacing:.2em;text-transform:uppercase;color:var(--soft)}
 .foot{margin-top:48px;text-align:center;font-size:12px;letter-spacing:.3em;text-transform:uppercase;color:var(--soft)}
 .foot::before{content:"";display:block;height:22px;margin-bottom:8px;background:${vine} repeat-x center/64px 22px}
 .gate{max-width:380px;margin:0 auto}
@@ -149,13 +154,13 @@ body{background:radial-gradient(circle at 1px 1px,rgba(236,223,196,.13) .8px,tra
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 `;
 
-const NAV: [string, string][] = [["/new", "✦ New"], ["/", "Today"], ["/projects", "Projects"], ["/calendar", "Calendar"], ["/library", "Library"], ["/team", "Team"], ["/settings", "Settings"]];
+const NAV: [string, string][] = [["/", "Today"], ["/new", "✦ New"], ["/projects", "Projects"], ["/calendar", "Calendar"], ["/library", "Library"], ["/team", "Team"], ["/settings", "Settings"]];
 const LIBRARY = ["/library", "/episodes", "/videos", "/topics", "/comments"];
 
 /** Masthead and menu; `path` marks the current section. */
 export function masthead(path = ""): string {
   const on = (href: string) => (href === "/" ? path === "/" : href === "/library" ? LIBRARY.some((p) => path === p || path.startsWith(p + "/")) : path === href || path.startsWith(href + "/"));
-  return `<header class="mast">${emblem()}<div class="word">AUTOPILOT</div><p class="tag">ink · light · story</p></header>
+  return `<header><a class="top" href="/">${emblem(46)}<span class="word">AUTOPILOT</span></a></header>
 <nav>${NAV.map(([href, label]) => `<a href="${href}"${on(href) ? ' class="on"' : ""}>${label}</a>`).join("")}</nav>`;
 }
 

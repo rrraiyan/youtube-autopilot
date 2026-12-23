@@ -3,7 +3,7 @@
 // and sends back small preview pictures. Explainers are Raiyan's and stay on his pages.
 import { requireEngine } from "./auth";
 import { Env, now } from "./db";
-import { EpisodeRow, pcStatus, runCard, STATUS_WORDS, steps } from "./episodes";
+import { engineNote, EpisodeRow, pcStatus, runCard, STATUS_WORDS, steps } from "./episodes";
 import { queueEpisode } from "./studio";
 import { esc } from "./pages";
 import { CSP, FOOT, masthead, THEME_CSS } from "./theme";
@@ -100,6 +100,7 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET name=excluded.name, genre=excluded.genre, language=excluded.language,
     premise=excluded.premise, characters=excluded.characters, look=excluded.look, status=excluded.status, detail=excluded.detail, updated_at=excluded.updated_at`)
     .bind(row.slug, row.name, row.genre, row.language, row.premise, row.characters, row.look, row.status, row.detail, row.created_by, row.created_at, row.updated_at).run();
+  if (!old) await env.DB.prepare("UPDATE shows SET slots = ? WHERE slug = ?").bind(DEFAULT_SLOTS, slug).run();
   if (wantIdeas) await env.DB.prepare("UPDATE shows SET ideas_wanted = 1 WHERE slug = ?").bind(slug).run();
   return json({ ok: true });
 }
@@ -161,7 +162,7 @@ function newShow(msg: string, g: string): Response {
     <label>Characters, a line each (optional: the writers invent the rest)<textarea name="characters" maxlength="3000" rows="4" placeholder="Rafi, 30s, the guard, nervous, sends money home&#10;Mina, his sister, nurse, does not believe in ghosts"></textarea></label>
     <label>Look (optional)<input type="text" name="look" maxlength="300" placeholder="Leave empty for the genre's look"></label>
     <button class="big">Create the show</button></form>
-    <p class="muted" style="text-align:center">The PC writes the show's rules and cast, then paints every character. Their pictures appear here for you to check.</p>`, msg);
+    <p class="muted" style="text-align:center">The engine writes the show's rules and cast, then paints every character. Their pictures appear here for you to check.</p>`, msg);
 }
 
 async function createShow(request: Request, env: Env, who: string): Promise<Response> {
@@ -175,9 +176,9 @@ async function createShow(request: Request, env: Env, who: string): Promise<Resp
   for (let i = 2; await env.DB.prepare("SELECT 1 FROM shows WHERE slug = ?").bind(slug).first(); i++) slug = `${slugify(name)}-${i}`;
   const t = now();
   await env.DB.prepare(`INSERT INTO shows (slug, name, genre, language, premise, characters, look, status, detail, created_by, created_at, updated_at)
-    VALUES (?,?,?,?,?,?,?,'queued','Waiting for the PC.',?,?,?)`).bind(slug, name, genre, language, premise, get("characters", 3000), get("look", 300), by(who), t, t).run();
+    VALUES (?,?,?,?,?,?,?,'queued','Waiting for the engine.',?,?,?)`).bind(slug, name, genre, language, premise, get("characters", 3000), get("look", 300), by(who), t, t).run();
   await env.DB.prepare("UPDATE shows SET slots = ? WHERE slug = ?").bind(DEFAULT_SLOTS, slug).run();
-  return redirect(`/projects/${slug}`, "Show created. The PC starts building it within a minute.");
+  return redirect(`/projects/${slug}`, `Show created. ${await engineNote(env)}`);
 }
 
 async function showPage(env: Env, slug: string, msg: string): Promise<Response> {
@@ -197,7 +198,7 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
   const pc = await pcStatus(env);
   const episodes = (eps.results as unknown as EpisodeRow[]).map((e) => {
     const n = commentCount.get(e.id) ?? 0;
-    return runCard(e, pc.online, `<br><small><a href="/episodes/${encodeURIComponent(e.id)}">${n ? `${n} comment${n === 1 ? "" : "s"}` : "No comments yet"} · open to watch and comment</a></small>`);
+    return runCard(e, pc, `<br><small><a href="/episodes/${encodeURIComponent(e.id)}">${n ? `${n} comment${n === 1 ? "" : "s"}` : "No comments yet"} · open to watch and comment</a></small>`);
   }).join("");
   const ready = s.status === "ready";
   const base = `/projects/${esc(s.slug)}`;
@@ -226,7 +227,7 @@ async function ideaAction(env: Env, slug: string, id: number, action: string, wh
   const base = `/projects/${slug}`;
   if (action === "ask") {
     await env.DB.prepare("UPDATE shows SET ideas_wanted = 1 WHERE slug = ?").bind(slug).run();
-    return redirect(base, "Asked for new ideas. They appear here in a few minutes.");
+    return redirect(base, `Asked for new ideas. ${await engineNote(env)}`);
   }
   const idea = await env.DB.prepare("SELECT * FROM show_ideas WHERE id = ? AND show = ? AND status = 'new'").bind(id, slug).first<any>();
   if (!idea) return redirect(base, "That idea is gone.");
@@ -237,7 +238,7 @@ async function ideaAction(env: Env, slug: string, id: number, action: string, wh
   if (s.status !== "ready") return redirect(base, "The show is not ready yet.");
   const epId = await queueEpisode(env, slug, `${idea.title}\n${idea.pitch}`, by(who));
   await env.DB.prepare("UPDATE show_ideas SET status = 'used' WHERE id = ?").bind(id).run();
-  return redirect(`/episodes/${epId}`, "Started. The writers' room picks it up within a minute.");
+  return redirect(`/episodes/${epId}`, `Episode added. ${await engineNote(env)}`);
 }
 
 // ---------- project settings ----------
@@ -291,7 +292,7 @@ async function settingsPage(env: Env, slug: string, msg: string): Promise<Respon
     ${series ? `<label>Look (every new picture is painted in this style)<textarea name="look" rows="3" maxlength="300">${esc(s.look)}</textarea></label>
     <label>Language<select name="language"><option value="bangla"${s.language === "bangla" ? " selected" : ""}>Bangla</option><option value="english"${s.language === "english" ? " selected" : ""}>English</option></select></label>` : ""}
     <label>YouTube channel (its name or @handle; connecting it comes with posting)<input type="text" name="youtube" maxlength="100" value="${esc(s.youtube ?? "")}" placeholder="@yourchannel"></label>
-    <h2>Posting times (Dhaka)</h2><p class="muted">Approved videos fill these slots in order. Leave a row on (none) to remove it.</p>${rows}
+    <h2>Posting times (Dhaka)</h2><p class="muted">${series ? "Approved videos fill these slots in order. Leave a row on (none) to remove it." : "Explainers are still uploaded by hand, so these times are only a plan: nothing is posted from them yet."}</p>${rows}
     <button class="big">Save</button></form><p class="center"><a href="/projects/${esc(s.slug)}">Back to the project</a></p>`, msg);
 }
 
@@ -306,8 +307,10 @@ async function saveSettings(request: Request, env: Env, slug: string): Promise<R
   const look = series ? get("look", 300) || s.look : s.look;
   const language = series ? (get("language", 10) === "english" ? "english" : "bangla") : s.language;
   const slots = parseSlots(JSON.stringify(Array.from({ length: SLOT_ROWS }, (_, i) => ({ days: get(`days${i}`, 10), time: get(`time${i}`, 5), type: get(`type${i}`, 10) }))));
+  const half = Array.from({ length: SLOT_ROWS }, (_, i) => i).filter((i) => !!get(`days${i}`, 10) !== !!get(`time${i}`, 5)).map((i) => i + 1);
+  const note = half.length ? ` Posting row ${half.join(" and ")} was left out: it needs both a day and a time.` : "";
   const dirty = series && (name !== s.name || look !== s.look || language !== s.language) ? 1 : (s.settings_dirty ?? 0);
   await env.DB.prepare("UPDATE shows SET name = ?, look = ?, language = ?, youtube = ?, slots = ?, settings_dirty = ?, updated_at = ? WHERE slug = ?")
     .bind(name, look, language, get("youtube", 100), JSON.stringify(slots), dirty, now(), slug).run();
-  return redirect(`/projects/${slug}`, dirty && series ? "Saved. The PC updates the show folder within a minute; new pictures use the new look." : "Saved.");
+  return redirect(`/projects/${slug}`, `${dirty && series ? "Saved. The engine updates the show the next time it runs; new pictures use the new look." : "Saved."}${note}`);
 }

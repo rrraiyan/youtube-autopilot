@@ -16,6 +16,10 @@ const HOUR = 3600;
 const DAYS = 30;
 const enc = new TextEncoder();
 
+/** A sign-out link for password and invite sessions; other sign-ins have nothing to sign out of here. */
+export const signOut = (who: string): string =>
+  who === "password" || who.startsWith("invite:") ? `<p class="center"><a href="/logout">Sign out</a></p>` : "";
+
 export const passwordOn = (env: Env): boolean => (env.DASHBOARD_PASSWORD ?? "").length >= MIN_LENGTH;
 
 async function hmac(secret: string, data: string): Promise<string> {

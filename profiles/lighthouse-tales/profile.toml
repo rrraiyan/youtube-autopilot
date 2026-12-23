@@ -2,7 +2,7 @@ kind = "series"
 name = "Lighthouse Tales"
 
 [voice]
-engines = ["gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview", "kokoro"]
+engines = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "kokoro"]
 gemini_voice = "Charon"
 style_tags = "[low, hushed, suspenseful, unhurried storyteller]"
 kokoro_voice = "bm_george"

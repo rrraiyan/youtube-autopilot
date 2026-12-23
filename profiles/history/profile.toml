@@ -2,7 +2,7 @@ kind = "channel"
 name = "History"
 
 [voice]
-engines = ["gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview", "kokoro"]
+engines = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "kokoro"]
 gemini_voice = "Charon"
 style_tags = "[energetic, curious, brisk pace, warm]"  # 16 Dec: owner approved this (sample 2); alternative: Sadachbia "[lively, confident, brisk, warm]"
 kokoro_voice = "bm_george"  # first letter a = American, b = British English

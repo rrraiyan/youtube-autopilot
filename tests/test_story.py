@@ -203,3 +203,33 @@ def test_title_cards_added_to_ass():
     ass = story.add_title_cards(karaoke_ass([Spoken(0, "Hello there friend.", 0.0, 1.5)], 0.0, 10.0, vertical=True), "Hello there friend.", 3.0, 10.0)
     assert "Style: Hook" in ass and "Style: Cta" in ass and ",Hook,,0,0,0,,{\\fad(0,250)}Hello there friend." in ass
     assert "A or B?\\N" in ass and ass.index("Style: Hook") < ass.index("[Events]")
+
+
+def test_an_episode_is_rendered_with_its_captions_hook_and_closing_question(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from autopilot.align import Word
+    from autopilot.voice import Narration
+    beats = [{"narration": "One line here.", "shot": {}}, {"narration": "Two lines here.", "shot": {}}]
+    narr = Narration(paths=[[tmp_path / "a"], [tmp_path / "b"]], lengths=[[1.5], [1.5]],
+                     words=[[[Word("One", 0.0, 0.4)]], [[Word("Two", 0.0, 0.4)]]])
+    drawn = {}
+    monkeypatch.setattr(story, "ensure_refs", lambda *a: ({}, {}))
+    monkeypatch.setattr(story, "shot_prompt", lambda *a: ("p", [], None))
+    monkeypatch.setattr(story, "make_checked", lambda *a: SimpleNamespace(path=tmp_path / "x.jpg", passed=True, rerolled=False, meta=dict, attempts=[]))
+    monkeypatch.setattr(story, "narrate", lambda *a: narr)
+    monkeypatch.setattr(story, "join_wavs", lambda *a: None)
+    monkeypatch.setattr(story, "normalise", lambda *a: None)
+    monkeypatch.setattr(story.motion, "parallax_clip", lambda *a, **k: None)
+    monkeypatch.setattr(story, "contact_sheet", lambda *a: None)
+
+    def render(audio, start, end, shots, overlays, ass, out, vertical):
+        drawn.update(ass=ass, overlays=overlays, shots=len(shots), vertical=vertical)
+        out.write_bytes(b"mp4")
+
+    monkeypatch.setattr(story, "render_window", render)
+    gen, checker = SimpleNamespace(calls=0, hits=0), SimpleNamespace(calls=0)
+    ep = {"title": "T", "hook": "The lamp lit itself", "twist_beat": 1, "beats": beats}
+    meta = story.render_episode(ep, {"characters": []}, SimpleNamespace(ai_style=""), gen, checker, None, tmp_path / "out", tmp_path, tmp_path)
+    assert (tmp_path / "out" / "episode.mp4").exists() and drawn["shots"] == 2 and drawn["vertical"] and drawn["overlays"] == []
+    assert "The lamp lit itself" in drawn["ass"] and "A or B?" in drawn["ass"] and "Style: Karaoke" in drawn["ass"]
+    assert meta["seconds"] > 3

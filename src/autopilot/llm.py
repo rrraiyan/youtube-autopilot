@@ -210,6 +210,10 @@ class TryEach:
     def complete_images(self, prompt: str, jpegs: list[bytes]) -> str:
         return self._ask(lambda m: m.complete_images(prompt, jpegs))
 
+    def judge_pictures(self, task, prompt: str, jpegs: list[bytes]) -> str:
+        """A picture question for models of both kinds: a decision model gets `task` as set questions, the others the written `prompt`."""
+        return self._ask(lambda m: m.judge_pictures(task, jpegs) if hasattr(m, "judge_pictures") else m.complete_images(prompt, jpegs))
+
 
 class Fallback:
     """Asks the primary model first on every call; when it fails, only that call goes to the backup (and says so). A primary whose

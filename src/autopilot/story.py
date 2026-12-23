@@ -329,7 +329,7 @@ def render_episode(ep: dict, series: dict, profile: Profile, gen, checker, voice
         except Exception as e:  # no depth model: the renderer's plain zoom on the still
             print(f"motion failed on shot {i + 1} ({type(e).__name__}); plain zoom")
             shots.append(Shot(a, b, res.path))
-    overlays = [Overlay(0.0, min(HOOK_SECONDS, starts[1]), ep["hook"], "title"), Overlay(total - CTA_SECONDS, total, "A or B?\nComment below", "card")]
+    ass = add_title_cards(karaoke_ass(spoken, 0.0, total, vertical=True), ep["hook"], min(HOOK_SECONDS, starts[1]), total)
     final = work / "episode.mp4"
     render_window(loud, 0.0, total, shots, [], ass, final, vertical=True)
     shutil.copyfile(final, out_dir / "episode.mp4")

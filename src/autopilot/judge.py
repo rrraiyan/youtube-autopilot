@@ -10,6 +10,7 @@ import time
 from typing import Callable
 
 from autopilot import calllog
+from autopilot.decisions import PictureTask
 
 BATCH = 8  # pictures judged per call
 MAX_CALLS = 160  # judge calls per video, reels included (about 35 checks, the rest for re-picks)
@@ -227,7 +228,7 @@ class PictureJudge:
         return (f"Picture judge: {s['checked']} checked, {s['rejected']} rejected, {s['weak']} weak, {s['replaced']} replaced "
                 f"({s['calls']} calls{', stopped: ' + s['skipped'] if s['skipped'] else ''})" + (f", {s['unjudged']} unjudged" if s["unjudged"] else ""))
 
-    def _ask(self, prompt: str, jpegs: list[bytes], scope: "_Scoped | None" = None) -> dict | None:
+    def _ask(self, prompt: str, jpegs: list[bytes], scope: "_Scoped | None", task: PictureTask) -> dict | None:
         """The model's JSON answer; None when judging is over (failed earlier or the call limit is reached) or this call failed."""
         owner = scope or self
         with self._lock:
@@ -244,7 +245,8 @@ class PictureJudge:
                 calllog.degrade("picture_judge", f"the {what}picture judge reached its limit of {owner.max_calls} calls: pictures after this are not checked")
             return None
         try:
-            data = json.loads(self.llm.complete_images(prompt, jpegs))
+            ask = getattr(self.llm, "judge_pictures", None)
+            data = json.loads(ask(task, prompt, jpegs) if ask else self.llm.complete_images(prompt, jpegs))
             if isinstance(data, list):  # a bare list of results is the same answer
                 data = {"results": data}
             if not isinstance(data, dict):
@@ -281,7 +283,8 @@ class PictureJudge:
             + (f' (in the sentence "{i["sentence"]}")' if i.get("sentence") and i["sentence"] != i["said"] else "")
             + f'; searched for: "{i["description"]}"' for n, i in enumerate(chunk, 1)
         )
-        data = self._ask(CHECK_PROMPT.format(topic=topic, channel=_channel_rules(), rows=rows), [i["jpeg"] for i in chunk], scope)
+        data = self._ask(CHECK_PROMPT.format(topic=topic, channel=_channel_rules(), rows=rows), [i["jpeg"] for i in chunk], scope,
+                         PictureTask(topic, PICTURE_RULES, items=chunk))
         if data is None:
             return  # over, or failed: these stay unjudged (check() asks once more at the end)
         results = [r for r in data.get("results") or [] if isinstance(r, dict)]
@@ -336,7 +339,8 @@ class PictureJudge:
             return None
         current = (" Candidate 1 is the picture chosen now: choose another only when it clearly shows what is said better."
                    if current_first else "")
-        data = self._ask(CHOOSE_PROMPT.format(topic=topic, channel=_channel_rules(), said=said, description=description, count=len(jpegs), current=current), jpegs, scope)
+        data = self._ask(CHOOSE_PROMPT.format(topic=topic, channel=_channel_rules(), said=said, description=description, count=len(jpegs), current=current), jpegs, scope,
+                         PictureTask(topic, PICTURE_RULES, said=said, description=description, current_first=current_first))
         best = None if data is None else data.get("best")
         return best - 1 if isinstance(best, int) and not isinstance(best, bool) and 1 <= best <= len(jpegs) else None
 

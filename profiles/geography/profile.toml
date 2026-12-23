@@ -2,7 +2,7 @@ kind = "channel"
 name = "Geography"
 
 [voice]
-engines = ["gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview", "kokoro"]
+engines = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "kokoro"]
 gemini_voice = "Charon"
 style_tags = "[calm, clear, documentary]"
 kokoro_voice = "af_heart"  # first letter a = American, b = British English

@@ -96,6 +96,29 @@ def test_missing_pause_is_an_error_not_a_bad_cut(tmp_path):
         voices.split_on_pauses(tmp_path / "all.wav", ["এক", "দুই"])
 
 
+def test_a_line_cut_much_too_long_is_a_voice_error_the_run_can_retry(tmp_path):
+    from autopilot.sitcom.run import CUT_ERRORS
+    tone_then_silence(tmp_path / "all.wav", [(9.0, 1.2), (0.8, 0.2)])
+    with pytest.raises(VoiceError, match="cut looks wrong") as e:
+        voices.split_on_pauses(tmp_path / "all.wav", ["এক দুই তিন", "চার"], starts=[10.2])
+    assert any(c in str(e.value) for c in CUT_ERRORS)
+
+
+def test_the_listener_asks_the_next_model_when_one_is_busy(monkeypatch):
+    import httpx
+    asked = []
+
+    def post(url, **kw):
+        asked.append(url.split("/models/")[1].split(":")[0])
+        return httpx.Response(503 if len(asked) == 1 else 200, json={"candidates": [{"content": {"parts": [{"text": "[]"}]}}]})
+
+    monkeypatch.setattr(httpx, "post", post)
+    assert voices.GeminiListener("k", "one, two")("p", b"w") == "[]" and asked == ["one", "two"]
+    asked.clear()
+    with pytest.raises(VoiceError, match="HTTP 503"):
+        voices.GeminiListener("k", "one")("p", b"w")
+
+
 def test_batched_voicing_makes_one_request_per_character(tmp_path):
     ep = {"scenes": [{"lines": [{"who": "Tahsin", "text": "এক দুই"}, {"who": "Ammu", "text": "তিন"}, {"who": "Tahsin", "text": "চার পাঁচ"}]}]}
     asked = []

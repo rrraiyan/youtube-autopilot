@@ -82,6 +82,17 @@ def tiny_jpeg() -> bytes:
     return buf.getvalue()
 
 
+DEFAULT_CHEAP = "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-flash-lite-latest"
+
+
+def _names(env, var: str, default: str, *old: str) -> list[str]:
+    """A comma list of model names from `var`; when it is unset, the older single-name settings in `old` (if any are set), else `default`."""
+    text = env.get(var)
+    if not text:
+        text = ",".join(env[o] for o in old if env.get(o)) or default
+    return [n.strip() for n in text.split(",") if n.strip()]
+
+
 class LLM(Protocol):
     calls: int
 

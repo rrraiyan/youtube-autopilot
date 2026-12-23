@@ -229,7 +229,11 @@ def connect(dash: Dashboard, slug: str, client: httpx.Client | None = None, sign
     if not ident or not secret:
         print("Put YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET in the .env file first (see docs/youtube-setup.md).")
         return 1
-    refresh = sign_in(ident, secret, SCOPE)
+    try:
+        refresh = sign_in(ident, secret, SCOPE)
+    except RuntimeError as e:
+        print(f"Not connected. {e}")
+        return 1
     client = client or httpx.Client(timeout=60)
     r = client.get(f"{API}/channels", params={"part": "snippet", "mine": "true"},
                    headers={"Authorization": f"Bearer {access_token(client, ident, secret, refresh)}"})

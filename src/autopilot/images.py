@@ -115,8 +115,9 @@ def search(query: str, cache_dir: Path, client: httpx.Client) -> list[dict]:
 def pick_image(
     records: list[dict], words: set[str], exclude: set[str], cache_dir: Path, client: httpx.Client,
     min_overlap: int = 1, describe: str = "", tall: bool | None = None, avoid: tuple = (),
+    fits=None,
 ) -> Clip | None:
-    """The best-matching photo not used yet.
+    """The best-matching photo not used yet; with `fits`, only among photos whose words it accepts.
 
     The file's title counts most (a description may mention a place the photo does not show), so a photo
     must share a word with what is shown in its title, or min_overlap + 1 words in its description.
@@ -137,7 +138,7 @@ def pick_image(
 
     fresh = [
         r for r in records
-        if r["key"] not in exclude and (score(r)[0] >= min_overlap or score(r)[1] >= min_overlap + 1)
+        if r["key"] not in exclude and (fits is None or fits(r["words"])) and (score(r)[0] >= min_overlap or score(r)[1] >= min_overlap + 1)
     ]
     ranked = sorted(fresh, key=lambda r: score(r), reverse=True)
     if describe and ranked:

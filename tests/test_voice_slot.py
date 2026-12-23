@@ -105,6 +105,31 @@ def test_a_mismatched_recording_is_made_once_more_then_the_next_model_takes_it(t
     assert a.calls == 2 and b.calls == 1 and out.engine == "model-b"
 
 
+def test_words_the_voice_made_up_are_noticed_even_in_a_long_recording():
+    script = [f"Sentence number {n} says something about gravity and light today." for n in range(40)]
+    heard = [Word(w, i * 0.3, i * 0.3 + 0.3) for i, w in enumerate(" ".join(script).split())]
+    made_up = "Would you rather be torn apart atom by atom or watch the whole universe vanish".split()
+    spoilt = align_words(script, heard[:200] + [Word(w, 0, 0) for w in made_up] + heard[200:])
+    assert spoilt.ratio > 0.95 and "torn apart" in spoilt.extra  # the ratio alone lets it through
+    assert align_words(script, heard).extra == ""
+    number = align_words(["The value is 10^-25 metres wide."], [Word(w, 0, 0) for w in "The value is 10 to the negative 25 metres wide".split()])
+    assert number.extra == ""
+
+
+def test_a_recording_with_made_up_words_is_made_again(tmp_path):
+    good, takes = fake_align(), []
+
+    def align(path, sentences):
+        a = good(path, sentences)
+        takes.append(path)
+        a.extra = "would you rather" if len(takes) == 1 else ""
+        return a
+
+    a, cache = FakeTTS("model-a"), tmp_path / "cache"
+    out = VoiceSlot([a], None, align=align).voice_script(TEXTS, tmp_path, cache)
+    assert a.calls == 2 and out.engine == "model-a" and len(list(cache.glob("*.wav"))) == 1
+
+
 def test_whole_video_goes_to_kokoro_when_gemini_cannot_finish_it(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTOPILOT_ALLOW_KOKORO", "1")
     class Flaky(FakeTTS):  # the first chunk works, the second never does

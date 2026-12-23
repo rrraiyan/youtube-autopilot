@@ -72,7 +72,8 @@ async function state(env: Env): Promise<Response> {
     ),
     db.prepare("SELECT id FROM comments"),
     db.prepare("SELECT COUNT(*) AS n FROM comments WHERE posted_at LIKE ?").bind(`${today}%`),
-    db.prepare("SELECT * FROM decisions ORDER BY id DESC LIMIT 50"),
+    // only the explainers' own: the engine learns its video rules from these, and decisions on show episodes would crowd them out
+    db.prepare("SELECT * FROM decisions WHERE kind IN ('video','topic','reply') ORDER BY id DESC LIMIT 50"),
   ]);
   return json({
     settings,

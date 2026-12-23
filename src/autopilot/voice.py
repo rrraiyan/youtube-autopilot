@@ -537,13 +537,15 @@ class VoiceSlot:
                 missing = missing_sentences(alignment, lines)
             else:
                 alignment, missing = estimated_alignment(path, lines), []
-            matches = alignment.ratio >= MIN_RATIO
+            matches = alignment.ratio >= MIN_RATIO and not alignment.extra
             if matches and (not missing or (last_resort and attempt == 1)):
-                if saved is not None and not saved.exists() and not missing:
+                if saved is not None and (attempt or not saved.exists()) and not missing:  # a new take replaces a bad saved one
                     cache.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(path, saved)
                 return path, alignment, missing
-            if matches:
+            if alignment.extra:
+                print(f"Voice {v.engine}: it spoke words that are not in the script: {alignment.extra[:120]!r}")
+            elif matches:
                 print(f"Voice {v.engine}: {len(missing)} sentence(s) missing or cut short in the recording")
             else:
                 print(f"Voice {v.engine}: the words heard match the script only {alignment.ratio:.0%}")

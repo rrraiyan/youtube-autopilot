@@ -343,6 +343,21 @@ def _picture_rows(picks: list[_Pick], file: str, offset: float = 0.0) -> list[di
     } for p in sorted(picks, key=lambda p: p.shot.start)]
 
 
+def _tags_fit(tags: set[str], words: set[str], names: set[str]) -> bool:
+    strong = words - WEAK
+    if not names <= tags:
+        return False
+    return len(tags & strong) >= min(2, len(strong)) if strong else bool(tags & words)
+
+
+def _by_name(description: str) -> str:
+    """The proper name in a picture description, as its own search: "Chandra X-ray Observatory control room" -> "Chandra X-ray
+    Observatory". Photo archives want every word of a search in the file's text, so the whole description often finds nothing.
+    "" when there is no name to go by."""
+    kept = [w for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", description) if w[0].isupper() or w[0].isdigit()]
+    return " ".join(kept) if any(len(w) > 3 and w[0].isupper() for w in kept) else ""
+
+
 class _Footage:
     """Chooses a clip for every shot so the pictures follow what is being said.
 
@@ -401,10 +416,7 @@ class _Footage:
     def _fits(clip: Clip, words: set[str], names: set[str]) -> bool:
         """A picture fits when it has every name in the description and shares two of its strong words
         (one when there is only one), so a single common word like "river" no longer pulls in London."""
-        strong = words - WEAK
-        if not names <= clip.tags:
-            return False
-        return len(clip.tags & strong) >= min(2, len(strong)) if strong else bool(clip.tags & words)
+        return _tags_fit(clip.tags, words, names)
 
     def _reuse(self, words: set[str], length: float, names: set[str], pool: list[Clip] | None = None) -> tuple[Clip | None, int]:
         best, score, best_shape = None, 0, 2
@@ -431,6 +443,11 @@ class _Footage:
         extra = {"tall": True} if self.vertical and finder is None and _accepts_tall(search) else {}
         if finder is None and avoid and _accepts(search, "avoid"):
             extra["avoid"] = avoid
+        if finder is None and _accepts(search, "fits"):
+            # each source offers only what may be used: a near miss from the first source used to end the search there
+            extra["fits"] = lambda tags: _tags_fit(tags, words, names)
+        if finder is None and names and _accepts(search, "by_name"):
+            extra["by_name"] = _by_name(query)
         clip = search(query, (words - WEAK) or words, self.used if used is None else used, **extra)
         if clip is not None and finder is None and not self._fits(clip, words, names):
             return None  # the best the site had is about something else: better a map, AI picture or card
@@ -1397,6 +1414,7 @@ def render_package(
 
     # 4. Vertical videos: standalone reels when the script has them, else Shorts cut out of the long video
     clips, fallbacks, reel_meta, voice_info = footage.credited(), dict(footage.fallbacks), None, narrated.info()
+    long_repeats = fallbacks["reused"] + fallbacks["any_earlier"]
     waiting = time.monotonic()
     made = branch.result() if branch else None
     if pool:
@@ -1458,7 +1476,8 @@ def render_package(
         issues.append(Issue("media", f"{cards} shot(s) are plain cards: no fitting picture was left"))
     fell_back = fallbacks["reused"] + fallbacks["any_earlier"]
     if fell_back > MAX_FALLBACKS:
-        issues.append(Issue("media", f"{fell_back} shots fell back to a picture from the topic bank (at most {MAX_FALLBACKS} is fine): the searches found too few fitting pictures"))
+        issues.append(Issue("media", f"{fell_back} shots fell back to a picture shown again or from the topic bank ({long_repeats} in the long video, "
+                                     f"{fell_back - long_repeats} in the reels; at most {MAX_FALLBACKS} in all is fine): the searches found too few fitting pictures"))
     extra = {"reels": reel_meta}
     if judge is not None:
         print(judge.line())

@@ -270,8 +270,10 @@ def pexels_candidates(
 def pick_clip(
     candidates: list[Candidate], words: set[str], exclude: set[str], cache_dir: Path, client: httpx.Client,
     min_seconds: float = 5, min_overlap: int = 0, describe: str = "", tall: bool | None = None, avoid: tuple = (),
+    fits=None,
 ) -> Clip | None:
-    """Best-matching clip not used yet in this video: most shared words, then search order.
+    """Best-matching clip not used yet in this video: most shared words, then search order. With `fits`, only among clips whose
+    tags it accepts.
 
     With min_overlap, a clip must share at least that many words with what is being said, so an
     unrelated clip is never chosen just because the search returned it.
@@ -288,7 +290,7 @@ def pick_clip(
     words = _words(" ".join(words))
     fresh = [
         c for c in candidates
-        if c.key not in exclude and c.seconds >= min_seconds and len(c.tags & words) >= min_overlap
+        if c.key not in exclude and c.seconds >= min_seconds and len(c.tags & words) >= min_overlap and (fits is None or fits(c.tags))
     ]
     ranked = sorted(fresh, key=lambda c: -len(c.tags & words))  # stable: ties keep the site's order
     if describe and ranked:

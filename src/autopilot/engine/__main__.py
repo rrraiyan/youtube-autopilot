@@ -10,7 +10,7 @@ from autopilot.engine.comments import auth, run_comments
 from autopilot.engine.learn import learn
 from autopilot.engine.make import make
 from autopilot.engine.trends import scan
-from autopilot.llm import GeminiLLM
+from autopilot.llm import DEFAULT_CHEAP, GeminiLLM, TryEach, _names
 
 JOBS = ("trends", "comments", "make", "learn", "auth")
 NEEDS_AI = ("trends", "comments", "learn")
@@ -48,7 +48,8 @@ def main(argv: list[str] | None = None) -> int:
         api = Api(env["DASHBOARD_URL"], env["ENGINE_TOKEN"], client)
         if job == "make":  # the video maker is a separate process and reads GEMINI_API_KEY itself
             return run_job(job, api, lambda: make(api, env, topic_id))
-        llm = GeminiLLM(env["GEMINI_API_KEY"], env.get("GEMINI_MODEL", "gemini-flash-lite-latest"))
+        # one busy model must not cost the day's trends and comments: the next one answers instead
+        llm = TryEach([GeminiLLM(env["GEMINI_API_KEY"], m) for m in _names(env, "GEMINI_CHEAP_MODELS", DEFAULT_CHEAP, "GEMINI_MODEL")])
         if job == "trends":
             return run_job(job, api, lambda: scan(api, llm, client, env, date.today()))
         if job == "comments":

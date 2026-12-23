@@ -5,7 +5,7 @@ import { Env, decide, getSettings, now } from "./db";
 import { budgetHtml, EpisodeRow, pcBanner, pcStatus, runCard, STATUS_WORDS, steps } from "./episodes";
 import { dispatch } from "./github";
 import { attentionCards, esc } from "./pages";
-import { todayPosts } from "./posts";
+import { todayPosts, when } from "./posts";
 import { CSP, FOOT, libraryTabs, masthead, THEME_CSS } from "./theme";
 
 const page = (title: string, path: string, body: string, msg = "", status = 200) =>
@@ -105,7 +105,7 @@ async function needsYou(env: Env, msg: string): Promise<Response> {
   const [mine, running, making, ideas] = await env.DB.batch([
     env.DB.prepare("SELECT e.*, (SELECT COUNT(*) FROM shorts s WHERE s.episode = e.id AND s.status = 'awaiting_approval') AS shorts_waiting FROM episodes e WHERE status IN ('awaiting_approval','stopped','failed') OR (status IN ('approved','rejected') AND EXISTS (SELECT 1 FROM shorts s WHERE s.episode = e.id AND s.status = 'awaiting_approval')) ORDER BY CASE status WHEN 'awaiting_approval' THEN 0 ELSE 1 END, updated_at DESC"),
     env.DB.prepare("SELECT * FROM episodes WHERE status IN ('queued','running','waiting') ORDER BY updated_at DESC"),
-    env.DB.prepare("SELECT id, title FROM topics WHERE status = 'making' ORDER BY id DESC"),
+    env.DB.prepare("SELECT t.title, v.id AS video, v.updated_at, CASE WHEN json_valid(v.metadata) THEN json_extract(v.metadata, '$.progress') END AS progress FROM topics t LEFT JOIN videos v ON v.id = (SELECT MAX(id) FROM videos WHERE topic_id = t.id AND status = 'making') WHERE t.status = 'making' ORDER BY t.id DESC"),
     env.DB.prepare("SELECT s.slug, s.name, COUNT(i.id) AS n FROM shows s JOIN show_ideas i ON i.show = s.slug AND i.status = 'new' GROUP BY s.slug"),
   ]);
   const pc = await pcStatus(env);
@@ -116,7 +116,7 @@ async function needsYou(env: Env, msg: string): Promise<Response> {
   const quiet = explainer.includes("Nothing needs you right now.");
   const ideaLine = (ideas.results as any[]).map((r) => `<a class="pill" href="/projects/${esc(r.slug)}">${esc(r.name)}: ${r.n} new idea${r.n === 1 ? "" : "s"}</a>`).join("");
   const progress = (running.results as unknown as EpisodeRow[]).map((e) => runCard(e, pc.online)).join("")
-    + (making.results as any[]).map((t) => `<div class="card"><b>${esc(t.title)}</b> <span class="chip running">Explainer being made</span></div>`).join("");
+    + (making.results as any[]).map((t) => `<div class="card">${t.video ? `<a href="/videos/${t.video}"><b>${esc(t.title)}</b></a>` : `<b>${esc(t.title)}</b>`} <span class="chip running">Explainer being made</span>${t.progress ? `<br><small class="muted">${esc(t.progress)} · since ${esc(when(t.updated_at))}</small>` : ""}</div>`).join("");
   const section = (title: string, body: string, empty: string) => `<h2>${title}</h2>${body || `<p class="muted center">${empty}</p>`}`;
   return page("Today", "/", pcBanner(pc)
     + section("To approve", approve, "Nothing waiting for approval.")

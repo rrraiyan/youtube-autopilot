@@ -87,6 +87,8 @@ interface FileEntry {
 }
 
 const videoTitle = (v: VideoRow): string => String(jsonOr<any>(v.metadata, {}).title || v.slug || `Video ${v.id}`);
+/** A finished long video, Short or reel that is still in storage, so it can be watched here. */
+const watchable = (f: FileEntry): boolean => Boolean(f.key) && /\.(mp4|webm|mov)$/i.test(f.file);
 const issueList = (s: string): string =>
   jsonOr<any[]>(s, [])
     .map((i) => `<li class="bad">${esc(i?.check)}: ${esc(i?.detail)}</li>`)
@@ -194,11 +196,14 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
   const files = jsonOr<FileEntry[]>(v.files, []);
   const tags = Array.isArray(meta.tags) ? meta.tags.join(", ") : "";
   let body = `<p>Status: <b>${esc(v.status)}</b>${v.note ? `<br>Note: ${esc(v.note)}` : ""}</p>`;
+  if (meta.progress) body += `<p>${v.status === "making" ? "Now" : "Stopped during"}: ${esc(meta.progress)}</p>`;
   if (v.issues !== "[]") body += `<h2>Issues</h2><ul>${issueList(v.issues)}</ul>`;
+  const notes = [...(Array.isArray(meta.qa) ? meta.qa : []).filter((q: any) => q?.check !== "qa:info"), ...(Array.isArray(meta.degraded) ? meta.degraded : [])];
+  if (notes.length) body += `<h2>Quality notes</h2><ul>${notes.map((q: any) => `<li>${esc(q?.detail)}</li>`).join("")}</ul>`;
 
   let players = "";
   for (const f of files) {
-    if (!f.key || f.role === "metadata" || f.role === "script" || !/\.(mp4|webm|mov)$/i.test(f.file)) continue;
+    if (!watchable(f)) continue;
     const link = await signedUrl(env, f.key);
     if (link) players += `<p>${esc(f.role)}: ${esc(f.file)}<br><video controls preload="metadata" src="${esc(link)}"></video></p>`;
   }
@@ -213,6 +218,7 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
 <button>Save changes</button></form>`;
   }
   if (v.status === "awaiting_approval") body += button(`/videos/${id}/approve`, "Approve");
+  if (v.status === "needs_attention" && files.some(watchable)) body += button(`/videos/${id}/approve`, "Approve anyway");
   if (open) {
     body += `<form method="post" action="/videos/${id}/reject"><label>Why reject? (required)<input type="text" name="note"></label><button>Reject and delete files</button></form>`;
   }
@@ -257,9 +263,11 @@ async function videoAction(env: Env, id: number, action: string, f: FormData): P
   const stamp = now();
   const ref = String(id);
   if (action === "approve") {
-    if (v.status !== "awaiting_approval") return redirect(back, "This video is not waiting for approval.");
+    const anyway = v.status === "needs_attention" && jsonOr<FileEntry[]>(v.files, []).some(watchable);
+    if (v.status !== "awaiting_approval" && !anyway) return redirect(back, "This video is not waiting for approval.");
     await env.DB.prepare("UPDATE videos SET status = 'approved', updated_at = ? WHERE id = ?").bind(stamp, id).run();
-    await decide(env, "video", ref, "approve");
+    if (anyway) await env.DB.prepare("UPDATE topics SET status = 'made' WHERE id = ? AND status = 'failed'").bind(v.topic_id).run();
+    await decide(env, "video", ref, "approve", "", "", anyway ? "approved with issues" : "");
     return redirect(back, "Approved. It is ready to upload.");
   }
   if (action === "reject") {

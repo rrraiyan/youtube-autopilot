@@ -1,9 +1,13 @@
 import json
+import os
+import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 from autopilot.engine.api import Api
@@ -12,6 +16,7 @@ from autopilot.package import slugify
 MAX_ATTEMPTS = 3
 MAX_AI_CALLS = 12
 CALLS_PER_ATTEMPT = 6  # assumed when a run left no metadata.json to count from
+STEP = re.compile(r"== \d\d:\d\d:\d\d \(\+ *[\d.]+ min\) (.+)")  # as printed by calllog.step
 S3_KEYS = ("S3_ENDPOINT", "S3_BUCKET", "S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY")
 
 
@@ -33,7 +38,32 @@ def _read(path: Path):
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
-def run_maker(topic: dict, notes_file: Path, out: Path, run=subprocess.run) -> tuple[Path | None, int, list[dict]]:
+@contextmanager
+def _output(report: Callable[[str], None]):
+    """A pipe for the video maker's output: every line is still printed, and the name of each step goes to `report`."""
+    r, w = os.pipe()
+
+    def read() -> None:
+        with open(r, encoding="utf-8", errors="replace") as lines:
+            for line in lines:
+                print(line, end="", flush=True)
+                step = STEP.match(line)
+                if step:
+                    try:
+                        report(step[1])
+                    except Exception as e:  # progress is a nicety: a dashboard that is down must not stop the video
+                        print(f"Could not report the step: {type(e).__name__}")
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    try:
+        with open(w, "w", encoding="utf-8") as pipe:
+            yield pipe
+    finally:
+        reader.join()  # so a late step never overwrites the finished video's details
+
+
+def run_maker(topic: dict, notes_file: Path, out: Path, run=subprocess.run, report=lambda step: None) -> tuple[Path | None, int, list[dict]]:
     # shortcut: the learned notes travel inside the topic dict (key "learned_notes"), because the signature has no other way in
     notes_file.write_text(f"{topic.get('learned_notes', '')}\n\n{topic.get('note', '')}".strip() + "\n", encoding="utf-8")
     urls = [line.strip() for line in topic.get("detail", "").splitlines() if line.strip().startswith("http")]
@@ -46,7 +76,8 @@ def run_maker(topic: dict, notes_file: Path, out: Path, run=subprocess.run) -> t
     for attempt in range(1, MAX_ATTEMPTS + 1):
         for name in ("metadata.json", "issues.json"):  # never mistake a previous attempt's files for this one's
             (package / name).unlink(missing_ok=True)
-        code = run(cmd, check=False).returncode
+        with _output(report) as pipe:
+            code = run(cmd, check=False, stdout=pipe).returncode
         metadata, issues = _read(package / "metadata.json"), _read(package / "issues.json")
         used = metadata["llm_calls"] if metadata else CALLS_PER_ATTEMPT
         calls += used
@@ -102,7 +133,8 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out"
             package, calls, issues = run_maker(
-                {**topic, "learned_notes": state["settings"].get("learned_notes", "")}, Path(tmp) / "notes.txt", out, run
+                {**topic, "learned_notes": state["settings"].get("learned_notes", "")}, Path(tmp) / "notes.txt", out, run,
+                lambda step: api.update_video(video, metadata={"title": topic["title"], "progress": step}),
             )
             metadata = _read(package / "metadata.json") if package else None
             script = _read(package / "script.json") if package else None

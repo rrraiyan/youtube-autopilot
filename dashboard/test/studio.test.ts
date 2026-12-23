@@ -69,6 +69,16 @@ describe("Needs you and Library", () => {
     expect(html.indexOf("T-bb")).toBeGreaterThan(html.indexOf("Running now"));
   });
 
+  it("Today: an explainer being made shows its step and links to its page", async () => {
+    const t = await env.DB.prepare("INSERT INTO topics (profile, title, source, status, created_at) VALUES ('science', 'Black holes', 'manual', 'making', 'x')").run();
+    const v = await env.DB.prepare("INSERT INTO videos (topic_id, profile, metadata, created_at, updated_at) VALUES (?, 'science', ?, 'x', '2026-12-23T14:05:00.000Z')")
+      .bind(t.meta.last_row_id, JSON.stringify({ progress: "Long video: voicing 80 sentences" })).run();
+    const html = await get("/");
+    expect(html).toContain(`href="/videos/${v.meta.last_row_id}"`);
+    expect(html).toContain("Long video: voicing 80 sentences");
+    expect(html).toContain("20:05"); // Dhaka time
+  });
+
   it("library lists both shows", async () => {
     await ep("a", "approved");
     await env.DB.prepare("INSERT INTO videos (topic_id, profile, slug, status, metadata, created_at, updated_at) VALUES (1, 'geography', 'slug', 'published', ?, 'x', 'y')").bind(JSON.stringify({ title: "Rivers" })).run();

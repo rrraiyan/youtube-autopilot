@@ -112,10 +112,10 @@ async function setTopic(env: Env, id: number, body: any): Promise<Response> {
   return res.meta.changes ? json({ ok: true }) : json({ error: "not found" }, 404);
 }
 
-/** Marks videos stuck in `making` and runs stuck in `started` for over 2 hours as failed. */
+/** Marks videos stuck in `making` and runs stuck in `started` as failed, after longer than GitHub lets a job run (5 hours). */
 async function sweepStuck(env: Env): Promise<void> {
   const stamp = now();
-  const cutoff = new Date(Date.now() - 2 * 3600_000).toISOString();
+  const cutoff = new Date(Date.now() - 5.5 * 3600_000).toISOString();
   const stuck = await env.DB.prepare("SELECT id, topic_id, issues FROM videos WHERE status = 'making' AND updated_at < ?")
     .bind(cutoff)
     .all<{ id: number; topic_id: number; issues: string }>();

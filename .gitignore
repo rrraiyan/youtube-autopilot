@@ -6,3 +6,4 @@ __pycache__/
 music/
 test-videos/
 .pytest-tmp/
+.youtube/

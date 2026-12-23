@@ -100,6 +100,7 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET name=excluded.name, genre=excluded.genre, language=excluded.language,
     premise=excluded.premise, characters=excluded.characters, look=excluded.look, status=excluded.status, detail=excluded.detail, updated_at=excluded.updated_at`)
     .bind(row.slug, row.name, row.genre, row.language, row.premise, row.characters, row.look, row.status, row.detail, row.created_by, row.created_at, row.updated_at).run();
+  if (!old) await env.DB.prepare("UPDATE shows SET slots = ? WHERE slug = ?").bind(DEFAULT_SLOTS, slug).run();
   if (wantIdeas) await env.DB.prepare("UPDATE shows SET ideas_wanted = 1 WHERE slug = ?").bind(slug).run();
   return json({ ok: true });
 }
@@ -291,7 +292,7 @@ async function settingsPage(env: Env, slug: string, msg: string): Promise<Respon
     ${series ? `<label>Look (every new picture is painted in this style)<textarea name="look" rows="3" maxlength="300">${esc(s.look)}</textarea></label>
     <label>Language<select name="language"><option value="bangla"${s.language === "bangla" ? " selected" : ""}>Bangla</option><option value="english"${s.language === "english" ? " selected" : ""}>English</option></select></label>` : ""}
     <label>YouTube channel (its name or @handle; connecting it comes with posting)<input type="text" name="youtube" maxlength="100" value="${esc(s.youtube ?? "")}" placeholder="@yourchannel"></label>
-    <h2>Posting times (Dhaka)</h2><p class="muted">Approved videos fill these slots in order. Leave a row on (none) to remove it.</p>${rows}
+    <h2>Posting times (Dhaka)</h2><p class="muted">${series ? "Approved videos fill these slots in order. Leave a row on (none) to remove it." : "Explainers are still uploaded by hand, so these times are only a plan: nothing is posted from them yet."}</p>${rows}
     <button class="big">Save</button></form><p class="center"><a href="/projects/${esc(s.slug)}">Back to the project</a></p>`, msg);
 }
 
@@ -306,8 +307,10 @@ async function saveSettings(request: Request, env: Env, slug: string): Promise<R
   const look = series ? get("look", 300) || s.look : s.look;
   const language = series ? (get("language", 10) === "english" ? "english" : "bangla") : s.language;
   const slots = parseSlots(JSON.stringify(Array.from({ length: SLOT_ROWS }, (_, i) => ({ days: get(`days${i}`, 10), time: get(`time${i}`, 5), type: get(`type${i}`, 10) }))));
+  const half = Array.from({ length: SLOT_ROWS }, (_, i) => i).filter((i) => !!get(`days${i}`, 10) !== !!get(`time${i}`, 5)).map((i) => i + 1);
+  const note = half.length ? ` Posting row ${half.join(" and ")} was left out: it needs both a day and a time.` : "";
   const dirty = series && (name !== s.name || look !== s.look || language !== s.language) ? 1 : (s.settings_dirty ?? 0);
   await env.DB.prepare("UPDATE shows SET name = ?, look = ?, language = ?, youtube = ?, slots = ?, settings_dirty = ?, updated_at = ? WHERE slug = ?")
     .bind(name, look, language, get("youtube", 100), JSON.stringify(slots), dirty, now(), slug).run();
-  return redirect(`/projects/${slug}`, dirty && series ? "Saved. The PC updates the show folder within a minute; new pictures use the new look." : "Saved.");
+  return redirect(`/projects/${slug}`, `${dirty && series ? "Saved. The PC updates the show folder within a minute; new pictures use the new look." : "Saved."}${note}`);
 }

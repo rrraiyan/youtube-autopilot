@@ -1,0 +1,84 @@
+name: Shows engine test (temporary)
+on:
+  push:
+    branches: [claude/project-thread-ya3si9]
+permissions:
+  contents: read
+jobs:
+  look-and-store:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+      S3_BUCKET: ${{ secrets.S3_BUCKET }}
+      S3_REGION: ${{ secrets.S3_REGION }}
+      S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+      S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read-only look at the dashboard
+        env:
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          DASHBOARD_ENGINE_TOKEN: ${{ secrets.ENGINE_TOKEN }}
+        run: PYTHONPATH=src python3 -m autopilot.sitcom.cloud check
+      - name: A folder survives the trip to the storage and back
+        run: |
+          cat > /tmp/t.py <<'PY'
+          import os, subprocess
+          from pathlib import Path
+          from autopilot.sitcom.cloud import Storage
+          s, key = Storage(), "shows/out/storage-test-" + os.environ["GITHUB_RUN_ID"]
+          a, b = Path("/tmp/a"), Path("/tmp/b")
+          (a / "voices").mkdir(parents=True)
+          (a / "voices/00_x.wav").write_bytes(os.urandom(3_000_000)); (a / "episode.json").write_text("old"); (a / ".running").write_text("1")
+          (a / "short 1.part.mp4").write_text("half")
+          try:
+              s.save(a, key); (a / "episode.json").write_text("new"); s.save(a, key)
+              b.mkdir(); (b / "episode.json").write_text("mine")  # a newer local file must be replaced
+              s.fetch(key, b)
+              print("RESULT same voice:", (b / "voices/00_x.wav").read_bytes() == (a / "voices/00_x.wav").read_bytes(),
+                    "text:", (b / "episode.json").read_text(), "files:", sorted(p.name for p in b.rglob("*") if p.is_file()))
+          finally:
+              s._aws("rm", s._url(key + "/"), "--recursive")
+          s.fetch(key, Path("/tmp/c")); print("RESULT left behind:", len(list(Path("/tmp/c").rglob("*"))))
+          PY
+          PYTHONPATH=src python3 /tmp/t.py
+      - name: How full the storage is
+        run: |
+          export AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$S3_SECRET_ACCESS_KEY" AWS_DEFAULT_REGION="$S3_REGION"
+          aws s3 ls "s3://$S3_BUCKET" --recursive --summarize --endpoint-url "$S3_ENDPOINT" | grep -E 'Total (Objects|Size)' | sed 's/^/RESULT/' || echo "RESULT empty or not listable"
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install what the real job installs
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core
+          npm install -g @anthropic-ai/claude-code && echo "RESULT claude $(claude --version)"
+          uv sync
+      - name: Draw all of episode 1 with stand-in voices
+        run: |
+          cat > /tmp/v.py <<'PY'
+          import json, math, struct, wave
+          from pathlib import Path
+          from autopilot.sitcom import animate
+          ep = json.loads(Path("series/bangla-comedy/episodes/ep01.json").read_text()); cast = json.loads(Path("series/bangla-comedy/cast.json").read_text())
+          Path("/tmp/voices").mkdir()
+          for ln in animate.load_lines(ep, cast):
+              n = int(24000 * max(1.0, 0.4 * len(ln.text.split())))
+              with wave.open(f"/tmp/voices/{ln.n:02d}_x.wav", "wb") as w:
+                  w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)
+                  w.writeframes(b"".join(struct.pack("<h", int(6000 * math.sin(i / 20) * abs(math.sin(i / 3000)))) for i in range(n)))
+          PY
+          uv run python /tmp/v.py
+          start=$(date +%s)
+          uv run python -m autopilot.sitcom.animate --episode series/bangla-comedy/episodes/ep01.json --cast series/bangla-comedy/cast.json --places series/bangla-comedy/places --voices /tmp/voices --out /tmp/out --only episode > /tmp/log.txt 2>&1 || { tail -5 /tmp/log.txt; exit 1; }
+          echo "RESULT drawn in $(( $(date +%s) - start )) s, video length $(ffprobe -v error -show_entries format=duration -of csv=p=0 /tmp/out/episode.mp4) s, size $(stat -c %s /tmp/out/episode.mp4)"
+          mkdir /tmp/pics; ffmpeg -v error -i /tmp/out/episode.mp4 -vf "fps=1/15,scale=640:-1,tile=3x3" -frames:v 1 /tmp/pics/sheet.jpg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: contact-sheet
+          path: /tmp/pics/sheet.jpg
+          retention-days: 1

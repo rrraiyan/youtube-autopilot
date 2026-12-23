@@ -138,6 +138,18 @@ class Runner:
         self.log("paint: gave up")
         return False
 
+    def shorts_step(self) -> str:
+        """3 to 5 Shorts from the finished episode. Their failure never holds the episode back."""
+        self.log("shorts: picking the best moments and drawing them")
+        for attempt in (1, 2):
+            code, _ = self.run(["autopilot.sitcom.shorts", "--episode", str(self.ready), "--show", str(self.show_dir),
+                                "--voices", str(self.voices), "--out", str(self.out)])
+            if code == 0:
+                return "its Shorts are ready too"
+            if attempt == 1:
+                self._sleep(300)
+        return "its Shorts could not be finished (see the log)"
+
     def main(self) -> int:
         from autopilot import alive
         self.out.mkdir(parents=True, exist_ok=True)
@@ -157,12 +169,13 @@ class Runner:
             return 1
         code, _ = self.run(["autopilot.sitcom.animate", "--episode", str(self.ready), "--cast", self.cast_path,
                             "--places", str(self.show_dir / "places"), "--voices", str(self.voices),
-                            "--out", str(self.out)])
+                            "--out", str(self.out), "--only", "episode"])
         if code != 0:
             self.log("render: FAILED, see the lines above")
             return 1
+        shorts = self.shorts_step()
         (self.out / "DONE").write_text(datetime.now().isoformat(), encoding="utf-8")
-        self.log(f"render: episode.mp4 and the reels are ready in {self.out}")
+        self.log(f"render: the episode is ready in {self.out}; {shorts}")
         return 0
 
 

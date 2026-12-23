@@ -24,6 +24,8 @@ import httpx
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
+from autopilot import usage
+
 MODEL = "@cf/black-forest-labs/flux-2-klein-4b"
 URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/" + MODEL
 BACKDROP = "plain flat light-grey studio background, nothing else in the picture"
@@ -56,6 +58,7 @@ class Painter:
         if not (self.account and self.token):
             raise PaintError("CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_AI_TOKEN are not set")
         files = {f"input_image_{i}": (f"ref{i}.jpg", b, "image/jpeg") for i, b in enumerate(refs)}
+        usage.count("pictures")
         r = self._post(URL.format(account=self.account), headers={"Authorization": f"Bearer {self.token}"},
                        data={"prompt": prompt[:2000], "width": str(width), "height": str(height), "seed": str(seed)},
                        files=files or None)

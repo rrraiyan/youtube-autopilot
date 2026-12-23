@@ -22,6 +22,8 @@ IDEAS ALREADY OFFERED (do not repeat them; the team set aside the ones marked di
 
 Pitch the next {count} episodes. Each one must:
 - follow on from the story so far (continuity, running threads, what the lead wants), and act on the team's comments;
+- where YouTube results are given, lean towards the characters and situations people kept watching (the share watched counts more
+  than views), without repeating an episode;
 - be makeable: only the cast in the bible plus at most one new minor character, 1 to 3 places;
 - be different from the others in this list (a different situation and a different character in the spotlight).
 Answer as JSON only: {{"ideas": [{{"title": "<short title>", "pitch": "<2 or 3 plain English sentences: the situation,
@@ -44,6 +46,8 @@ def describe(episodes: list[dict]) -> str:
     lines = []
     for i, e in enumerate(episodes, 1):
         lines.append(f"{i}. {e.get('title') or '(untitled)'} [{e.get('status', '')}]: {str(e.get('brief', ''))[:500]}")
+        if e.get("results"):
+            lines.append(f"   - on YouTube: {str(e['results'])[:600]}")
         lines += [f"   - comment from {c.get('author', '?')}: {str(c.get('text', ''))[:400]}" for c in e.get("comments", [])]
     return "\n".join(lines) or "(none yet: this will be the first episode)"
 

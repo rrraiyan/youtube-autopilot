@@ -243,7 +243,7 @@ def run_comments(api: Api, llm: LLM, client: httpx.Client, env: Mapping[str, str
     return "; ".join(detail)
 
 
-def auth(client_id: str, client_secret: str) -> str:
+def auth(client_id: str, client_secret: str, scope: str = SCOPE) -> str:
     """One-time local sign-in: returns the refresh token. Run by hand; never in a job."""
     state = secrets.token_urlsafe(16)
     result: dict = {}
@@ -264,7 +264,7 @@ def auth(client_id: str, client_secret: str) -> str:
     server = HTTPServer(("127.0.0.1", 0), Handler)
     redirect = f"http://127.0.0.1:{server.server_port}"
     url = AUTH_URL + "?" + urlencode({
-        "client_id": client_id, "redirect_uri": redirect, "response_type": "code", "scope": SCOPE,
+        "client_id": client_id, "redirect_uri": redirect, "response_type": "code", "scope": scope,
         "access_type": "offline", "prompt": "consent", "state": state,
     })
     print("Opening the Google sign-in page. If it does not open, copy this address into a browser:")

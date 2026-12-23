@@ -104,3 +104,12 @@ def karaoke_ass(sentences: list[Spoken], start: float, end: float, vertical: boo
             )
             lines.append(f"Dialogue: 0,{_time(a - start)},{_time(b - start)},Karaoke,,0,0,0,,{text}")
     return "\n".join(lines) + "\n"
+
+
+def with_headline(ass: str, text: str, seconds: float) -> str:
+    """The same captions plus a Short's hook in a box at the top for the first seconds, above the faces. Drawn as a caption,
+    not with drawtext, because only the caption renderer joins Bangla conjuncts such as "ম্ম"."""
+    name, _ = font(text)
+    style = f"Style: Headline,{name},84,{WHITE},{WHITE},&H001C32B8,&H001C32B8,-1,0,0,0,100,100,0,0,3,16,0,8,90,90,100,1"
+    ass = ass.replace("\n\n[Events]", f"\n{style}\n\n[Events]", 1)
+    return f"{ass}Dialogue: 1,{_time(0)},{_time(seconds)},Headline,,0,0,0,,{_clean(text)}\n"

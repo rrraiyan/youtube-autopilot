@@ -252,8 +252,9 @@ class Animator:
         return im.resize((w, h), Image.BILINEAR, box=(x0, y0, x0 + cw, y0 + ch))
 
 
-def render(anim: Animator, audio: Path, start: float, end: float, out: Path) -> None:
-    """Frames for [start, end) of the timeline, then the engine adds the matching audio and karaoke captions."""
+def render(anim: Animator, audio: Path, start: float, end: float, out: Path, headline: str = "", headline_for: float = 0) -> None:
+    """Frames for [start, end) of the timeline, then the engine adds the matching audio, karaoke captions and, for a Short,
+    its headline over the first seconds."""
     w, h = anim.size
     silent = out.with_suffix(".silent.mp4")
     enc = subprocess.Popen([ffmpeg_exe(), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(FPS),
@@ -268,6 +269,8 @@ def render(anim: Animator, audio: Path, start: float, end: float, out: Path) -> 
     enc.wait()
     said = [Spoken(section=0, text=ln.text, start=ln.start, end=ln.end) for ln in anim.lines if ln.end > start and ln.start < end]
     ass = captions.karaoke_ass(said, start, end, vertical=h > w)
+    if headline:
+        ass = captions.with_headline(ass, headline, headline_for)
     render_window(audio, start, end, [Shot(0, end - start, silent)], [], ass, out, vertical=h > w)
     silent.unlink(missing_ok=True)
 

@@ -11,6 +11,7 @@ from typing import Callable, Protocol
 
 import httpx
 
+from autopilot import usage
 from autopilot.align import MIN_RATIO, Alignment, SentenceTimes, Word, align_chunk, script_words, spread_words
 
 SAMPLE_RATE = 24000
@@ -120,6 +121,7 @@ class GeminiVoice:
         }
         for attempt in (0, 1):  # a busy or failing server (429, 5xx) gets one more try after a short wait
             try:
+                usage.count("voice")
                 r = (self._client or httpx).post(
                     GEMINI_URL.format(model=self.engine), headers={"x-goog-api-key": self._key}, json=body, timeout=self._timeout,
                 )
@@ -167,6 +169,7 @@ class GeminiVoice:
                 "response_format": {"type": "audio"}, "generation_config": {"speech_config": [{"voice": self.voice_name}]}}
         for attempt in (0, 1):
             try:
+                usage.count("voice")
                 r = (self._client or httpx).post(INTERACTIONS_URL, headers={"x-goog-api-key": self._key}, json=body,
                                                  timeout=self._timeout)
             except httpx.HTTPError as e:

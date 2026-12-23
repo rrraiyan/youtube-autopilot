@@ -47,6 +47,8 @@ def stage_of(msg: str) -> tuple[str | None, str | None]:
         if "stopping" in m or "gave up" in m:
             return "voices", "stopped"
         return "voices", "running"
+    if m.startswith("shorts:"):
+        return "render", "running"
     if m.startswith("render:"):
         return ("render", "failed") if "failed" in m else ("done", "awaiting_approval")
     return None, None
@@ -62,7 +64,7 @@ class Dashboard:
     def on(self) -> bool:
         return bool(self.url and self.token)
 
-    def _call(self, path: str, body: dict | None = None) -> dict | None:
+    def _call(self, path: str, body: dict | None = None, timeout: float = 15) -> dict | None:
         if not self.on:
             return None
         req = urllib.request.Request(f"{self.url}{path}", method="POST" if body is not None else "GET",
@@ -70,7 +72,7 @@ class Dashboard:
                                      headers={"Authorization": f"Bearer {self.token}", "content-type": "application/json",
                                               "User-Agent": "youtube-autopilot"})
         try:
-            with self._open(req, timeout=15) as r:
+            with self._open(req, timeout=timeout) as r:
                 return json.loads(r.read().decode("utf-8") or "{}")
         except Exception:  # the dashboard must never stop a run
             return None
@@ -306,16 +308,19 @@ def apply_settings(dash: "Dashboard", s: dict) -> bool:
     return True
 
 
+POST_EVERY = 5 * 60  # seconds between looks for videos to upload
 IDEAS_WAIT = 30 * 60  # one ideas run per show per half hour, however often the button is pressed
 
 
 def watch(dash: Dashboard, every: int = 60, sleep=time.sleep, start=subprocess.Popen, once: bool = False):
     """Starts each new show, new story and rerun asked for on the dashboard, in the background."""
+    from autopilot import usage
     try:
         sync_shows(dash)
     except Exception:  # a picture that fails to send must not stop the watcher
         pass
     asked: dict[str, float] = {}
+    posted = 0.0
     while True:
         for s in (dash._call("/api/shows") or {}).get("shows", []):
             slug = s.get("slug", "")
@@ -330,7 +335,12 @@ def watch(dash: Dashboard, every: int = 60, sleep=time.sleep, start=subprocess.P
                 dash._call(f"/api/shows/{s['slug']}", {"status": "building", "detail": "Picked up by the PC."})
                 start([sys.executable, "-m", "autopilot.sitcom.dashboard", "show", s["slug"]],
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        dash._call("/api/engine", {"detail": "watching"})
+        dash._call("/api/engine", {"detail": "watching", "usage": usage.today()})
+        if time.time() - posted > POST_EVERY and any(Path(".youtube").glob("*.json")):  # a channel is connected on this PC
+            posted = time.time()
+            Path("out").mkdir(exist_ok=True)
+            with Path("out", "youtube.log").open("a", encoding="utf-8") as log:
+                start([sys.executable, "-m", "autopilot.youtube", "post"], stdout=log, stderr=subprocess.STDOUT)
         episodes = dash.episodes()
         check_runs(dash, episodes, start)
         for e in episodes:

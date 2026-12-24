@@ -73,3 +73,10 @@ def fake_kit(monkeypatch):
     monkeypatch.setattr(cli, "build_models", lambda *a, **k: (fakes["llm"], fakes["writer"], []))
     monkeypatch.setattr(cli, "_make_judge", lambda *a, **k: fakes["judge_made"].append(1) or fakes["judge"])
     return fakes
+
+
+@pytest.fixture(autouse=True)
+def _count_nothing_real(tmp_path_factory, monkeypatch):
+    """Tests must not add to this PC's count of free requests."""
+    from autopilot import usage
+    monkeypatch.setattr(usage, "FOLDER", tmp_path_factory.mktemp("usage"))

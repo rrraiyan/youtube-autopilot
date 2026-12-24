@@ -59,9 +59,10 @@ def call_screen(office: Image.Image, person: Image.Image, self_view: Image.Image
     for i, colour in enumerate(((230, 60, 60) if muted else (90, 90, 100), (90, 90, 100), (220, 40, 40))):
         cx = w // 2 + (i - 1) * round(bar * 1.4)
         d.ellipse((cx - bar * 0.35, h - bar * 0.82, cx + bar * 0.35, h - bar * 0.18), fill=colour)
-    d.rounded_rectangle((round(w * 0.02), h - bar - round(h * 0.07), round(w * 0.02) + round(w * 0.16), h - bar - round(h * 0.015)),
-                        8, fill=(0, 0, 0, 150))
-    d.text((round(w * 0.03), h - bar - round(h * 0.062)), name, fill=(255, 255, 255), font=font(round(h * 0.035)))
+    label = font(round(min(w, h) * 0.04))
+    wide = max(round(w * 0.16), round(d.textlength(name, font=label)) + round(w * 0.02))  # the box fits the name in 9:16 too
+    d.rounded_rectangle((round(w * 0.02), h - bar - round(h * 0.07), round(w * 0.02) + wide, h - bar - round(h * 0.015)), 8, fill=(0, 0, 0, 150))
+    d.text((round(w * 0.03), h - bar - round(h * 0.0425)), name, fill=(255, 255, 255), font=label, anchor="lm")
     sv_w = round(min(w, h) * 0.32)
     sv = self_view.resize((sv_w, round(sv_w * 0.62)), Image.LANCZOS).convert("RGBA")
     x, y = w - sv.width - round(w * 0.02), round(h * 0.03)

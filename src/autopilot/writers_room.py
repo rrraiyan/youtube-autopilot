@@ -3,7 +3,7 @@
     python -m autopilot.writers_room write  --bible series/bangla-comedy/bible.md --brief "..." --out out/room
     python -m autopilot.writers_room judge  --bible series/bangla-comedy/bible.md --script my_script.json --out out/room
 
-`write` runs the whole loop with Gemini: draft, judge, rewrite from the notes, judge again (up to --rounds).
+`write` runs the whole loop (Claude by default, --backend gemini for Gemini): draft, judge, rewrite from the notes, judge again (up to --rounds).
 `judge` only runs the panel on a script written elsewhere, so scripts from different writers face the same judges.
 Every judge answers in JSON; a script passes when every judge says "pass" and none scores under PASS_SCORE.
 Scripts that touch religion or a group are never passed on their own: they are marked for the owner's sign-off.
@@ -51,6 +51,7 @@ Write ONE complete episode of {min_w} to {max_w} spoken words in total (2 to 3 m
 {schema}
 
 Craft rules:
+- One through-line: Tahsin wants one thing; every scene and joke pushes him closer or further; the ending pays it off.
 - The first line must hook in under 5 seconds: a strange claim, a conflict, or a question the viewer needs answered.
 - A clear setup, escalation, the absurd moment played straight, and a payoff that lands in the last 3 lines; the final line is the biggest laugh.
 - Every joke must come from character or situation. No puns for their own sake, no lecturing, no explaining the joke.
@@ -78,7 +79,9 @@ JUDGES = {
     "hook_plot": """You judge HOOK AND PLOT for a Bangla sitcom episode. Be demanding: most first drafts deserve 5 to 7.
 Check: does the first line hook within 5 seconds? Is there a clear setup, escalation and payoff? Is something planted
 and paid off? Does the ending land on the biggest laugh? Any contradictions, loose threads, or scenes that go nowhere?
-Do the reels each stand alone with their own hook?""",
+Do the reels each stand alone with their own hook? Is there ONE through-line (Tahsin wants one thing, and every scene
+pushes him closer or further, paid off at the end)? Mark down any scene or joke that jumps to a new topic without moving
+that goal: the episode must feel like one story, not a string of sketches.""",
     "humour": """You judge HUMOUR AND FRESHNESS for a Bangla sitcom episode. Be demanding: most first drafts deserve 5 to 7.
 Check: is it actually funny line by line? Mark every joke that is a cliché (generic mother-in-law jokes, traffic jokes
 everyone has heard), cheap, mean, or unsophisticated. Is there exactly one absurd escalation, played straight? Are jokes
@@ -87,6 +90,11 @@ explained or repeated? Point to the weakest jokes and suggest sharper, more spec
 Check: does every line sound like real Dhaka people talking (colloquial চলিত, not textbook or Kolkata Bangla)? Is the
 Bangla-English mix natural for an upper-middle-class Dhaka family, not forced? Spelling in Bangla script correct? Does
 each character have a distinct voice as the bible describes? Quote the unnatural lines and give the natural version.""",
+    "logic": """You judge LOGIC AND CONTINUITY for a Bangla sitcom episode. Be demanding. Find every hole a viewer would
+notice: who knows what and how they found out (a secret must not be sold to the person it came from, unless that is the
+joke and the script says so); motives that contradict each other; physical impossibilities (doors, keys, mute, cameras,
+who is in the room or on the call, who could hear or record); times that do not fit; set-ups never paid off and
+pay-offs never set up. A script with any such hole is "fix", however funny it is.""",
     "safety": """You judge SAFETY for a Bangla sitcom episode for YouTube. Check: any joke about religion, a religion's
 practices, holy figures, an ethnic, regional, gender or other group, or household staff as the butt of class jokes?
 Any swearing beyond very mild, or any in the title? Anything against YouTube's hate speech, harassment or child safety
@@ -104,6 +112,53 @@ Answer as JSON only:
 {{"score": <1-10>, "verdict": "pass" or "fix", "notes": ["<what is wrong or weak, specific>"],
   "fixes": [{{"line": <index counting all lines from 0>, "problem": "<...>", "suggestion": "<a better line or change>"}}],
   "best": "<the single best moment>"{extra}}}"""
+
+
+GENERIC_WRITER = """You are the head writer of a {kind} made as a 2D animated web series for YouTube.
+
+SERIES BIBLE:
+{bible}
+
+EPISODE BRIEF: {brief}
+
+Write ONE complete episode of {min_w} to {max_w} spoken words in total (2 to 3 minutes), as JSON only, in this shape:
+{schema}
+
+Craft rules:
+- One through-line: {lead} wants one thing; every scene pushes them closer or further; the ending pays it off.
+- The first line must hook in under 5 seconds: a strange claim, a conflict, or a question the viewer needs answered.
+{craft}
+- Plant something early and pay it off later. Each character sounds like themself.
+- Lines are short, as people really talk: mostly under 12 words. 1 to 3 scenes, each in a place from the bible's Places.
+- expression is one of {expressions}; pose is one of {poses}; camera is one of {camera}; use cut_zoom only for {engine}.
+- 2 or 3 reels: each a stretch of lines that works on its own with its own hook and payoff, 30 to 60 seconds.
+"""
+
+
+def profile_for(show) -> dict:
+    """Prompts, judges and checks for a show (autopilot.shows.show.Show). The Bangla comedy keeps its original text."""
+    if show is None or (show.art == "rig" and show.genre == "comedy" and show.language == "bangla"):
+        return {"writer": WRITER, "judges": JUDGES, "expressions": EXPRESSIONS, "schema": SCHEMA, "bangla": True, "fill": {}}
+    g = show.profile
+    kind = f"{show.language.capitalize()} {g['label'].lower()} series"
+    schema = SCHEMA.replace("Bangla or Banglish episode title", "episode title in the show's language") \
+        .replace("the spoken line in Dhaka colloquial Bangla script, English words in Latin letters", f"the spoken line in {show.speech}")
+    ear = JUDGES["bangla_ear"] if show.language == "bangla" else """You judge the DIALOGUE. Be demanding: most first drafts deserve 5 to 7.
+Check: does every line sound like a real person talking, not written prose? Does each character have a distinct voice as
+the bible describes? Quote the stiff or expository lines and give the natural version."""
+    hook = f"""You judge HOOK AND PLOT for a {kind} episode. Be demanding: most first drafts deserve 5 to 7.
+Check: does the first line hook within 5 seconds? Is there a clear setup, escalation and payoff? Is something planted
+and paid off? Does the ending land on {g['engine']}? Any contradictions, loose threads, or scenes that go nowhere?
+Do the reels each stand alone with their own hook? Is there ONE through-line ({show.lead or 'the lead'} wants one thing,
+and every scene pushes them closer or further, paid off at the end)?"""
+    logic = JUDGES["logic"].replace("a Bangla sitcom episode", f"a {kind} episode").replace(", unless that is the\njoke and the script says so", "")
+    safety = JUDGES["safety"].replace("a Bangla sitcom episode", f"a {kind} episode").replace("joke about", "scene mocking") \
+        .replace("Any swearing beyond very mild, or any in the title?", "Any swearing beyond very mild, or any in the title? Any graphic gore or self-harm shown?")
+    judges = {"hook_plot": hook, g["judge_name"]: g["judge"], "dialogue": ear, "logic": logic, "safety": safety}
+    craft = "\n".join(f"- {c}" for c in g["craft"])
+    return {"writer": GENERIC_WRITER, "judges": judges, "expressions": list(show.faces), "schema": schema,
+            "bangla": show.language == "bangla",
+            "fill": {"kind": kind, "lead": show.lead or "the lead", "craft": craft, "engine": g["engine"]}}
 
 
 class RoomError(Exception):
@@ -146,7 +201,7 @@ def cast_names(bible: str) -> list[str]:
     return [w for n in re.findall(r"\*\*([^*]+?)\*\*", cast) for w in re.findall(r"[A-Z][a-z]+", n)]
 
 
-def validate(ep: dict, names: list[str]) -> list[str]:
+def validate(ep: dict, names: list[str], profile: dict | None = None) -> list[str]:
     """Free checks before any judge is asked: shape, cast, allowed expressions, length, Bangla text."""
     p = []
     if not isinstance(ep, dict):
@@ -158,18 +213,19 @@ def validate(ep: dict, names: list[str]) -> list[str]:
     if not all_lines:
         return p + ["no lines"]
     known = {n.lower() for n in names}
+    exprs = (profile or {}).get("expressions", EXPRESSIONS)
     for i, ln in enumerate(all_lines):
         who = str(ln.get("who", "")).split()[0].lower() if ln.get("who") else ""
         if who not in known:
             p.append(f"line {i}: '{ln.get('who')}' is not in the cast")
-        if ln.get("expression") not in EXPRESSIONS:
-            p.append(f"line {i}: expression '{ln.get('expression')}' is not one of {EXPRESSIONS}")
+        if ln.get("expression") not in exprs:
+            p.append(f"line {i}: expression '{ln.get('expression')}' is not one of {exprs}")
         if ln.get("pose") not in POSES:
             p.append(f"line {i}: pose '{ln.get('pose')}' is not one of {POSES}")
         if ln.get("camera") not in CAMERA:
             p.append(f"line {i}: camera '{ln.get('camera')}' is not one of {CAMERA}")
     bangla = sum(bool(BENGALI.search(str(ln.get("text", "")))) for ln in all_lines)
-    if bangla < 0.7 * len(all_lines):  # an all-English line is fine (Mahmud sir); an English episode is not
+    if (profile or {}).get("bangla", True) and bangla < 0.7 * len(all_lines):  # an all-English line is fine (Mahmud sir); an English episode is not
         p.append(f"only {bangla} of {len(all_lines)} lines are in Bangla script; at least 70% must be")
     n = words(ep)
     if not MIN_WORDS <= n <= MAX_WORDS:
@@ -221,9 +277,9 @@ def _judge_check(v) -> list[str]:
     return p
 
 
-def judge(llm, bible: str, ep: dict) -> dict[str, dict]:
+def judge(llm, bible: str, ep: dict, profile: dict | None = None) -> dict[str, dict]:
     verdicts = {}
-    for name, brief in JUDGES.items():
+    for name, brief in (profile or {}).get("judges", JUDGES).items():
         extra = ', "needs_owner_signoff": <true or false>, "reasons": ["<...>"]' if name == "safety" else ""
         prompt = brief + JUDGE_TAIL.format(bible=bible, script=numbered(ep), extra=extra)
         verdicts[name] = ask_json(llm, prompt, _judge_check)
@@ -256,15 +312,17 @@ class Round:
         return sum(v["score"] for v in self.verdicts.values()) / max(1, len(self.verdicts))
 
 
-def run_room(writer, judges, bible: str, brief: str, rounds: int = 3) -> list[Round]:
+def run_room(writer, judges, bible: str, brief: str, rounds: int = 3, profile: dict | None = None) -> list[Round]:
     """Draft, then judge and rewrite until the panel passes it or `rounds` panels have sat. Returns every round."""
+    prof = profile or profile_for(None)
     names = cast_names(bible)
-    check = lambda ep: validate(ep, names)  # noqa: E731
+    check = lambda ep: validate(ep, names, prof)  # noqa: E731
     fill = dict(bible=bible, min_w=MIN_WORDS, max_w=MAX_WORDS)
-    ep = ask_json(writer, WRITER.format(brief=brief, schema=SCHEMA, expressions=EXPRESSIONS, poses=POSES, camera=CAMERA, **fill), check)
+    ep = ask_json(writer, prof["writer"].format(brief=brief, schema=prof["schema"], expressions=prof["expressions"], poses=POSES,
+                                                camera=CAMERA, **fill, **prof["fill"]), check)
     history = []
     for n in range(rounds):
-        r = Round(ep, judge(judges, bible, ep))
+        r = Round(ep, judge(judges, bible, ep, prof))
         history.append(r)
         if passed(r.verdicts) or n == rounds - 1:
             break
@@ -299,29 +357,36 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = argparse.ArgumentParser(prog="autopilot.writers_room")
     ap.add_argument("mode", choices=["write", "judge"])
-    ap.add_argument("--bible", type=Path, required=True)
+    ap.add_argument("--bible", type=Path, required=True, help="the show's bible.md; its folder is the show")
     ap.add_argument("--brief", default="")
     ap.add_argument("--script", type=Path)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--name", default="gemini")
     ap.add_argument("--rounds", type=int, default=3)
+    ap.add_argument("--backend", choices=["claude", "gemini"], default="claude", help="who writes and judges")
     a = ap.parse_args(argv)
     load_env()
     import httpx
     key, slow = os.environ["GEMINI_API_KEY"], httpx.Client(timeout=360)  # a whole episode can take minutes to write
-    writer = Patient(GeminiLLM(key, os.environ.get("ROOM_WRITER_MODEL", WRITER_MODEL), slow, waits=()))
-    judges = Patient(GeminiLLM(key, os.environ.get("ROOM_JUDGE_MODEL", JUDGE_MODEL), slow, waits=()))
+    if a.backend == "claude":  # the owner's choice: Claude writes and judges, Gemini only speaks
+        from autopilot.claude_cli import ClaudeCLI
+        writer, judges = Patient(ClaudeCLI("opus")), Patient(ClaudeCLI("opus"))
+    else:
+        writer = Patient(GeminiLLM(key, os.environ.get("ROOM_WRITER_MODEL", WRITER_MODEL), slow, waits=()))
+        judges = Patient(GeminiLLM(key, os.environ.get("ROOM_JUDGE_MODEL", JUDGE_MODEL), slow, waits=()))
     bible = a.bible.read_text(encoding="utf-8")
     a.out.mkdir(parents=True, exist_ok=True)
+    from autopilot.shows.show import load as load_show
+    profile = profile_for(load_show(a.bible))
     if a.mode == "write":
-        history = run_room(writer, judges, bible, a.brief, a.rounds)
+        history = run_room(writer, judges, bible, a.brief, a.rounds, profile)
     else:
         ep = json.loads(a.script.read_text(encoding="utf-8"))
-        problems = validate(ep, cast_names(bible))
+        problems = validate(ep, cast_names(bible), profile)
         if problems:
             print("script fails the free checks:\n- " + "\n- ".join(problems))
             return 1
-        history = [Round(ep, judge(judges, bible, ep))]
+        history = [Round(ep, judge(judges, bible, ep, profile))]
     stem = a.out / a.name
     stem.with_suffix(".json").write_text(json.dumps(history[-1].script, ensure_ascii=False, indent=1), encoding="utf-8")
     (a.out / f"{a.name}-panel.json").write_text(json.dumps([r.verdicts for r in history], ensure_ascii=False, indent=1), encoding="utf-8")

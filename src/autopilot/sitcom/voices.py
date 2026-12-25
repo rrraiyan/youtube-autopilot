@@ -61,9 +61,22 @@ CUES = {"happy": "cheerful", "smug": "smug, pleased with yourself", "angry": "an
         "worried": "worried", "sad": "sad", "bored": "bored, flat", "embarrassed": "embarrassed, awkward"}
 
 
+def delivery(line: dict) -> str:
+    """How to say the line: the director's note when there is one, else the script's emotion."""
+    return line.get("delivery") or CUES.get(line.get("expression", ""), "")
+
+
 def cued(line: dict) -> str:
-    cue = CUES.get(line.get("expression", ""))
+    """The line with how to say it in square brackets: the director's delivery note when there is one, else the emotion."""
+    cue = line.get("delivery") or CUES.get(line.get("expression", ""))
     return f"[{cue}] {line['text']}" if cue else line["text"]
+
+
+def styled(style: str, arc: str | None) -> str:
+    """A character's style tag with their arc for this episode added inside the same brackets."""
+    if not arc:
+        return style
+    return f"{style[:-1]}; in this episode: {arc}]" if style.endswith("]") else f"{style} [in this episode: {arc}]"
 
 
 def best_cuts(gaps: list[tuple[int, int]], texts: list[str], quiet) -> list[int]:
@@ -110,13 +123,32 @@ def snap_cuts(gaps: list[tuple[int, int]], starts: list[float], reach: float = 1
     cuts, used = [], -1
     for st in starts:
         frame = st / 0.02
-        near = [(abs(mid + length / 2 - frame), mid) for length, mid in gaps
-                if mid > used and abs(mid + length / 2 - frame) <= reach / 0.02]
+        # distance from the heard start to the pause: zero anywhere inside it (listeners mark either edge of a pause)
+        near = [(max(0, mid - length / 2 - frame, frame - mid - length / 2), mid) for length, mid in gaps]
+        near = [(d, mid) for d, mid in near if mid > used and d <= reach / 0.02]
         if not near:
             raise VoiceError(f"no pause near {st:.1f} s, where a line was heard to start")
         used = min(near)[1]
         cuts.append(used)
     return cuts
+
+
+LONG_SILENCE, KEEP_SILENCE = 30, 25  # 20 ms frames: dead air over 0.6 s inside a line is cut to 0.5 s
+SHORT_LINE_MAX = 2.5  # seconds: a one- or two-word line may carry a gasp or a breath before the word
+
+
+def squeeze(pcm, quiet, s0: int, s1: int, hop: int):
+    """The clip from frame s0 to s1, with every silence longer than 0.6 s inside it cut down to 0.5 s.
+    Acted lines (a gasp, then the word) leave dead air that slows the scene and breaks the length check."""
+    import numpy as np
+    keep, k = [], s0
+    while k < s1:
+        j = k
+        while j < s1 and quiet[j] == quiet[k]:
+            j += 1
+        keep.append((k, j if not quiet[k] or j - k <= LONG_SILENCE else k + KEEP_SILENCE))
+        k = j
+    return np.concatenate([pcm[a * hop: b * hop] for a, b in keep])
 
 
 def split_on_pauses(path: Path, texts: list[str], min_gap: float = 0.3, starts: list[float] | None = None) -> list[bytes]:
@@ -154,27 +186,40 @@ def split_on_pauses(path: Path, texts: list[str], min_gap: float = 0.3, starts: 
         if not seg.size:
             raise VoiceError("a line came out silent")
         s0, s1 = max(a, a + seg[0] - 3), min(b, a + seg[-1] + 4)  # keep 60 to 80 ms of air at each end
-        clip = pcm[s0 * hop: s1 * hop]
-        per_word = len(clip) / rate / max(1, len(text.split()))
-        if not 0.1 <= per_word <= 1.8:
+        clip = squeeze(pcm, quiet, s0, s1, hop)
+        secs, n_words = len(clip) / rate, max(1, len(text.split()))
+        if not (0.1 <= secs / n_words <= 1.8 or (n_words <= 2 and secs <= SHORT_LINE_MAX)):
             raise VoiceError(f"cut looks wrong for '{text[:30]}' ({per_word:.2f} s per word)")
         clips.append(clip.tobytes())
     return clips
 
 
-LISTEN = """This recording reads the following lines in order, with pauses between them. For each line give the time in
-seconds where it starts being spoken. Answer as JSON only: [{{"line": 0, "start": 0.0}}, ...]
+FIRST_LINE_BY = 2.0  # seconds
+
+LISTEN = """This recording should read only the following lines, in order, with pauses between them.
+1. For each line give the time in seconds where it starts being spoken.
+2. List anything spoken that is NOT part of these lines: words like "long pause", instructions or descriptions of how
+   to speak, or extra words and lines. Breaths, gasps and laughs do not count. Empty list if there is nothing.
+Answer as JSON only: {{"starts": [{{"line": 0, "start": 0.0}}, ...], "extra": ["<what was said>", ...]}}
 
 {lines}"""
 
 
 def heard_starts(path: Path, texts: list[str], ask) -> list[float]:
-    """Where lines 2, 3, ... start, as heard by a listening model. `ask(prompt, wav_bytes)` returns its JSON answer."""
+    """Where lines 2, 3, ... start, as heard by a listening model. `ask(prompt, wav_bytes)` returns its JSON answer.
+    Raises VoiceError when the listener heard words that are not in the script (a tag or a direction read aloud)."""
     listing = "\n".join(f"{i}: {t}" for i, t in enumerate(texts))
     answer = json.loads(ask(LISTEN.format(lines=listing), path.read_bytes()))
+    if isinstance(answer, dict):
+        extra = [str(e) for e in answer.get("extra") or [] if str(e).strip()]
+        if extra:
+            raise VoiceError(f"spoken but not in the script: {'; '.join(extra)[:120]}")
+        answer = answer.get("starts", [])
     starts = {int(a["line"]): float(a["start"]) for a in answer}
     if sorted(starts) != list(range(len(texts))):
         raise VoiceError(f"the listener answered for lines {sorted(starts)}")
+    if starts[0] > FIRST_LINE_BY:  # the voice said something before the first line: a direction note was read aloud
+        raise VoiceError(f"the first line starts at {starts[0]:.1f} s; something was spoken before it")
     out = [starts[i] for i in range(1, len(texts))]
     if out != sorted(out):
         raise VoiceError("the listener heard the lines out of order")
@@ -201,8 +246,26 @@ class GeminiListener:
         return r.json()["candidates"][0]["content"]["parts"][0]["text"]
 
 
+MAX_BATCH = 10  # lines per request: longer recordings (13 slow, directed lines) were cut wrongly and misheard
+
+
+def batches(keys: list[str], out: Path) -> list[tuple[str, list[int], Path]]:
+    """Which lines go in which request: each character's lines in order, split into even parts of at most MAX_BATCH.
+    Returns (character, line numbers, recording path); a character in one part keeps the name _{key}_all.wav."""
+    plan = []
+    for key in dict.fromkeys(keys):
+        mine = [n for n, k in enumerate(keys) if k == key]
+        parts = -(-len(mine) // MAX_BATCH)
+        size = -(-len(mine) // parts)
+        for i in range(parts):
+            name = f"_{key}_all.wav" if parts == 1 else f"_{key}_part{i + 1}.wav"
+            plan.append((key, mine[i * size:(i + 1) * size], out / name))
+    return plan
+
+
 def voice_batched(ep: dict, cast: dict, out: Path, speak, sleep=time.sleep, pace: float = 20, listen=None) -> list[Path]:
-    """One request per character: all their lines read in order with long pauses, then cut into one WAV per line.
+    """One request per character: all their lines in order, each with its delivery, then cut into one WAV per line.
+    `speak(key, [(text, delivery), ...], path)` records them (GeminiVoice.speak_lines).
     The free tier allows few requests a day, so an episode costs about as many requests as it has characters.
     With `listen` (a listening model) each cut goes where the line was heard to start: one more request per character,
     far more reliable than guessing from the pauses, which the voice does not make longer between lines."""
@@ -210,14 +273,12 @@ def voice_batched(ep: dict, cast: dict, out: Path, speak, sleep=time.sleep, pace
     lines = [ln for sc in ep["scenes"] for ln in sc["lines"]]
     keys = [character(cast, ln["who"]) for ln in lines]
     paths = {n: line_path(out, n, k, ln["text"], cast["characters"][k]["voice"]) for n, (k, ln) in enumerate(zip(keys, lines))}
-    for key in dict.fromkeys(keys):
-        mine = [n for n, k in enumerate(keys) if k == key]
+    for key, mine, whole in batches(keys, out):
         if all(paths[n].exists() for n in mine):
             continue
-        whole = out / f"_{key}_all.wav"
         texts = [lines[n]["text"] for n in mine]
         if not whole.exists():  # a recording kept from an earlier run costs nothing
-            speak(key, PAUSE.join(cued(lines[n]) for n in mine), whole)  # each line with its own emotion
+            speak(key, [(lines[n]["text"], delivery(lines[n])) for n in mine], whole)  # words and directions kept apart
             sleep(pace)
         starts = heard_starts(whole, texts, listen) if listen and len(texts) > 1 else None
         clips = split_on_pauses(whole, texts, starts=starts)
@@ -247,12 +308,13 @@ def main(argv=None) -> int:
     ep = json.loads(a.episode.read_text(encoding="utf-8"))
     key = os.environ["GEMINI_API_KEY"]
     model = a.model or cast["tts_model"]
-    voices = {k: GeminiVoice(key, model, c["voice"], c["style"]) for k, c in cast["characters"].items()}
-    speak = lambda k, text, path: voices[k].speak(text, path)  # noqa: E731
+    arcs = ep.get("direction", {}).get("arcs", {})  # written by autopilot.sitcom.director
+    voices = {k: GeminiVoice(key, model, c["voice"], styled(c["style"], arcs.get(k))) for k, c in cast["characters"].items()}
     if a.batch:
-        voice_batched(ep, cast, a.out, speak, listen=GeminiListener(key, a.listen_model))
+        speak_lines = lambda k, items, path: voices[k].speak_lines(items, path)  # noqa: E731
+        voice_batched(ep, cast, a.out, speak_lines, listen=GeminiListener(key, a.listen_model))
     else:
-        voice_episode(ep, cast, a.out, speak, pace=20)
+        voice_episode(ep, cast, a.out, lambda k, text, path: voices[k].speak(text, path), pace=20)
     return 0
 
 

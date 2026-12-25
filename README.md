@@ -4,7 +4,103 @@ Give it a topic. It reads sources, writes a script, speaks it, picks and checks 
 The package holds one long video, 3 to 5 vertical reels (a "Part N/M" series, each with a hook, one open question, a payoff and a cliffhanger to the next part; if the reels cannot be made, 2 or 3 Shorts cut from the long video instead), and the title, description and tags to paste into YouTube.
 
 The current status, every decision and the next steps are in `HANDOVER.md`.
-It never uploads anything. You watch the video and upload it yourself.
+For explainer videos it never uploads anything: you watch the video and upload it yourself. It also makes drama and comedy series, run from a web dashboard; those can post to YouTube, but only after you approve each video. See "Shows and dashboard: what was added" next.
+
+## Shows and dashboard: what was added
+
+This part explains Prangon's work in plain words. The short version: the project started as an explainer-video maker. It can now also make **drama and comedy series with a fixed cast**, and a **private web dashboard** runs it all from a phone.
+
+Status on 23 December 2026: the newest parts arrive in two pull requests, the [dashboard (#7)](https://github.com/rrraiyan/youtube-autopilot/pull/7) first, then the [shows engine (#8)](https://github.com/rrraiyan/youtube-autopilot/pull/8).
+
+### How the pieces fit
+
+1. You type an idea on the dashboard, which is a website.
+2. A small program on the PC, the **watcher**, checks the dashboard every minute and picks the idea up.
+3. The PC writes, checks, voices and draws the episode, then cuts 3 to 5 Shorts from it.
+4. The episode and its Shorts appear on the dashboard. You approve or reject each one.
+5. An approved video takes the show's next free posting time. If a YouTube channel is connected, the PC uploads it as private with a go-live time, and YouTube makes it public then.
+
+If the PC is off, the dashboard still opens and says so. Work waits until the PC is back.
+
+### What was added, oldest first
+
+| When | Change | What it means |
+| --- | --- | --- |
+| Nov 2026 | 3D story episodes | Soft 3D characters made from a plain description, story objects, an automatic shot checker, and "fixer" agents that review and repair weak shots |
+| Nov 2026 | Bangla sitcom | A writers' room (one AI writer, four AI judges), a cast and rooms, a voice for each character, Bangla text on screen, and an animator |
+| 18 Dec | Logic editor and director | Before any voice is made, one AI finds and fixes story holes, and another decides how each line is played. Both use the Claude plan, with no extra key |
+| 18 Dec | Better voices | Words and acting notes are sent separately, so notes are no longer read aloud |
+| 18-19 Dec | Dashboard sign-in and look | Password sign-in, invite links for collaborators, one design on every page, dark mode |
+| 19 Dec | Any show, any genre | Describe a comedy, horror, thriller, psychological or drama show. The engine writes its rules and cast and paints matching characters and places |
+| 19 Dec | Next-episode ideas | Suggested from the story so far and the comments |
+| 22 Dec | Projects | Each show has its own look, language, YouTube channel and posting times. The explainers are a project too |
+| 22 Dec | Safer runs | Stopped runs are noticed. **Continue** carries on where a run stopped, and **Start over** begins again |
+| 23 Dec | Shorts, calendar, results | 3 to 5 Shorts per episode, a posting calendar, views and watch time, and a count of the free allowance left today |
+
+### Addresses
+
+The dashboard's web address, password and invite links are **not written here**, because anyone can read this repository. Ask Prangon for them. Put the path below after the dashboard's address.
+
+| Page | Path | What you do there |
+| --- | --- | --- |
+| Today | `/` | See what needs approval, what is stuck, running or posting today |
+| New | `/new` | Start an episode or an explainer |
+| Projects | `/projects` | Open a show: cast, places, episodes, ideas and settings |
+| New show | `/projects/new` | Create a series from a description |
+| Calendar | `/calendar` | See or change posting times |
+| Results | `/results` | See views and watch time |
+| Library | `/library` | Everything made so far |
+| Episodes | `/episodes` | Every show episode and its progress |
+| Explainers | `/videos` | Explainer videos |
+| Explainer topics | `/topics` | The explainer topic queue |
+| Comments | `/comments` | Viewer comments and drafted replies |
+| Team | `/team` | Make or switch off invite links (owner only) |
+| Settings | `/settings` | Explainer settings |
+
+Other places:
+
+| What | Where |
+| --- | --- |
+| Code | [github.com/rrraiyan/youtube-autopilot](https://github.com/rrraiyan/youtube-autopilot) |
+| Automatic jobs and test results | [Actions tab](https://github.com/rrraiyan/youtube-autopilot/actions) |
+| Known problems | [Issues tab](https://github.com/rrraiyan/youtube-autopilot/issues) |
+| Dashboard on your own computer | `http://localhost:8787` after `npx wrangler dev` (Wrangler's usual address; it prints the real one) |
+
+### Where things live
+
+| Folder or file | What it holds |
+| --- | --- |
+| `dashboard/` | The website |
+| `src/autopilot/sitcom/` | Making an episode: logic check, director, voices, animation, Shorts, and the watcher |
+| `src/autopilot/shows/` | Creating shows: genres, cast, painted characters and places, ideas |
+| `src/autopilot/writers_room.py` | The AI writer and its judges |
+| `src/autopilot/youtube.py` | Posting to YouTube and reading results |
+| `src/autopilot/story3d.py` and `blender/` | 3D story episodes |
+| `series/<show>/` | One folder per show: story rules, cast, places and episodes |
+| `out/` | Finished videos and run logs. Only on the PC, not on GitHub |
+
+### Run it on the PC
+
+Run these in the project folder, in PowerShell.
+
+1. Put `DASHBOARD_URL` and `DASHBOARD_ENGINE_TOKEN` in `.env`. The second must equal the dashboard's `ENGINE_TOKEN` secret.
+2. Sign the Claude tool in once: `docs/claude-sign-in.md`.
+3. Start the watcher: `.venv\Scripts\python.exe -m autopilot.sitcom.dashboard watch`. To start it whenever you sign in to Windows, run `scripts\install-autostart.ps1` once.
+4. To post to YouTube, connect a channel once: `docs/youtube-setup.md`.
+
+**Run the watcher on one PC only.** Two watchers on the same dashboard can start the same work twice.
+
+To make one episode without the dashboard: `.venv\Scripts\python.exe -m autopilot.sitcom.run --episode series/bangla-comedy/episodes/ep01.json --out out/ep01`
+
+Merging code does not change the live dashboard. It is deployed separately, from Prangon's Cloudflare account.
+
+### Not finished yet
+
+- No YouTube channel is connected. Uploads and results were tested against a stand-in, not the real YouTube.
+- Mouths open and close with loudness. They do not match the words yet.
+- Explainer videos cannot be played on the dashboard until its file storage (the `S3_*` settings) is set up, and they are still uploaded by hand.
+
+More detail: `docs/2026-12-23-handover-for-raiyan.md`, and `docs/2026-12-23-engine-comparison.md` for how this compares with similar projects.
 
 ## Set up on your computer
 
@@ -95,7 +191,7 @@ The folder is `out/<topic-as-words-and-hyphens>/`.
 
 ## The engine (dashboard and scheduled jobs)
 
-Around the video maker sits an engine that runs on free cloud services. A small Cloudflare Worker in `dashboard/` is the phone-friendly dashboard: a queue of topics, videos waiting for your approval, and viewers' comments with drafted replies. Python jobs (`python -m autopilot.engine trends|comments|make|learn|auth`) run in GitHub Actions: they scan trends for topic ideas, read comments and draft replies, make a video each week, and learn from what you approve or reject. Nothing is uploaded to YouTube for you.
+Around the video maker sits an engine that runs on free cloud services. A small Cloudflare Worker in `dashboard/` is the phone-friendly dashboard: a queue of topics, videos waiting for your approval, and viewers' comments with drafted replies. Python jobs (`python -m autopilot.engine trends|comments|make|learn|auth`) run in GitHub Actions: they scan trends for topic ideas, read comments and draft replies, make a video each week, and learn from what you approve or reject. These explainer jobs upload nothing to YouTube; approved show episodes and Shorts are posted by the PC (see "Shows and dashboard" above).
 
 To put it online, follow `docs/setup-guide.md`.
 
@@ -129,4 +225,4 @@ Commands on your computer:
 
 ## Not in this plan
 
-These are left out on purpose: thumbnail images, using your own voice, and any upload.
+These are left out on purpose: thumbnail images, using your own voice, and uploading explainer videos.

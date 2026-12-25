@@ -107,7 +107,12 @@ class Animator:
     def __init__(self, ep: dict, cast: dict, places: Path, lines: list[Line], loud: np.ndarray, size: tuple[int, int]):
         self.ep, self.cast, self.lines, self.loud, self.size = ep, cast, lines, loud, size
         self.shape = "vertical" if size[1] > size[0] else "landscape"
+        if "staging" not in ep:  # shows other than the Bangla comedy: nobody hand-writes staging
+            from autopilot.shows.paint import auto_staging
+            ep["staging"] = auto_staging(ep, places)
         self.staging = ep["staging"]
+        self.show_dir = places.parent
+        self._figures = {}
         self.rooms = {}
         for st in self.staging["scenes"]:
             self.rooms.setdefault(st["place"], stage.load_place(places / f"{st['place']}.jpg"))
@@ -117,7 +122,18 @@ class Animator:
     @lru_cache(maxsize=None)
     def sprite(self, key: str, expr: str, left: str, right: str, talk: int, blink: bool) -> Image.Image:
         c = self.cast["characters"][key]
-        return stage.sized(rig.CAST[c["rig"]](expr, talk / 3, left, right, blink=blink), c["height"])
+        return stage.sized(self.figure(key)(expr, talk / 3, left, right, blink=blink), c["height"])
+
+    def figure(self, key: str):
+        """The drawing function for a character: a code-drawn rig, or a painted figure from the show's characters/."""
+        if key not in self._figures:
+            c = self.cast["characters"][key]
+            if c.get("art"):
+                from autopilot.shows.paint import PaintedFigure
+                self._figures[key] = PaintedFigure(self.show_dir / c["art"], c.get("faces", []))
+            else:
+                self._figures[key] = rig.CAST[c["rig"]]
+        return self._figures[key]
 
     def line_at(self, t: float) -> Line:
         return max((ln for ln in self.lines if ln.start <= t + 1e-6), key=lambda ln: ln.start, default=self.lines[0])
@@ -199,7 +215,7 @@ class Animator:
         call = st["call"]
         bed = self.rooms[st["place"]]
         fan = bed.crop((round(bed.width * 0.3), 0, round(bed.width * 0.72), round(bed.height * 0.45)))  # Tahsin's camera: the ceiling
-        person = rig.CAST[self.cast["characters"][call["who"]]["rig"]](expr, talk / 3, left, right, blink=blink)
+        person = self.figure(call["who"])(expr, talk / 3, left, right, blink=blink)
         return stage.call_screen(self.rooms[call["place"]], person, fan, call["name"], self.size, muted)
 
     @lru_cache(maxsize=None)
@@ -236,8 +252,9 @@ class Animator:
         return im.resize((w, h), Image.BILINEAR, box=(x0, y0, x0 + cw, y0 + ch))
 
 
-def render(anim: Animator, audio: Path, start: float, end: float, out: Path) -> None:
-    """Frames for [start, end) of the timeline, then the engine adds the matching audio and karaoke captions."""
+def render(anim: Animator, audio: Path, start: float, end: float, out: Path, headline: str = "", headline_for: float = 0) -> None:
+    """Frames for [start, end) of the timeline, then the engine adds the matching audio, karaoke captions and, for a Short,
+    its headline over the first seconds."""
     w, h = anim.size
     silent = out.with_suffix(".silent.mp4")
     enc = subprocess.Popen([ffmpeg_exe(), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(FPS),
@@ -252,6 +269,8 @@ def render(anim: Animator, audio: Path, start: float, end: float, out: Path) -> 
     enc.wait()
     said = [Spoken(section=0, text=ln.text, start=ln.start, end=ln.end) for ln in anim.lines if ln.end > start and ln.start < end]
     ass = captions.karaoke_ass(said, start, end, vertical=h > w)
+    if headline:
+        ass = captions.with_headline(ass, headline, headline_for)
     render_window(audio, start, end, [Shot(0, end - start, silent)], [], ass, out, vertical=h > w)
     silent.unlink(missing_ok=True)
 

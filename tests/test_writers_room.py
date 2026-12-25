@@ -67,7 +67,7 @@ def test_mostly_bangla_but_english_lines_allowed():
 
 def test_failed_rewrite_keeps_the_last_draft():
     writer = FakeLLM([episode(), "bad", "bad", "bad"])
-    judges = FakeLLM([verdict(5, "fix")] * 4)
+    judges = FakeLLM([verdict(5, "fix")] * len(wr.JUDGES))
     history = wr.run_room(writer, judges, BIBLE.read_text(encoding="utf-8"), "pilot", rounds=3)
     assert len(history) == 1
 
@@ -79,7 +79,7 @@ def test_length_and_reels_are_checked():
 
 def test_room_rewrites_until_the_panel_passes():
     writer = FakeLLM([episode(), episode(title="রিশতা vs Meeting 2")])
-    judges = FakeLLM([verdict(6, "fix"), verdict(8), verdict(8), verdict(8)] + [verdict(9)] * 4)
+    judges = FakeLLM([verdict(6, "fix")] + [verdict(8)] * (len(wr.JUDGES) - 1) + [verdict(9)] * len(wr.JUDGES))
     history = wr.run_room(writer, judges, BIBLE.read_text(encoding="utf-8"), "pilot", rounds=3)
     assert len(history) == 2 and wr.passed(history[-1].verdicts)
     assert "weak ending" in writer.prompts[1]  # the rewrite saw the panel's notes
@@ -88,14 +88,14 @@ def test_room_rewrites_until_the_panel_passes():
 
 def test_room_stops_after_the_last_round():
     writer = FakeLLM([episode(), episode()])
-    judges = FakeLLM([verdict(5, "fix")] * 8)
+    judges = FakeLLM([verdict(5, "fix")] * 2 * len(wr.JUDGES))
     history = wr.run_room(writer, judges, BIBLE.read_text(encoding="utf-8"), "pilot", rounds=2)
     assert len(history) == 2 and not wr.passed(history[-1].verdicts)
 
 
 def test_writer_gets_a_second_go_after_failing_checks():
     writer = FakeLLM(["not json", episode()])
-    judges = FakeLLM([verdict(9)] * 4)
+    judges = FakeLLM([verdict(9)] * len(wr.JUDGES))
     wr.run_room(writer, judges, BIBLE.read_text(encoding="utf-8"), "pilot", rounds=1)
     assert writer.calls == 2 and "failed these checks" in writer.prompts[1]
 

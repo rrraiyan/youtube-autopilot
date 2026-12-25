@@ -100,9 +100,9 @@ def test_batched_voicing_makes_one_request_per_character(tmp_path):
     ep = {"scenes": [{"lines": [{"who": "Tahsin", "text": "এক দুই"}, {"who": "Ammu", "text": "তিন"}, {"who": "Tahsin", "text": "চার পাঁচ"}]}]}
     asked = []
 
-    def speak(key, text, path):
-        asked.append((key, text.count(voices.PAUSE) + 1))
-        tone_then_silence(path, [(0.8, 1.2)] * (text.count(voices.PAUSE)) + [(0.8, 0.2)])
+    def speak(key, items, path):
+        asked.append((key, len(items)))
+        tone_then_silence(path, [(0.8, 1.2)] * (len(items) - 1) + [(0.8, 0.2)])
 
     paths = voices.voice_batched(ep, CAST, tmp_path, speak, sleep=lambda s: None)
     assert asked == [("tahsin", 2), ("ammu", 1)] and all(p.exists() for p in paths)
@@ -113,12 +113,12 @@ def test_each_batched_line_carries_its_own_emotion_cue(tmp_path):
                                 {"who": "Tahsin", "text": "দুই", "expression": "neutral"}]}]}
     sent = []
 
-    def speak(key, text, path):
-        sent.append(text)
+    def speak(key, items, path):
+        sent.append(items)
         tone_then_silence(path, [(0.8, 1.2), (0.8, 0.2)])
 
     voices.voice_batched(ep, CAST, tmp_path, speak, sleep=lambda s: None)
-    assert sent == [f"[shocked] এক{voices.PAUSE}দুই"]
+    assert sent == [[("এক", "shocked"), ("দুই", "")]]  # the words alone; the delivery goes in its own field
 
 
 def test_listener_starts_snap_cuts_to_the_nearest_pause(tmp_path):
@@ -150,3 +150,99 @@ def test_a_saved_batch_recording_is_reused(tmp_path):
     voices.voice_batched(ep, CAST, tmp_path, lambda *a: asked.append(a), sleep=lambda s: None,
                          listen=lambda prompt, wav: json.dumps([{"line": 0, "start": 0}, {"line": 1, "start": 2.0}]))
     assert asked == []  # no new voice request
+
+
+def test_director_delivery_replaces_the_emotion_cue_and_arcs_join_the_style(tmp_path):
+    ep = {"scenes": [{"lines": [{"who": "Tahsin", "text": "এক", "expression": "shocked", "delivery": "panicking, still polite"},
+                                {"who": "Tahsin", "text": "দুই", "expression": "sad"}]}]}
+    sent = []
+
+    def speak(key, items, path):
+        sent.append(items)
+        tone_then_silence(path, [(0.8, 1.2), (0.8, 0.2)])
+
+    voices.voice_batched(ep, CAST, tmp_path, speak, sleep=lambda s: None)
+    assert sent == [[("এক", "panicking, still polite"), ("দুই", "sad")]]
+    assert voices.styled("[calm man]", "gets angrier") == "[calm man; in this episode: gets angrier]"
+    assert voices.styled("[calm man]", None) == "[calm man]"
+
+
+def test_a_note_read_aloud_before_the_first_line_is_caught(tmp_path):
+    (tmp_path / "a.wav").write_bytes(b"x")
+    ask = lambda p, w: json.dumps([{"line": 0, "start": 4.0}, {"line": 1, "start": 6.0}])  # noqa: E731
+    with pytest.raises(VoiceError, match="spoken before"):
+        voices.heard_starts(tmp_path / "a.wav", ["এক", "দুই"], ask)
+
+
+def test_director_answer_is_checked_and_written_into_the_episode():
+    from autopilot.sitcom import director
+    n = len(director.all_lines(EP))
+    speakers = {voices.character(CAST, ln["who"]) for ln in director.all_lines(EP)}
+    good = {"through_line": "Tahsin tries to survive his first presentation.",
+            "arcs": {k: "starts calm, ends cornered" for k in speakers},
+            "lines": [{"line": i, "beat": "replies", "delivery": "tense"} for i in range(n)]}
+    assert director.check(EP, CAST, good) == []
+    out = director.apply(EP, good)
+    assert out["direction"]["arcs"] == good["arcs"] and director.all_lines(out)[5]["delivery"] == "tense"
+    assert "delivery" not in director.all_lines(EP)[5]  # the original is not changed
+    bad = {**good, "lines": good["lines"][:-1] + [{"line": n - 1, "beat": "x", "delivery": "[loud] " + "very " * 12}]}
+    assert any("delivery" in p for p in director.check(EP, CAST, bad))
+    assert "Tahsin" in director.prompt(EP, "BIBLE", CAST)
+    slow = {**good, "lines": good["lines"][:-1] + [{"line": n - 1, "beat": "x", "delivery": "hollow, slow, trailing off"}]}
+    assert any("slowness" in p for p in director.check(EP, CAST, slow))
+
+
+def test_long_parts_are_recorded_in_even_halves(tmp_path):
+    keys = ["tahsin"] * 13 + ["ammu"] * 3
+    plan = voices.batches(keys, tmp_path)
+    assert [(k, len(m), p.name) for k, m, p in plan] == [("tahsin", 7, "_tahsin_part1.wav"), ("tahsin", 6, "_tahsin_part2.wav"),
+                                                         ("ammu", 3, "_ammu_all.wav")]
+    assert plan[1][1][0] == 7
+
+
+def test_dead_air_inside_a_line_is_squeezed_and_a_gasped_word_passes(tmp_path):
+    # a gasp, 2 s of dead air, the word; then the next line
+    tone_then_silence(tmp_path / "all.wav", [(0.6, 2.0), (0.7, 1.5), (1.2, 0.2)])
+    clips = voices.split_on_pauses(tmp_path / "all.wav", ["আম্মু!", "Sir, my growth"], starts=[4.8])
+    first = len(clips[0]) / 2 / 24000
+    assert first == pytest.approx(0.6 + 0.5 + 0.7, abs=0.2)
+
+
+def test_a_start_heard_at_the_front_of_a_long_pause_still_snaps_to_it(tmp_path):
+    tone_then_silence(tmp_path / "all.wav", [(1.0, 1.6), (1.0, 0.2)])  # the pause runs 1.0 to 2.6 s
+    clips = voices.split_on_pauses(tmp_path / "all.wav", ["এক দুই", "তিন চার"], starts=[1.0])
+    assert len(clips[0]) / 2 / 24000 == pytest.approx(1.0, abs=0.15)
+
+
+def test_words_spoken_that_are_not_in_the_script_fail_the_recording(tmp_path):
+    (tmp_path / "a.wav").write_bytes(b"x")
+    starts = [{"line": 0, "start": 0.0}, {"line": 1, "start": 2.0}]
+    ok = lambda p, w: json.dumps({"starts": starts, "extra": []})  # noqa: E731
+    assert voices.heard_starts(tmp_path / "a.wav", ["এক", "দুই"], ok) == [2.0]
+    bad = lambda p, w: json.dumps({"starts": starts, "extra": ["long pause"]})  # noqa: E731
+    with pytest.raises(VoiceError, match="long pause"):
+        voices.heard_starts(tmp_path / "a.wav", ["এক", "দুই"], bad)
+
+
+def test_speak_lines_keeps_directions_out_of_the_spoken_text(tmp_path, monkeypatch):
+    import base64
+    import io
+
+    from autopilot import voice as voice_mod
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(24000), w.writeframes(b"\x01\x00" * 24000)
+    sent = {}
+
+    class Client:
+        def post(self, url, headers, json, timeout):
+            sent["url"], sent["body"] = url, json
+            data = base64.b64encode(buf.getvalue()).decode()
+            return type("R", (), {"status_code": 200, "json": lambda s: {"steps": [{"content": [{"type": "audio", "data": data}]}]}})()
+
+    v = voice_mod.GeminiVoice("k", "gemini-3.8-flash-tts", "Leda", "[cheeky sister; in this episode: cashes in]", client=Client())
+    assert v.speak_lines([("এক", "smug"), ("দুই", "")], tmp_path / "o.wav") == pytest.approx(1.0)
+    content = sent["body"]["input"][0]["content"]
+    assert [c["text"] for c in content] == ["এক", "<long pause>", "দুই"]
+    assert content[0]["annotations"][0]["style"] == "smug; cheeky sister; in this episode: cashes in"
+    assert sent["url"].endswith("/interactions")

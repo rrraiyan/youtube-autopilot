@@ -1,0 +1,58 @@
+# The shows engine without a PC: new shows, episodes, Shorts, ideas and posting. It takes no inputs: the dashboard keeps
+# what is waiting, and this does it. The dashboard starts it; the schedule picks up parked runs and anything missed.
+# This repository is public, so its logs are too: the engine prints no titles, scripts or error texts (see sitcom/cloud.py).
+name: Shows engine
+
+on:
+  schedule:
+    - cron: "23 */3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shows-engine
+  cancel-in-progress: false
+
+jobs:
+  shows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    env:
+      DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+      DASHBOARD_ENGINE_TOKEN: ${{ secrets.ENGINE_TOKEN }}
+      YOUTUBE_CHANNELS: ${{ secrets.YOUTUBE_CHANNELS }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is anything waiting?
+        id: look
+        run: |
+          PYTHONPATH=src python3 -m autopilot.sitcom.cloud check | tee result.txt
+          grep '^work=' result.txt >> "$GITHUB_OUTPUT"
+      - if: steps.look.outputs.work == 'true'
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - if: steps.look.outputs.work == 'true'
+        name: Install FFmpeg, the Bangla fonts and Claude
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core
+          npm install -g @anthropic-ai/claude-code
+          uv sync
+      - if: steps.look.outputs.work == 'true'
+        name: Do the work
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_AI_TOKEN: ${{ secrets.CLOUDFLARE_AI_TOKEN }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_REGION: ${{ secrets.S3_REGION }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+        run: uv run python -m autopilot.sitcom.cloud run

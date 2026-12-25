@@ -1,0 +1,10 @@
+{
+ "name": "সাতটার Meeting and friends (Bangla comedy)",
+ "genre": "comedy",
+ "language": "bangla",
+ "look": "Bangladeshi rickshaw-painting style, code-drawn",
+ "lead": "Tahsin",
+ "premise": "A Dhaka family and Tahsin's office, daily-life satire.",
+ "art": "rig",
+ "faces": ["neutral", "happy", "smug", "angry", "shocked", "worried", "sad", "bored", "embarrassed"]
+}

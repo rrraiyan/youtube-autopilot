@@ -58,7 +58,7 @@ describe("an engine that runs in the cloud only while there is work", () => {
     .bind(st, new Date(Date.now() - minutes * 60_000).toISOString()).run();
 
   it("is not called off when nothing is waiting", async () => {
-    expect(await get("/", cloud)).toContain("The engine starts when there is work");
+    expect(await get("/", cloud)).toContain("It starts when there is work");
   });
 
   it("is a problem only after work has waited over 30 minutes", async () => {
@@ -72,8 +72,8 @@ describe("an engine that runs in the cloud only while there is work", () => {
   it("does not count an episode waiting for tomorrow's allowance", async () => {
     await queued(300, "waiting");
     const html = await get("/", cloud);
-    expect(html).toContain("The engine starts when there is work");
-    expect(html).not.toContain("Paused, engine is off");
+    expect(html).toContain("It starts when there is work");
+    expect(html).not.toContain("Held up");
   });
 
   it("counts a show being painted, but not one waiting for the free painting allowance", async () => {
@@ -81,14 +81,14 @@ describe("an engine that runs in the cloud only while there is work", () => {
     await env.DB.prepare("INSERT INTO shows (slug, name, genre, status, detail, created_at, updated_at) VALUES ('ng', 'Night Guard', 'horror', 'painting', 'Painting every character.', '', ?)").bind(old).run();
     expect(await get("/", cloud)).toContain("waited over 30 minutes");
     await env.DB.prepare("UPDATE shows SET detail = 'Waiting for the free painting allowance. It continues by itself.' WHERE slug = 'ng'").run();
-    expect(await get("/", cloud)).toContain("The engine starts when there is work");
+    expect(await get("/", cloud)).toContain("It starts when there is work");
   });
 
   it("starts the job for a request, and keeps the request when GitHub refuses", async () => {
     await engine("/api/episodes/ep1", { ...done, status: "stopped", stage: "voices" });
     const call = vi.fn(async (_: string, __: any) => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", call);
-    expect(await post("/episodes/ep1/continue", {}, cloud)).toContain("The cloud engine is starting");
+    expect(await post("/episodes/ep1/continue", {}, cloud)).toContain("The cloud is starting");
     expect(call.mock.calls[0][0]).toContain("/workflows/shows-engine.yml/dispatches");
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 404 })));
     expect(await post("/episodes/ep1/rerun", {}, cloud)).toContain("saved and waits");

@@ -87,7 +87,7 @@ describe("episodes owner pages", () => {
     const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
     const res = await post("/episodes/ep01/rerun");
     expect(spy.mock.calls[0][0]).toContain("shows-engine.yml");
-    expect(decodeURIComponent(res.headers.get("location") ?? "")).toContain("cloud engine is starting");
+    expect(decodeURIComponent(res.headers.get("location") ?? "")).toContain("cloud is starting");
     spy.mockRestore();
   });
 

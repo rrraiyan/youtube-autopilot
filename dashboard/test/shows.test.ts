@@ -76,7 +76,7 @@ describe("shows", () => {
     expect((await engine("/api/shows/night-guard", { status: "dancing" })).status).toBe(400);
     expect((await engine("/api/shows/night-guard", { status: "ready" }, "wrong")).status).toBe(401);
     const html = await get("/projects/night-guard");
-    expect(html).toContain(PIC);
+    expect(html).toContain('src="/projects/night-guard/art/character/');
     expect(html).toContain("Start episode");
   });
 

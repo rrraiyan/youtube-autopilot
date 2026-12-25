@@ -1,12 +1,11 @@
 // Shows: one folder per series, grouped by genre. Anyone signed in can start a new show from a name, a genre, a premise
-// and a few lines about the characters; the PC builds it (Claude writes the bible and cast, the painter draws everyone)
+// and a few lines about the characters; the engine builds it (Claude writes the bible and cast, the painter draws everyone)
 // and sends back small preview pictures. Explainers are Raiyan's and stay on his pages.
 import { requireEngine } from "./auth";
 import { Env, now } from "./db";
-import { engineNote, EpisodeRow, pcStatus, runCard, STATUS_WORDS, steps } from "./episodes";
+import { ART, artOf, engineNote, EpisodeRow, pcStatus, runCard } from "./episodes";
 import { queueEpisode } from "./studio";
-import { esc } from "./pages";
-import { CSP, FOOT, masthead, THEME_CSS } from "./theme";
+import { by, count, esc, form, notFound, page, picture, redirect, thumb } from "./ui";
 
 export const GENRES: [string, string][] = [["comedy", "Comedy"], ["horror", "Horror"], ["thriller", "Thriller"], ["psychological", "Psychological"], ["drama", "Drama"]];
 const DEFAULT_SLOTS = JSON.stringify([{ days: "daily", time: "13:00", type: "short" }, { days: "daily", time: "21:00", type: "short" }, { days: "fri", time: "20:00", type: "video" }]);
@@ -16,16 +15,9 @@ const MEDIA_MAX = 400_000; // characters of a data: URL (about 300 kB of picture
 
 export interface ShowRow { yt_channel?: string; kind?: string; youtube?: string; slots?: string; settings_dirty?: number; ideas_wanted?: number; ideas_at?: string; slug: string; name: string; genre: string; language: string; premise: string; characters: string; look: string; status: string; detail: string; created_by: string; created_at: string; updated_at: string }
 
-const page = (title: string, path: string, body: string, msg = "", status = 200) =>
-  new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${THEME_CSS}</style></head><body>
-${masthead(path)}${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h1>${esc(title)}</h1>${body}${FOOT}</body></html>`,
-  { status, headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": CSP, "x-content-type-options": "nosniff", "cache-control": "no-store" } });
-const redirect = (path: string, msg = "") =>
-  new Response(null, { status: 303, headers: { location: msg ? `${path}${path.includes("?") ? "&" : "?"}msg=${encodeURIComponent(msg)}` : path, "cache-control": "no-store" } });
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
-const by = (who: string) => (who.startsWith("invite:") ? who.slice(7) : "owner");
 const genreLabel = (g: string) => GENRES.find(([k]) => k === g)?.[1] ?? g;
-const SHOW_WORDS: Record<string, string> = { queued: "Queued", building: "Writing the show", painting: "Painting the cast", ready: "Ready", failed: "Failed" };
+const SHOW_WORDS: Record<string, string> = { queued: "In line", building: "Writing the show", painting: "Painting the cast", ready: "Ready", failed: "Failed" };
 
 export function slugify(name: string): string {
   return name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50) || "show";
@@ -115,6 +107,8 @@ export async function handleShowPages(request: Request, env: Env, who: string): 
     return new Response(null, { status: 301, headers: { location: path.replace(/^\/shows/, "/projects") + url.search } });
   }
   if (path === "/projects" && request.method === "GET") return list(env, msg);
+  const art = /^\/projects\/([a-z0-9-]+)\/art\/(character|place)\/([a-z0-9_-]{1,40})$/.exec(path);
+  if (art && request.method === "GET") return picture((await env.DB.prepare("SELECT data FROM show_media WHERE show = ? AND kind = ? AND name = ?").bind(art[1], art[2], art[3]).first<{ data: string }>())?.data);
   const st = /^\/projects\/([a-z0-9-]+)\/settings$/.exec(path);
   if (st && request.method === "GET") return settingsPage(env, st[1], msg);
   if (st && request.method === "POST") return saveSettings(request, env, st[1]);
@@ -128,41 +122,37 @@ export async function handleShowPages(request: Request, env: Env, who: string): 
 }
 
 async function list(env: Env, msg: string): Promise<Response> {
-  const [shows, media, eps] = await env.DB.batch([
-    env.DB.prepare("SELECT * FROM shows ORDER BY updated_at DESC"),
-    env.DB.prepare("SELECT show, data FROM show_media WHERE kind = 'character' GROUP BY show"),
+  const [shows, eps] = await env.DB.batch([
+    env.DB.prepare(`SELECT s.*, ${ART("s.slug")} AS art, (SELECT COUNT(*) FROM show_ideas i WHERE i.show = s.slug AND i.status = 'new') AS ideas FROM shows s ORDER BY updated_at DESC`),
     env.DB.prepare("SELECT series, COUNT(*) AS n, SUM(status = 'awaiting_approval') AS waiting FROM episodes GROUP BY series"),
   ]);
-  const cover = new Map((media.results as any[]).map((r) => [r.show, r.data]));
   const counts = new Map((eps.results as any[]).map((r) => [r.series, r]));
-  const rows = shows.results as unknown as ShowRow[];
-  const card = (s: ShowRow) => {
-    const c: any = counts.get(s.slug);
-    const line = s.kind === "explainers" ? "Raiyan's channel" : c ? `${c.n} episode${c.n === 1 ? "" : "s"}${c.waiting ? ` · ${c.waiting} to approve` : ""}` : "No episodes yet";
-    return `<a class="card showcard" href="/projects/${esc(s.slug)}">${cover.get(s.slug) ? `<img src="${esc(cover.get(s.slug))}" alt="">` : `<span class="glyph">${s.kind === "explainers" ? "✎" : "✦"}</span>`}
-      <b>${esc(s.name)}</b><small class="muted">${esc(s.kind === "explainers" ? "Explainers" : genreLabel(s.genre))} · ${esc(line)}</small>
-      ${s.status === "ready" ? "" : `<span class="chip ${s.status === "failed" ? "failed" : "running"}">${esc(SHOW_WORDS[s.status] ?? s.status)}</span>`}</a>`;
+  const rows = shows.results as unknown as (ShowRow & { art: string; ideas: number })[];
+  const card = (s: ShowRow & { art: string; ideas: number }) => {
+    const c: any = counts.get(s.slug), href = `/projects/${esc(s.slug)}`;
+    const line = s.kind === "explainers" ? "One topic a video, researched and sourced" : [c ? count(c.n, "episode") : "No episodes yet", s.ideas ? count(s.ideas, "new idea") : ""].filter(Boolean).join(" · ");
+    return `<div class="card vid">${thumb(href, artOf(s.slug, s.art), `Open ${s.name}`)}<div class="in"><h3><a href="${href}">${esc(s.name)}</a></h3>
+      <small>${esc(s.kind === "explainers" ? "Explainers" : genreLabel(s.genre))} · ${esc(line)}</small>
+      ${c?.waiting ? `<p><span class="chip awaiting_approval">${c.waiting} to approve</span></p>` : ""}${s.status === "ready" ? "" : `<p><span class="chip ${s.status === "failed" ? "failed" : "running"}">${esc(SHOW_WORDS[s.status] ?? s.status)}</span></p>`}</div></div>`;
   };
   const series = rows.filter((s) => (s.kind ?? "series") === "series");
   const others = rows.filter((s) => s.kind === "explainers");
-  const body = `<p class="center muted">Each project has its own look, characters, YouTube channel and posting times.</p>
-    <h2>Story series</h2><div class="shelfgrid">${series.map(card).join("")}<a class="card showcard add" href="/projects/new"><b>+ New series</b><small>comedy · horror · thriller · psychological · drama</small></a></div>
-    <h2>Explainers</h2><div class="shelfgrid">${others.map(card).join("")}</div>
-    <h2>Brand campaigns</h2><p class="center muted">Coming later: a client's brand, products and campaign videos as a project.</p>`;
-  return page("Projects", "/projects", body, msg);
+  return page("Shows", "/projects", `<p class="lead">Each show has its own cast, look, YouTube channel and posting times.</p>
+    <a class="btn main" href="/projects/new">New show</a>
+    <h2>Story shows</h2>${series.length ? `<div class="grid">${series.map(card).join("")}</div>` : `<p class="muted">None yet. Give a name and a basic story, and the cloud writes the cast and paints them.</p>`}
+    <h2>Explainers</h2><div class="grid">${others.map(card).join("")}</div>`, { msg });
 }
 
 function newShow(msg: string, g: string): Response {
   const options = GENRES.map(([k, l]) => `<option value="${k}"${k === g ? " selected" : ""}>${l}</option>`).join("");
-  return page("New series", "/projects", `<form method="post" action="/projects/new">
+  return page("New show", "/projects", `<p class="lead">The cloud writes the show's rules and cast, then paints every character. Their pictures appear on the show's page for you to check.</p><form method="post" action="/projects/new">
     <label>Name<input type="text" name="name" required maxlength="80" placeholder="e.g. Night Guard"></label>
     <label>Genre<select name="genre">${options}</select></label>
     <label>Language<select name="language"><option value="bangla">Bangla</option><option value="english">English</option></select></label>
     <label>The basic story<textarea name="premise" required maxlength="3000" rows="4" placeholder="A night guard at an old Tejgaon factory starts hearing the machines run after midnight."></textarea></label>
     <label>Characters, a line each (optional: the writers invent the rest)<textarea name="characters" maxlength="3000" rows="4" placeholder="Rafi, 30s, the guard, nervous, sends money home&#10;Mina, his sister, nurse, does not believe in ghosts"></textarea></label>
     <label>Look (optional)<input type="text" name="look" maxlength="300" placeholder="Leave empty for the genre's look"></label>
-    <button class="big">Create the show</button></form>
-    <p class="muted" style="text-align:center">The engine writes the show's rules and cast, then paints every character. Their pictures appear here for you to check.</p>`, msg);
+    <button class="big">Create the show</button></form>`, { msg, back: ["/projects", "Shows"] });
 }
 
 async function createShow(request: Request, env: Env, who: string): Promise<Response> {
@@ -176,49 +166,48 @@ async function createShow(request: Request, env: Env, who: string): Promise<Resp
   for (let i = 2; await env.DB.prepare("SELECT 1 FROM shows WHERE slug = ?").bind(slug).first(); i++) slug = `${slugify(name)}-${i}`;
   const t = now();
   await env.DB.prepare(`INSERT INTO shows (slug, name, genre, language, premise, characters, look, status, detail, created_by, created_at, updated_at)
-    VALUES (?,?,?,?,?,?,?,'queued','Waiting for the engine.',?,?,?)`).bind(slug, name, genre, language, premise, get("characters", 3000), get("look", 300), by(who), t, t).run();
+    VALUES (?,?,?,?,?,?,?,'queued','Waiting for the cloud to start.',?,?,?)`).bind(slug, name, genre, language, premise, get("characters", 3000), get("look", 300), by(who), t, t).run();
   await env.DB.prepare("UPDATE shows SET slots = ? WHERE slug = ?").bind(DEFAULT_SLOTS, slug).run();
   return redirect(`/projects/${slug}`, `Show created. ${await engineNote(env)}`);
 }
 
 async function showPage(env: Env, slug: string, msg: string): Promise<Response> {
   const s = await env.DB.prepare("SELECT * FROM shows WHERE slug = ?").bind(slug).first<ShowRow>();
-  if (!s) return page("Not found", "/projects", `<p><a href="/projects">Back to projects</a></p>`, msg, 404);
+  if (!s) return notFound("/projects", "See all shows");
   if (s.kind === "explainers") return explainersPage(env, s, msg);
   const [media, eps, ideas, counts] = await env.DB.batch([
-    env.DB.prepare("SELECT kind, name, data FROM show_media WHERE show = ? ORDER BY kind, name").bind(slug),
-    env.DB.prepare("SELECT e.*, (SELECT COUNT(*) FROM shorts s WHERE s.episode = e.id AND s.status = 'awaiting_approval') AS shorts_waiting FROM episodes e WHERE series = ? ORDER BY created_at DESC LIMIT 50").bind(slug),
+    env.DB.prepare("SELECT kind, name FROM show_media WHERE show = ? ORDER BY kind, name").bind(slug),
+    env.DB.prepare(`SELECT e.*, ${ART("e.series", "e.id")} AS art, (SELECT COUNT(*) FROM shorts s WHERE s.episode = e.id AND s.status = 'awaiting_approval') AS shorts_waiting FROM episodes e WHERE series = ? ORDER BY created_at DESC LIMIT 50`).bind(slug),
     env.DB.prepare("SELECT * FROM show_ideas WHERE show = ? AND status = 'new' ORDER BY id").bind(slug),
     env.DB.prepare("SELECT c.episode, COUNT(*) AS n FROM episode_comments c JOIN episodes e ON e.id = c.episode WHERE e.series = ? GROUP BY c.episode").bind(slug),
   ]);
   const commentCount = new Map((counts.results as any[]).map((r) => [r.episode, r.n]));
+  const base = `/projects/${esc(s.slug)}`;
   const pics = (kind: string) => (media.results as any[]).filter((r) => r.kind === kind)
-    .map((r) => `<figure class="${kind}"><img src="${esc(r.data)}" alt="${esc(r.name)}"><figcaption>${esc(r.name.replace(/_/g, " "))}</figcaption></figure>`).join("");
+    .map((r) => `<figure><img src="${base}/art/${kind}/${esc(r.name)}" alt="${esc(r.name)}" loading="lazy"><figcaption>${esc(r.name.replace(/_/g, " "))}</figcaption></figure>`).join("");
   const cast = pics("character"), places = pics("place");
   const pc = await pcStatus(env);
   const episodes = (eps.results as unknown as EpisodeRow[]).map((e) => {
     const n = commentCount.get(e.id) ?? 0;
-    return runCard(e, pc, `<br><small><a href="/episodes/${encodeURIComponent(e.id)}">${n ? `${n} comment${n === 1 ? "" : "s"}` : "No comments yet"} · open to watch and comment</a></small>`);
+    return runCard(e, pc, n ? `<p><small><a href="/episodes/${encodeURIComponent(e.id)}#comments">${count(n, "comment")}</a></small></p>` : "");
   }).join("");
   const ready = s.status === "ready";
-  const base = `/projects/${esc(s.slug)}`;
-  const ideaCards = (ideas.results as any[]).map((i) => `<div class="card idea"><b>${esc(i.title)}</b><p>${esc(i.pitch)}</p>${i.why ? `<small class="muted">${esc(i.why)}</small>` : ""}
-    <div class="row"><form method="post" action="${base}/ideas/${i.id}/start"><button>Start this episode</button></form>
-    <form method="post" action="${base}/ideas/${i.id}/dismiss"><button>Not this one</button></form></div></div>`).join("");
-  const thinking = s.ideas_wanted ? `<p class="msg">Claude is thinking up the next episodes from the story so far and your comments. They appear here in a few minutes.</p>` : "";
-  const ideasBlock = ready ? `<h2>Next episode ideas</h2>${thinking}${ideaCards || (thinking ? "" : `<p class="muted">No ideas waiting.</p>`)}
-    <form method="post" action="${base}/ideas"><button>${ideaCards ? "Suggest different ideas" : "Suggest ideas"}</button></form>` : "";
-  const start = ready ? `<h2>Your own idea</h2><form method="post" action="/new"><input type="hidden" name="kind" value="story"><input type="hidden" name="show" value="${esc(s.slug)}">
-    <textarea name="brief" rows="3" required maxlength="2000" placeholder="What happens in this one?"></textarea><button class="big">Start episode</button></form>`
+  const ideaCards = (ideas.results as any[]).map((i) => `<div class="card"><h3>${esc(i.title)}</h3><p>${esc(i.pitch)}</p>${i.why ? `<small>${esc(i.why)}</small>` : ""}
+    <div class="row">${form(`${base}/ideas/${i.id}/start`, "Start this episode", "main")}${form(`${base}/ideas/${i.id}/dismiss`, "Not this one", "quiet")}</div></div>`).join("");
+  const thinking = s.ideas_wanted ? `<p class="msg">New ideas are on their way, based on the story so far and your comments. They come with the cloud's next run.</p>` : "";
+  const make = ready ? `<h2 id="make">Next episode</h2><form method="post" action="/new" class="card"><input type="hidden" name="kind" value="story"><input type="hidden" name="show" value="${esc(s.slug)}">
+    <label style="margin-top:0">Your own idea<textarea name="brief" rows="3" required maxlength="2000" placeholder="What happens in this one? A sentence or two is enough."></textarea></label><button class="big">Start episode</button></form>
+    ${thinking}${ideaCards ? `<h3 style="margin:22px 0 10px">Or pick an idea</h3><div class="grid">${ideaCards}</div>` : ""}${s.ideas_wanted ? "" : form(`${base}/ideas`, ideaCards ? "Suggest different ideas" : "Suggest ideas")}`
     : `<p class="msg">${esc(SHOW_WORDS[s.status] ?? s.status)}. ${esc(s.detail)}</p>`;
-  return page(s.name, "/projects", `<p style="text-align:center"><span class="chip">${esc(genreLabel(s.genre))}</span><span class="chip">${esc(s.language)}</span>
-    <span class="chip ${ready ? "approved" : s.status === "failed" ? "failed" : "running"}">${esc(SHOW_WORDS[s.status] ?? s.status)}</span></p>
-    ${projectStrip(s)}
-    <div class="card"><small class="muted">THE STORY</small><p>${esc(s.premise)}</p>${s.characters ? `<small class="muted">CHARACTER NOTES</small><p style="white-space:pre-wrap">${esc(s.characters)}</p>` : ""}</div>
-    <h2>Episodes</h2>${episodes || `<p class="muted">None yet.</p>`}
-    ${ideasBlock}${start}
-    <h2>Cast</h2>${cast ? `<div class="gallery">${cast}</div>` : `<p class="muted">Pictures appear when the cast is painted.</p>`}
-    ${places ? `<h2>Places</h2><div class="gallery wide">${places}</div>` : ""}`, msg);
+  const cover = (media.results as any[]).find((r) => r.kind === "place");
+  return page(s.name, "/projects", `${cover ? `<div class="thumb" style="border-radius:20px;max-height:300px;width:100%"><img src="${base}/art/place/${esc(cover.name)}" alt=""></div>` : ""}
+    <h1 style="margin-top:16px">${esc(s.name)}</h1><p><span class="chip">${esc(genreLabel(s.genre))}</span> <span class="chip">${esc(s.language.replace(/^./, (c) => c.toUpperCase()))}</span></p>
+    <p class="lead">${esc(s.premise)}</p>
+    ${make}
+    <h2>Episodes</h2>${episodes ? `<div class="grid">${episodes}</div>` : `<p class="muted">None yet. Start the first one above.</p>`}
+    <h2>Cast</h2>${cast ? `<div class="gallery">${cast}</div>` : `<p class="muted">Pictures appear when the cast is painted.</p>`}${s.characters ? `<details><summary>Character notes</summary><p class="pre">${esc(s.characters)}</p></details>` : ""}
+    ${places ? `<h2>Places</h2><div class="gallery wide">${places}</div>` : ""}
+    <h2>Posting</h2>${projectStrip(s)}`, { msg, heading: false, back: ["/projects", "Shows"] });
 }
 
 async function ideaAction(env: Env, slug: string, id: number, action: string, who: string): Promise<Response> {
@@ -258,42 +247,42 @@ export function parseSlots(raw: string | undefined): Slot[] {
 const slotWords = (x: Slot) => `${DAYS.find(([k]) => k === x.days)?.[1]} at ${x.time}: ${TYPES.find(([k]) => k === x.type)?.[1]}`;
 
 function projectStrip(s: ShowRow): string {
-  const slots = parseSlots(s.slots);
-  return `<div class="card strip"><div><small class="muted">YOUTUBE</small><br>${s.yt_channel ? `${esc(s.yt_channel)} ✓` : `${s.youtube ? esc(s.youtube) + " · " : ""}<span class="muted">not connected</span>`}</div>
-    <div><small class="muted">POSTING (DHAKA TIME)</small><br>${slots.length ? slots.map((x) => esc(slotWords(x))).join("<br>") : `<span class="muted">No slots</span>`}</div>
-    <div><a class="pill" href="/projects/${esc(s.slug)}/settings">⚙ Settings</a></div></div>`;
+  const slots = parseSlots(s.slots), series = (s.kind ?? "series") === "series";
+  return `<div class="card"><p style="margin-top:0"><small>YouTube channel</small><br>${s.yt_channel ? `<b>${esc(s.yt_channel)} ✓</b>` : `${s.youtube ? `<b>${esc(s.youtube)}</b>, ` : ""}not connected yet`}</p>
+    <p><small>Posting times, Dhaka</small><br>${!series ? "Explainers are uploaded by hand after you approve them." : slots.length ? slots.map((x) => esc(slotWords(x))).join("<br>") : "None set, so nothing is scheduled"}</p>
+    <a class="btn" href="/projects/${esc(s.slug)}/settings">Change settings</a></div>`;
 }
 
 async function explainersPage(env: Env, s: ShowRow, msg: string): Promise<Response> {
   const [topics, videos] = await env.DB.batch([
-    env.DB.prepare("SELECT status, COUNT(*) AS n FROM topics GROUP BY status"),
-    env.DB.prepare("SELECT status, COUNT(*) AS n FROM videos GROUP BY status"),
+    env.DB.prepare("SELECT COUNT(*) AS n, SUM(status = 'approved') AS lined FROM topics WHERE status IN ('proposed','approved')"),
+    env.DB.prepare("SELECT COUNT(*) AS n, SUM(status IN ('awaiting_approval','needs_attention')) AS waiting, SUM(status = 'published') AS live FROM videos"),
   ]);
-  const tally = (r: any[]) => r.map((x) => `${x.n} ${esc(String(x.status).replace(/_/g, " "))}`).join(" · ") || "none yet";
-  return page(s.name, "/projects", `${projectStrip(s)}
-    <div class="card"><p>${esc(s.premise)}</p><p><b>Topics:</b> ${tally(topics.results as any[])}<br><b>Videos:</b> ${tally(videos.results as any[])}</p>
-    <div class="row"><a class="pill" href="/topics">Topics</a><a class="pill" href="/videos">Videos</a><a class="pill" href="/settings">Engine settings</a><a class="pill" href="/new?kind=explainer">✦ New explainer</a></div></div>
-    <p class="muted center">The explainer engine is Raiyan's; these pages are his, unchanged.</p>`, msg);
+  const t = topics.results[0] as any, v = videos.results[0] as any;
+  return page(s.name, "/projects", `<p class="lead">Research, script, pictures and voice, with a source for every claim.</p>
+    <div class="card facts"><div><small>Videos made</small><br><b>${v.n}</b></div><div><small>To review</small><br><b>${v.waiting ?? 0}</b></div><div><small>Published</small><br><b>${v.live ?? 0}</b></div><div><small>Topics lined up</small><br><b>${t.lined ?? 0}</b></div></div>
+    <div class="row"><a class="btn main" href="/new?kind=explainer">New explainer</a><a class="btn" href="/videos">Videos</a><a class="btn" href="/topics">Topics</a><a class="btn" href="/comments">YouTube replies</a><a class="btn" href="/settings">Explainer settings</a></div>
+    <h2>Posting</h2>${projectStrip(s)}`, { msg, back: ["/projects", "Shows"] });
 }
 
 async function settingsPage(env: Env, slug: string, msg: string): Promise<Response> {
   const s = await env.DB.prepare("SELECT * FROM shows WHERE slug = ?").bind(slug).first<ShowRow>();
-  if (!s) return page("Not found", "/projects", `<p><a href="/projects">Back to projects</a></p>`, msg, 404);
+  if (!s) return notFound("/projects", "See all shows");
   const slots = parseSlots(s.slots);
   const sel = (name: string, opts: [string, string][], v: string, blank = false) =>
     `<select name="${name}">${blank ? `<option value="">(none)</option>` : ""}${opts.map(([k, l]) => `<option value="${k}"${k === v ? " selected" : ""}>${l}</option>`).join("")}</select>`;
   const rows = Array.from({ length: SLOT_ROWS }, (_, i) => {
     const x = slots[i];
-    return `<div class="slot">${sel(`days${i}`, DAYS, x?.days ?? "", true)}<input type="time" name="time${i}" value="${esc(x?.time ?? "")}">${sel(`type${i}`, TYPES, x?.type ?? "short")}</div>`;
+    return `<div class="slot">${sel(`days${i}`, DAYS, x?.days ?? "", true)}<input type="time" aria-label="Time" name="time${i}" value="${esc(x?.time ?? "")}">${sel(`type${i}`, TYPES, x?.type ?? "short")}</div>`;
   }).join("");
   const series = (s.kind ?? "series") === "series";
   return page(`${s.name}: settings`, "/projects", `<form method="post" action="/projects/${esc(s.slug)}/settings">
     <label>Name<input type="text" name="name" required maxlength="80" value="${esc(s.name)}"></label>
     ${series ? `<label>Look (every new picture is painted in this style)<textarea name="look" rows="3" maxlength="300">${esc(s.look)}</textarea></label>
     <label>Language<select name="language"><option value="bangla"${s.language === "bangla" ? " selected" : ""}>Bangla</option><option value="english"${s.language === "english" ? " selected" : ""}>English</option></select></label>` : ""}
-    <label>YouTube channel (its name or @handle; connecting it comes with posting)<input type="text" name="youtube" maxlength="100" value="${esc(s.youtube ?? "")}" placeholder="@yourchannel"></label>
-    <h2>Posting times (Dhaka)</h2><p class="muted">${series ? "Approved videos fill these slots in order. Leave a row on (none) to remove it." : "Explainers are still uploaded by hand, so these times are only a plan: nothing is posted from them yet."}</p>${rows}
-    <button class="big">Save</button></form><p class="center"><a href="/projects/${esc(s.slug)}">Back to the project</a></p>`, msg);
+    <label>YouTube channel <small>its name or @handle, for your own reference</small><input type="text" name="youtube" maxlength="100" value="${esc(s.youtube ?? "")}" placeholder="@yourchannel"></label>
+    ${series ? `<h2>Posting times (Dhaka)</h2><p class="muted">Approved videos fill these slots in order. Choose (none) to remove one.</p>${rows}` : `<p class="muted">Explainers are uploaded by hand, so they have no posting times.</p>`}
+    <button class="big">Save</button></form>`, { msg, back: [`/projects/${s.slug}`, s.name] });
 }
 
 async function saveSettings(request: Request, env: Env, slug: string): Promise<Response> {
@@ -307,10 +296,11 @@ async function saveSettings(request: Request, env: Env, slug: string): Promise<R
   const look = series ? get("look", 300) || s.look : s.look;
   const language = series ? (get("language", 10) === "english" ? "english" : "bangla") : s.language;
   const slots = parseSlots(JSON.stringify(Array.from({ length: SLOT_ROWS }, (_, i) => ({ days: get(`days${i}`, 10), time: get(`time${i}`, 5), type: get(`type${i}`, 10) }))));
+  const kept = series ? JSON.stringify(slots) : (s.slots ?? "[]"); // an explainer project shows no posting rows
   const half = Array.from({ length: SLOT_ROWS }, (_, i) => i).filter((i) => !!get(`days${i}`, 10) !== !!get(`time${i}`, 5)).map((i) => i + 1);
   const note = half.length ? ` Posting row ${half.join(" and ")} was left out: it needs both a day and a time.` : "";
   const dirty = series && (name !== s.name || look !== s.look || language !== s.language) ? 1 : (s.settings_dirty ?? 0);
   await env.DB.prepare("UPDATE shows SET name = ?, look = ?, language = ?, youtube = ?, slots = ?, settings_dirty = ?, updated_at = ? WHERE slug = ?")
-    .bind(name, look, language, get("youtube", 100), JSON.stringify(slots), dirty, now(), slug).run();
-  return redirect(`/projects/${slug}`, `${dirty && series ? "Saved. The engine updates the show the next time it runs; new pictures use the new look." : "Saved."}${note}`);
+    .bind(name, look, language, get("youtube", 100), kept, dirty, now(), slug).run();
+  return redirect(`/projects/${slug}`, `${dirty && series ? "Saved. The cloud updates the show at its next run, and new pictures use the new look." : "Saved."}${note}`);
 }

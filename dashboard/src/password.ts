@@ -5,7 +5,7 @@
 // password, so changing the password signs everyone out, and a short password cannot be worked out
 // from a cookie. Invite links need SESSION_SECRET; a revoked invite stops working at once.
 import type { Env } from "./db";
-import { CSP, emblem, THEME_CSS } from "./theme";
+import { gate } from "./ui";
 
 export const COOKIE = "dash_session";
 export const MIN_LENGTH = 4;
@@ -18,7 +18,7 @@ const enc = new TextEncoder();
 
 /** A sign-out link for password and invite sessions; other sign-ins have nothing to sign out of here. */
 export const signOut = (who: string): string =>
-  who === "password" || who.startsWith("invite:") ? `<p class="center"><a href="/logout">Sign out</a></p>` : "";
+  who === "password" || who.startsWith("invite:") ? `<p><a class="btn" href="/logout">Sign out</a></p>` : "";
 
 export const passwordOn = (env: Env): boolean => (env.DASHBOARD_PASSWORD ?? "").length >= MIN_LENGTH;
 
@@ -86,21 +86,15 @@ export async function handleJoin(request: Request, env: Env): Promise<Response |
   const url = new URL(request.url);
   const m = /^\/join\/([A-Za-z0-9_-]{20,100})$/.exec(url.pathname);
   if (!m || request.method !== "GET") return null;
-  if (!invitesOn(env)) return html(`<p class="msg">Invite links are not switched on.</p>`, 403);
+  if (!invitesOn(env)) return gate(`<p class="msg">Invite links are not switched on.</p>`, 403);
   const row = await env.DB.prepare("SELECT id FROM invites WHERE key_hash = ? AND revoked = 0").bind(await sha256hex(m[1])).first<{ id: number }>();
-  if (!row) return html(`<p class="msg">This invite link is not valid any more. Ask for a new one.</p>`, 403);
+  if (!row) return gate(`<p class="msg">This invite link is not valid any more. Ask for a new one.</p>`, 403);
   return new Response(null, { status: 303, headers: { location: "/", "set-cookie": await sessionCookie(env, url, `i${row.id}`) } });
 }
 
-const html = (body: string, status = 200, extra: Record<string, string> = {}) =>
-  new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
-    `<title>Sign in</title><style>${THEME_CSS}</style></head><body><header class="mast">${emblem(190)}<div class="word">AUTOPILOT</div>` +
-    `<p class="tag">ink · light · story</p></header><div class="gate">${body}</div></body></html>`,
-    { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": CSP, ...extra } });
-
-const form = (note = "") => html(`${note ? `<p class="msg">${note.replace(/<\/?p>/g, "")}</p>` : ""}<form method="post" action="/login">` +
-  `<input type="password" name="password" autocomplete="current-password" placeholder="Password" required autofocus>` +
-  `<button style="width:100%">Enter</button></form>`, note ? 401 : 200);
+const form = (note = "") => gate(`${note ? `<p class="msg warn" role="alert">${note.replace(/<\/?p>/g, "")}</p>` : ""}<form method="post" action="/login">` +
+  `<label for="pw">Password</label><input id="pw" type="password" name="password" autocomplete="current-password" required autofocus>` +
+  `<button class="big">Sign in</button></form>`, note ? 401 : 200);
 
 /** Handles /login and /logout. Returns null for any other path, or when password sign-in is off. */
 export async function handleLogin(request: Request, env: Env): Promise<Response | null> {

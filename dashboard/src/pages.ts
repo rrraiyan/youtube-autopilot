@@ -1,9 +1,10 @@
+import { activityOf, Activity, answer, commentText, EXPLAINER_STEPS, isQuestion, noteStatement, panel, reached, talk, Where } from "./activity";
 import { decide, Env, getSettings, now, setSetting } from "./db";
 import { dispatch } from "./github";
 import { deleteKeys, signedUrl } from "./store";
 import { when } from "./posts";
 import { libraryTabs } from "./theme";
-import { count, esc, form as button, notFound, page, redirect } from "./ui";
+import { by, count, esc, form as button, live, notFound, page, redirect } from "./ui";
 
 const PROFILES = ["geography", "history", "science"];
 
@@ -85,7 +86,56 @@ const field = (f: FormData, name: string): string => {
   return typeof v === "string" ? v : "";
 };
 
-export async function handlePages(request: Request, env: Env): Promise<Response> {
+// ---------- Following an explainer ----------
+
+const PROGRESS: [RegExp, number, string][] = [[/^Checking which AI/, 1, "Checking which AI helpers are free."], [/^Research/, 1, "Finding and reading sources."], [/^Script: checking/, 2, "Checking every claim in the script."], [/^Script/, 2, "Writing the script."],
+  [/^Pictures/, 3, "Planning a picture for every phrase."], [/^Reels: voic/, 4, "Recording the reels."], [/^Reels: render/, 4, "Putting the reels together."], [/^Reels/, 4, "Choosing pictures for the reels."],
+  [/^Long video: voic/, 4, "Recording the long video."], [/^Long video: render/, 4, "Putting the long video together."], [/^Long video/, 4, "Choosing pictures for the long video."]];
+
+/** Where an explainer is on its road, from its topic's state and the maker's last line. */
+export function whereTopic(status: string, progress = ""): Where {
+  const steps = EXPLAINER_STEPS;
+  if (status === "making") { const p = PROGRESS.find(([re]) => re.test(progress ?? "")); return { steps, at: p?.[1] ?? 1, mood: "go", now: p?.[2] ?? (progress || "The cloud has started on it.") }; }
+  if (status === "made") return { steps, at: 5, mood: "done", now: "Ready." };
+  if (status === "failed") return { steps, at: 1, mood: "stop", now: "It didn't work." };
+  return { steps, at: 0, mood: "wait", now: "In line. The cloud hasn't started on it yet." };
+}
+
+const instant = (env: Env): boolean => Boolean(env.GITHUB_TOKEN && env.GITHUB_REPO);
+const topicWait = (env: Env): string => instant(env) ? "The cloud was asked to start. That can take a few minutes. If nothing moves, tap Make now." : "Explainers can't start straight away until the GitHub key is added. Until then the first in line is made on Monday at 12:00, Dhaka time.";
+const topicStop = (a: Activity): number => Number(a.stage) || 0;
+
+/** An explainer before its video exists. Once it does, its own page takes over. */
+async function topicPage(env: Env, id: number, msg: string): Promise<Response> {
+  const [t, v] = await Promise.all([env.DB.prepare("SELECT * FROM topics WHERE id = ?").bind(id).first<any>(), env.DB.prepare("SELECT id, status FROM videos WHERE topic_id = ? ORDER BY id DESC LIMIT 1").bind(id).first<{ id: number; status: string }>()]);
+  if (!t) return notFound("/topics", "See all topics");
+  if (v && !["approved", "proposed"].includes(t.status)) return redirect(`/videos/${v.id}`, msg);
+  const rows = await activityOf(env, `t:${id}`), open = ["approved", "proposed"].includes(t.status);
+  return page(t.title, "/topics", `<p><span class="chip">${open ? "In line" : esc(String(t.status).replace(/^./, (c) => c.toUpperCase()))}</span> <small>Explainer</small></p>
+    ${live("where", t.status === "rejected" ? `<p class="muted">This topic was removed.</p>` : panel(whereTopic(t.status), reached(rows, t.created_at, topicStop), open ? `<p>${topicWait(env)}</p>` : ""))}
+    ${open ? `<div class="row">${button(`/topics/${id}/now`, "Make now", "main")}${button(`/topics/${id}/reject`, "Remove", "quiet")}</div>` : ""}
+    ${talk(rows, `/topics/${id}/comment`, { hint: "Before it is started, your comments are added to the notes the writer reads." })}
+    ${t.detail ? `<h2>Your notes</h2><p class="pre">${esc(t.detail)}</p>` : ""}`, { msg, poll: open || t.status === "making" ? 10 : undefined, back: ["/topics", "Explainer topics"] });
+}
+
+async function topicComment(request: Request, env: Env, id: number, who: string): Promise<Response> {
+  const [t, v] = await Promise.all([env.DB.prepare("SELECT * FROM topics WHERE id = ?").bind(id).first<any>(), env.DB.prepare("SELECT id, status, metadata FROM videos WHERE topic_id = ? ORDER BY id DESC LIMIT 1").bind(id).first<any>()]);
+  if (!t) return redirect("/topics", "That topic is not here.");
+  const open = ["approved", "proposed"].includes(t.status), back = v && !open ? `/videos/${v.id}` : `/topics/${id}`;
+  const text = await commentText(request), author = by(who), at = now();
+  if (!text) return redirect(back, "Write something first.");
+  let kept = "Noted, for everyone who signs in. It doesn't change this video.";
+  if (open && !isQuestion(text)) {
+    await env.DB.prepare("UPDATE topics SET note = substr(note || ?, 1, 4000) WHERE id = ?").bind(`${t.note ? "\n" : ""}${text}`, id).run();
+    kept = "Added to the notes the writer reads.";
+  }
+  const w = whereTopic(t.status, jsonOr<any>(v?.metadata ?? "", {}).progress);
+  const status = open ? `It's in line and hasn't been started. ${topicWait(env)}` : t.status === "making" ? `It's on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now} I can't say exactly when it will be ready.` : v ? `${statusWords(v.status)}.` : "This topic is closed.";
+  await env.DB.batch([noteStatement(env, `t:${id}`, "comment", text, { author, at }), noteStatement(env, `t:${id}`, "reply", answer(status, text, kept), { at: new Date(Date.parse(at) + 1).toISOString() })]);
+  return redirect(back, "Comment added.", "#comments");
+}
+
+export async function handlePages(request: Request, env: Env, who = ""): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
   const msg = url.searchParams.get("msg") ?? "";
@@ -94,11 +144,13 @@ export async function handlePages(request: Request, env: Env): Promise<Response>
     if (path === "/videos") return videoList(env, msg);
     if ((m = /^\/videos\/(\d+)$/.exec(path))) return videoPage(env, Number(m[1]), msg);
     if (path === "/topics") return topicsPage(env, msg);
+    if ((m = /^\/topics\/(\d+)$/.exec(path))) return topicPage(env, Number(m[1]), msg);
     if (path === "/comments") return commentsPage(env, msg);
     if (path === "/settings") return settingsPage(env, msg);
     return notFound();
   }
   if (request.method !== "POST") return notFound();
+  if ((m = /^\/topics\/(\d+)\/comment$/.exec(path))) return topicComment(request, env, Number(m[1]), who);
   const f = await form(request);
   if (!f) return new Response("Bad form", { status: 400 });
   if ((m = /^\/videos\/(\d+)\/(approve|reject|edit|publish)$/.exec(path))) return videoAction(env, Number(m[1]), m[2], f);
@@ -174,11 +226,13 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
     const link = await signedUrl(env, f.key);
     if (link) players += `<figure style="margin:0 0 16px"><video controls playsinline preload="metadata" src="${esc(link)}"></video>${files.length > 1 ? `<figcaption><small>${esc(String(f.role).replace(/^./, (c) => c.toUpperCase()))}</small></figcaption>` : ""}</figure>`;
   }
-  const open = v.status !== "published" && v.status !== "rejected";
-  let body = `${players || `<p class="msg">${open ? "There is no video to play here yet." : "The video files were deleted when this was closed."}</p>`}<h1>${esc(videoTitle(v))}</h1>
+  const open = v.status !== "published" && v.status !== "rejected", making = v.status === "making";
+  const rows = await activityOf(env, `t:${v.topic_id}`), started = String((v as any).created_at);
+  let body = `${players || (making ? "" : `<p class="msg">${open ? "There is no video to play here yet." : "The video files were deleted when this was closed."}</p>`)}<h1>${esc(videoTitle(v))}</h1>
 <p><span class="chip ${esc(v.status)}">${esc(statusWords(v.status))}</span> <small>Explainer</small></p>`;
   if (v.note) body += `<p>Note: ${esc(v.note)}</p>`;
-  if (meta.progress) body += `<p>${v.status === "making" ? "Now" : "Stopped during"}: ${esc(meta.progress)}</p>`;
+  if (making) body += live("where", panel(whereTopic("making", meta.progress), reached(rows, started, topicStop), `<p class="muted">You can close this page. The finished video appears on Home.</p>`));
+  else if (meta.progress) body += `<p>Stopped during: ${esc(meta.progress)}</p>`;
   if (v.youtube_url) body += `<p>${youtubeId(v.youtube_url) ? `<a class="btn" href="https://youtu.be/${esc(youtubeId(v.youtube_url))}" rel="noreferrer">Open on YouTube</a>` : esc(v.youtube_url)}</p>`;
   if (v.issues !== "[]") body += `<h2>What needs a look</h2><ul>${issueList(v.issues)}</ul>`;
   const notes = [...(Array.isArray(meta.qa) ? meta.qa : []).filter((q: any) => q?.check !== "qa:info"), ...(Array.isArray(meta.degraded) ? meta.degraded : [])];
@@ -192,7 +246,8 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
 <label>Tags<textarea readonly rows="3">${esc(tags)}</textarea></label>
 <form method="post" action="/videos/${id}/publish"><label>YouTube link<input type="text" name="link" placeholder="https://youtu.be/..."></label><button class="main">Mark as published and delete the stored files</button></form>`;
   }
-  if (open) {
+  if (making || rows.length) body += talk(rows, `/topics/${v.topic_id}/comment`, { hint: "Notes stay with this explainer for everyone who signs in." });
+  if (open && !making) {
     body += `<details${v.status === "approved" ? "" : " open"}><summary>Title, description and tags</summary><form method="post" action="/videos/${id}/edit">
 <label>Title<input type="text" name="title" value="${esc(meta.title ?? "")}"></label>
 <label>Description<textarea name="description">${esc(meta.description ?? "")}</textarea></label>
@@ -214,8 +269,8 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
     });
     body += "</details>";
   }
-  body += `<p><small>Took ${esc(Math.round(Number(v.minutes) || 0))} minutes and ${esc(v.ai_calls)} AI requests.</small></p>`;
-  return page(videoTitle(v), "/videos", body, { msg, heading: false, back: ["/videos", "Explainers"] });
+  if (!making) body += `<p><small>Took ${esc(Math.round(Number(v.minutes) || 0))} minutes and ${esc(v.ai_calls)} AI requests.</small></p>`;
+  return page(videoTitle(v), "/videos", body, { msg, poll: making ? 10 : undefined, heading: false, back: ["/videos", "Explainers"] });
 }
 
 async function deleteVideoFiles(env: Env, v: VideoRow): Promise<number> {
@@ -307,7 +362,7 @@ async function topicsPage(env: Env, msg: string): Promise<Response> {
     body += `<div class="card"><h3>${esc(t.title)}</h3><span class="chip failed">Didn't work</span><div class="row">${button(`/topics/${t.id}/approve`, "Try again")}</div></div>`;
   }
   const lined = rows.filter((t) => t.status === "approved"), fresh = rows.filter((t) => t.status !== "approved");
-  const card = (t: any) => `<div class="card"><h3>${esc(t.title)}</h3><small>${({ manual: "Added by hand", trend: "Trending", comment: "Asked in a comment" } as Record<string, string>)[t.source] ?? cap(t.source)}</small>${t.detail ? `<p>${esc(t.detail)}</p>` : ""}
+  const card = (t: any) => `<div class="card"><h3><a href="/topics/${t.id}">${esc(t.title)}</a></h3><small>${({ manual: "Added by hand", trend: "Trending", comment: "Asked in a comment" } as Record<string, string>)[t.source] ?? cap(t.source)}</small>${t.detail ? `<p>${esc(t.detail)}</p>` : ""}
 <div class="row">${t.status === "approved" ? button(`/topics/${t.id}/now`, "Make now", "main") + button(`/topics/${t.id}/next`, "Make next") : button(`/topics/${t.id}/approve`, "Approve", "main") + button(`/topics/${t.id}/now`, "Make now")}${button(`/topics/${t.id}/reject`, "Remove", "quiet")}</div></div>`;
   body += `<h2>Lined up</h2>${lined.length ? `<div class="grid">${lined.map(card).join("")}</div>` : `<p class="muted">None yet. Approve a suggestion or add your own.</p>`}
 <h2>Suggestions</h2>${fresh.length ? `<div class="grid">${fresh.map(card).join("")}</div>` : `<p class="muted">New suggestions arrive with the daily run.</p>`}`;
@@ -348,10 +403,11 @@ async function topicAction(env: Env, id: number, action: string, f: FormData): P
     .bind(id)
     .run();
   await decide(env, "topic", ref, "approve", t.title, "", action === "now" ? "make now" : "make next");
+  await noteStatement(env, `t:${id}`, "step", action === "now" ? "Asked to make this one now." : "Moved to the front of the line.").run();
   if (action === "next") return redirect("/topics", "This topic will be made next.");
   const settings = await getSettings(env);
   const result = await dispatch(env, settings.github_ref, id);
-  return redirect("/topics", result.message);
+  return redirect(`/topics/${id}`, result.message);
 }
 
 // ---------- Comments ----------
@@ -416,6 +472,7 @@ async function connections(env: Env): Promise<string> {
     ${line(start, "Instant start", start ? "Create starts the cloud straight away." : "Your requests wait for the cloud's own check, every few hours. It needs a GitHub key from the repository's owner.")}
     ${line(store, "Video storage", store ? "Finished videos play here." : "Finished videos can't play here until the storage details are added.")}
     ${(shows.results as any[]).map((s) => line(Boolean(s.yt_channel) && !s.yt_problem, `YouTube: ${s.name}`, s.yt_problem || s.yt_channel || "Approved videos wait on the schedule until a channel is connected.")).join("")}</div>
+    <p><a class="btn" href="/channels">YouTube channels</a></p>
     <p><small>${seen ? `The cloud last reported ${esc(when(seen))}, Dhaka time.` : "The cloud has not reported yet."}</small></p>`;
 }
 

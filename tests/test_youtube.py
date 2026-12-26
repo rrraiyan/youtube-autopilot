@@ -148,3 +148,29 @@ def test_free_days_start_at_the_right_hour():
     usage.count("voice", winter - timedelta(hours=2))
     usage.count("voice", winter)
     assert usage.today(winter)[0]["used"] == 1
+
+
+def test_a_channel_connected_on_the_dashboard_posts_with_its_pass(pc, monkeypatch):
+    (pc / ".youtube" / "com.json").unlink()
+
+    class Away(Dash):
+        passes = {"access_token": "hour"}
+
+        def _call(self, path, body=None, timeout=15):
+            if path == "/api/youtube":
+                return {"shows": ["com", "../bad"]}
+            if path.endswith("/pass"):
+                return self.passes
+            return super()._call(path, body, timeout)
+
+    seen = []
+    dash = Away({"due": [POST], "live": []})
+    said = youtube.run(dash, google([httpx.Response(200, json={"id": "abcdefghijk"})], seen=seen), sleep=lambda s: None)
+    assert "ep#1: uploaded" in said
+    assert not any("oauth2" in url for _, url, _, _ in seen)  # the lasting permission stays with the dashboard
+    assert all(h["authorization"] == "Bearer hour" for _, _, h, _ in seen)
+
+    dash = Away({"due": [POST], "live": []})
+    dash.passes = {"problem": "ended"}
+    assert "sign-in expired" in youtube.run(dash, google([]))
+    assert dash.said == []

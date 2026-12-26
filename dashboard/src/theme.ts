@@ -1,5 +1,5 @@
 // One look for every page: a studio app in rickshaw-paint colours. Phone first, with tabs at the thumb; a side menu on
-// wide screens. Pure CSS and inline SVG: no fonts, scripts or outside images, so the strict security policy stays.
+// wide screens. Pure CSS and inline SVG: no fonts or outside images. The one script is our own /app.js; the policy allows no other.
 
 const enc = (svg: string) => `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 
@@ -97,6 +97,20 @@ details{margin:14px 0}summary{cursor:pointer;padding:12px 0;font-weight:650}
 .hero .y,.mark .y{fill:#fff}.thumb:has(.mark){background:var(--sun)}
 .when{width:76px;white-space:nowrap;flex:none;font-weight:750;font-variant-numeric:tabular-nums}.bar{height:9px;border-radius:0 4px 4px 0;background:var(--blue);min-width:3px;margin:8px 0 6px}
 meter{width:100%;height:12px}.foot{margin-top:48px;color:var(--soft);font-size:14px;text-align:center}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.road{padding:48px 26px 0;margin:4px 0 10px}.lane{position:relative;height:8px;border-radius:4px;background:var(--line)}.lane i{position:absolute;inset:0 auto 0 0;border-radius:4px;background:var(--green)}
+.lane b{position:absolute;top:50%;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;background:var(--card);border:3px solid var(--line)}.lane .past{background:var(--green);border-color:var(--green)}.lane .now{background:var(--sun);border-color:var(--ink)}
+.rick{position:absolute;bottom:10px;width:58px;margin-left:-29px;transition:left 1.6s ease-in-out}.rick svg{display:block;width:100%;height:auto;overflow:visible}
+.road.go .rick svg{animation:bob .5s ease-in-out infinite alternate}.road.go .spin{animation:turn 1.1s linear infinite;transform-box:fill-box;transform-origin:center}.road.stop .rick{filter:grayscale(1)}
+@keyframes bob{to{transform:translateY(-1.5px)}}@keyframes turn{to{transform:rotate(360deg)}}@media(prefers-color-scheme:dark){.rick svg{filter:drop-shadow(0 0 .6px #fff3c4) drop-shadow(0 0 .6px #fff3c4) drop-shadow(0 0 .6px #fff3c4)}}
+.road ol{position:relative;list-style:none;margin:12px 0 0;padding:0;height:20px}.road li{position:absolute;transform:translateX(-50%);font-size:12px;color:var(--soft);white-space:nowrap}.road .now{color:var(--ink);font-weight:750}
+.track{padding:16px 16px 10px}.nowline{font-size:19px;line-height:1.35;font-weight:680;letter-spacing:-.01em;margin:14px 0 6px;overflow-wrap:anywhere}.track details{margin:4px 0}
+.stops{list-style:none;margin:0;padding:0}.stops li{position:relative;display:flex;gap:14px;padding:0 0 16px;color:var(--soft)}.stops li:not(:last-child)::before{content:"";position:absolute;left:8px;top:18px;bottom:-4px;width:2px;background:var(--line)}
+.stops .dot{flex:none;width:18px;height:18px;margin-top:3px;border-radius:50%;border:3px solid var(--line);background:var(--card)}.stops .past .dot{background:var(--green);border-color:var(--green)}.stops .past::before{background:var(--green)!important}.stops .now .dot{background:var(--sun);border-color:var(--ink)}.stops .past b,.stops .now b{color:var(--ink)}
+.tick{display:flex;align-items:center;color:var(--soft);font-size:14px;margin:6px 0}.tick[hidden]{display:none}
+.say{display:flex;gap:10px;margin:0 0 14px;max-width:min(560px,92%)}.say p{margin:0 0 3px;padding:10px 14px;border-radius:4px 16px 16px;background:var(--tint);white-space:pre-wrap;overflow-wrap:anywhere}.say .emblem{flex:none;margin-top:6px}
+.say.me{display:block;margin-left:auto;width:fit-content;text-align:right}.say.me p{text-align:left;border-radius:16px 16px 4px;background:var(--sun);color:#17130c}.say.step p{padding:0;background:none;font-weight:600}.say.step{padding-left:14px;border-left:3px solid var(--green)}
+.talk form{border-top:1px solid var(--line);padding-top:12px}.talk textarea{min-height:3.4em;margin:0}.talk form>button{margin-top:10px}button:disabled{opacity:.55;cursor:default}
 .gate{max-width:420px;margin:7vh auto 0;padding:0 16px}.gate .hero{padding:34px 26px 66px}.gate form{margin-top:22px}
 @media(min-width:620px){.grid{grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}.short{grid-template-columns:200px minmax(0,1fr)}.pick.three{grid-template-columns:repeat(3,minmax(0,1fr))}.flow a{font-size:15px;padding:16px 8px}.flow b{font-size:32px}.hero{padding:34px 34px 66px}}
 @media(min-width:960px){body{padding-left:236px}.top,.tabs{display:none}.side{display:flex;flex-direction:column;position:fixed;left:0;top:0;bottom:0;width:236px;overflow:auto;padding:22px 14px;border-right:1px solid var(--line);background:var(--card)}
@@ -105,7 +119,7 @@ meter{width:100%;height:12px}.foot{margin-top:48px;color:var(--soft);font-size:1
 `;
 
 const MAIN: [string, string, string][] = [["/", "Home", "home"], ["/projects", "Shows", "shows"], ["/new", "Create", "add"], ["/calendar", "Schedule", "calendar"], ["/results", "Results", "results"]];
-const MORE: [string, string, string][] = [["/library", "Library", "library"], ["/topics", "Explainer topics", "topics"], ["/comments", "YouTube replies", "replies"], ["/team", "Team", "team"], ["/settings", "Settings", "settings"]];
+const MORE: [string, string, string][] = [["/library", "Library", "library"], ["/topics", "Explainer topics", "topics"], ["/comments", "YouTube replies", "replies"], ["/channels", "YouTube channels", "play"], ["/team", "Team", "team"], ["/settings", "Settings", "settings"]];
 const LIBRARY = ["/library", "/episodes", "/videos"];
 
 /** The menus: tabs and a "More" sheet on phones, a side menu on wide screens. `path` marks the current section. */
@@ -124,4 +138,4 @@ export function libraryTabs(path: string): string {
 }
 
 export const CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; media-src 'self' https:; img-src 'self' https: data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+  "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; media-src 'self' https:; img-src 'self' https: data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";

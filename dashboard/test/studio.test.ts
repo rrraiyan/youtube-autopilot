@@ -75,8 +75,7 @@ describe("Needs you and Library", () => {
       .bind(t.meta.last_row_id, JSON.stringify({ progress: "Long video: voicing 80 sentences" })).run();
     const html = await get("/");
     expect(html).toContain(`href="/videos/${v.meta.last_row_id}"`);
-    expect(html).toContain("Long video: voicing 80 sentences");
-    expect(html).toContain("20:05"); // Dhaka time
+    expect(html).toContain("Step 5 of 6. Recording the long video.");
   });
 
   it("library lists both shows", async () => {

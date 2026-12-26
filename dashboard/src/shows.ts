@@ -1,11 +1,12 @@
 // Shows: one folder per series, grouped by genre. Anyone signed in can start a new show from a name, a genre, a premise
 // and a few lines about the characters; the engine builds it (Claude writes the bible and cast, the painter draws everyone)
 // and sends back small preview pictures. Explainers are Raiyan's and stay on his pages.
-import { requireEngine } from "./auth";
+import { Activity, activityOf, answer, commentText, isQuestion, noteStatement, panel, reached, SHOW_STEPS, talk, Where } from "./activity";
 import { Env, now } from "./db";
-import { ART, artOf, engineNote, EpisodeRow, pcStatus, runCard } from "./episodes";
+import { ART, artOf, engineNote, engineWords, EpisodeRow, pcStatus, runCard } from "./episodes";
+import { forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
 import { queueEpisode } from "./studio";
-import { by, count, esc, form, notFound, page, picture, redirect, thumb } from "./ui";
+import { by, count, esc, form, live, notFound, page, picture, redirect, thumb } from "./ui";
 
 export const GENRES: [string, string][] = [["comedy", "Comedy"], ["horror", "Horror"], ["thriller", "Thriller"], ["psychological", "Psychological"], ["drama", "Drama"]];
 const DEFAULT_SLOTS = JSON.stringify([{ days: "daily", time: "13:00", type: "short" }, { days: "daily", time: "21:00", type: "short" }, { days: "fri", time: "20:00", type: "video" }]);
@@ -13,11 +14,21 @@ const SHOW_STATUS = ["queued", "building", "painting", "ready", "failed"];
 const SLUG = /^[a-z0-9][a-z0-9-]{1,60}$/;
 const MEDIA_MAX = 400_000; // characters of a data: URL (about 300 kB of picture)
 
-export interface ShowRow { yt_channel?: string; kind?: string; youtube?: string; slots?: string; settings_dirty?: number; ideas_wanted?: number; ideas_at?: string; slug: string; name: string; genre: string; language: string; premise: string; characters: string; look: string; status: string; detail: string; created_by: string; created_at: string; updated_at: string }
+export interface ShowRow { run_by?: string; yt_channel?: string; kind?: string; youtube?: string; slots?: string; settings_dirty?: number; ideas_wanted?: number; ideas_at?: string; slug: string; name: string; genre: string; language: string; premise: string; characters: string; look: string; status: string; detail: string; created_by: string; created_at: string; updated_at: string }
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const genreLabel = (g: string) => GENRES.find(([k]) => k === g)?.[1] ?? g;
 const SHOW_WORDS: Record<string, string> = { queued: "In line", building: "Writing the show", painting: "Painting the cast", ready: "Ready", failed: "Failed" };
+
+/** Where a new show is on its road. */
+export function showWhere(s: { status: string; detail: string; run_by?: string }): Where {
+  const at = { queued: 0, building: 1, painting: 2, ready: 3 }[s.status] ?? 1;
+  if (s.status === "failed") return { steps: SHOW_STEPS, at: /paint/i.test(s.detail) ? 2 : 1, mood: "stop", now: s.detail };
+  const waits = s.status === "queued" || /^Waiting for the free|trying again/.test(s.detail);
+  return { steps: SHOW_STEPS, at, mood: s.status === "ready" ? "done" : waits ? "wait" : "go", now: s.status === "queued" ? s.run_by ? `In line for ${runnerName(s.run_by)}'s own Claude.` : "In line. The cloud hasn't started on it yet." : s.detail || `${SHOW_WORDS[s.status]}.` };
+}
+const showStop = (a: Activity): number => ({ building: 1, painting: 2, ready: 3 } as Record<string, number>)[a.status] ?? 0;
+const SHOW_SAID: Record<string, string> = { queued: "In line for the cloud.", building: "Writing the show's rules, cast and places.", painting: "The show is written. Painting the cast and places.", ready: "The show is ready for its first episode." };
 
 export function slugify(name: string): string {
   return name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50) || "show";
@@ -29,11 +40,11 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
   const url = new URL(request.url);
   const m = /^\/api\/shows(?:\/([^/]+))?(\/media|\/context|\/ideas)?$/.exec(url.pathname);
   if (!m) return null;
-  const denied = await requireEngine(request, env);
-  if (denied) return denied;
+  const me = await requireRunner(request, env);
+  if (me instanceof Response) return me;
   const slug = m[1] ? decodeURIComponent(m[1]) : "";
   if (request.method === "GET" && !slug) {
-    return json({ shows: (await env.DB.prepare("SELECT * FROM shows ORDER BY created_at").all()).results });
+    return json({ shows: forRunner((await env.DB.prepare("SELECT * FROM shows ORDER BY created_at").all()).results, me.runner) });
   }
   if (!SLUG.test(slug)) return json({ error: "bad show" }, 400);
   if (request.method === "GET" && m[2] === "/context") {
@@ -51,6 +62,7 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
     return json({ episodes: (eps.results as any[]).map((e) => ({ ...e, comments: byEp.get(e.id) ?? [], results: (seen.get(e.id) ?? []).join("; ") })), ideas: ideas.results });
   }
   if (request.method !== "POST") return json({ error: "not found" }, 404);
+  if (me.runner && !(await env.DB.prepare("SELECT 1 FROM shows WHERE slug = ?1 AND (run_by = ?2 OR (?3 = '/ideas' AND ideas_by = ?2))").bind(slug, me.runner, m[2] ?? "").first())) return json({ error: "someone else's show" }, 403);
   let body: any;
   try { body = await request.json(); } catch { return json({ error: "body must be JSON" }, 400); }
   if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "body must be an object" }, 400);
@@ -92,8 +104,9 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET name=excluded.name, genre=excluded.genre, language=excluded.language,
     premise=excluded.premise, characters=excluded.characters, look=excluded.look, status=excluded.status, detail=excluded.detail, updated_at=excluded.updated_at`)
     .bind(row.slug, row.name, row.genre, row.language, row.premise, row.characters, row.look, row.status, row.detail, row.created_by, row.created_at, row.updated_at).run();
+  if (old && old.status !== row.status) await noteStatement(env, `s:${slug}`, "step", SHOW_SAID[row.status] ?? `Something went wrong. ${row.detail}`, { status: row.status, at: t }).run();
   if (!old) await env.DB.prepare("UPDATE shows SET slots = ? WHERE slug = ?").bind(DEFAULT_SLOTS, slug).run();
-  if (wantIdeas) await env.DB.prepare("UPDATE shows SET ideas_wanted = 1 WHERE slug = ?").bind(slug).run();
+  if (wantIdeas) await env.DB.prepare("UPDATE shows SET ideas_wanted = 1, ideas_by = run_by WHERE slug = ?").bind(slug).run();
   return json({ ok: true });
 }
 
@@ -116,6 +129,8 @@ export async function handleShowPages(request: Request, env: Env, who: string): 
   if (path === "/projects/new" && request.method === "POST") return createShow(request, env, who);
   const m = /^\/projects\/([a-z0-9-]+)$/.exec(path);
   if (m && request.method === "GET") return showPage(env, m[1], msg);
+  const c = /^\/projects\/([a-z0-9-]+)\/comment$/.exec(path);
+  if (c && request.method === "POST") return showComment(request, env, c[1], who);
   const a = /^\/projects\/([a-z0-9-]+)\/ideas(?:\/(\d+)\/(start|dismiss))?$/.exec(path);
   if (a && request.method === "POST") return ideaAction(env, a[1], a[2] ? Number(a[2]) : 0, a[3] ?? "ask", who);
   return null;
@@ -167,8 +182,9 @@ async function createShow(request: Request, env: Env, who: string): Promise<Resp
   const t = now();
   await env.DB.prepare(`INSERT INTO shows (slug, name, genre, language, premise, characters, look, status, detail, created_by, created_at, updated_at)
     VALUES (?,?,?,?,?,?,?,'queued','Waiting for the cloud to start.',?,?,?)`).bind(slug, name, genre, language, premise, get("characters", 3000), get("look", 300), by(who), t, t).run();
-  await env.DB.prepare("UPDATE shows SET slots = ? WHERE slug = ?").bind(DEFAULT_SLOTS, slug).run();
-  return redirect(`/projects/${slug}`, `Show created. ${await engineNote(env)}`);
+  await env.DB.prepare("UPDATE shows SET slots = ?, run_by = ? WHERE slug = ?").bind(DEFAULT_SLOTS, runnerOf(who), slug).run();
+  await noteStatement(env, `s:${slug}`, "step", "Your show is saved and in line for the cloud.", { status: "queued", at: t }).run();
+  return redirect(`/projects/${slug}`, `Show created. ${await engineNote(env, who)}`);
 }
 
 async function showPage(env: Env, slug: string, msg: string): Promise<Response> {
@@ -186,7 +202,7 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
   const pics = (kind: string) => (media.results as any[]).filter((r) => r.kind === kind)
     .map((r) => `<figure><img src="${base}/art/${kind}/${esc(r.name)}" alt="${esc(r.name)}" loading="lazy"><figcaption>${esc(r.name.replace(/_/g, " "))}</figcaption></figure>`).join("");
   const cast = pics("character"), places = pics("place");
-  const pc = await pcStatus(env);
+  const [pc, said] = await Promise.all([pcStatus(env), activityOf(env, `s:${slug}`)]), theirs = await runnerWords(env, s.run_by ?? "");
   const episodes = (eps.results as unknown as EpisodeRow[]).map((e) => {
     const n = commentCount.get(e.id) ?? 0;
     return runCard(e, pc, n ? `<p><small><a href="/episodes/${encodeURIComponent(e.id)}#comments">${count(n, "comment")}</a></small></p>` : "");
@@ -198,16 +214,35 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
   const make = ready ? `<h2 id="make">Next episode</h2><form method="post" action="/new" class="card"><input type="hidden" name="kind" value="story"><input type="hidden" name="show" value="${esc(s.slug)}">
     <label style="margin-top:0">Your own idea<textarea name="brief" rows="3" required maxlength="2000" placeholder="What happens in this one? A sentence or two is enough."></textarea></label><button class="big">Start episode</button></form>
     ${thinking}${ideaCards ? `<h3 style="margin:22px 0 10px">Or pick an idea</h3><div class="grid">${ideaCards}</div>` : ""}${s.ideas_wanted ? "" : form(`${base}/ideas`, ideaCards ? "Suggest different ideas" : "Suggest ideas")}`
-    : `<p class="msg">${esc(SHOW_WORDS[s.status] ?? s.status)}. ${esc(s.detail)}</p>`;
+    : live("where", panel(showWhere(s), reached(said, s.created_at, showStop), s.status === "failed" ? "" : theirs ? `<p>${esc(theirs)} <a href="/team">Team</a></p>` : `<p><span class="live ${engineWords(pc).dot}"></span>${esc(engineWords(pc).text)}</p>${pc.button && !pc.online ? `<div class="row">${form("/engine/start", "Start the cloud now")}</div>` : ""}`));
+  const conversation = !ready || said.length ? talk(said, `${base}/comment`, { hint: "Notes stay with the show for everyone who signs in. Before the writers start, they are added to its story too." }) : "";
   const cover = (media.results as any[]).find((r) => r.kind === "place");
   return page(s.name, "/projects", `${cover ? `<div class="thumb" style="border-radius:20px;max-height:300px;width:100%"><img src="${base}/art/place/${esc(cover.name)}" alt=""></div>` : ""}
     <h1 style="margin-top:16px">${esc(s.name)}</h1><p><span class="chip">${esc(genreLabel(s.genre))}</span> <span class="chip">${esc(s.language.replace(/^./, (c) => c.toUpperCase()))}</span></p>
     <p class="lead">${esc(s.premise)}</p>
     ${make}
-    <h2>Episodes</h2>${episodes ? `<div class="grid">${episodes}</div>` : `<p class="muted">None yet. Start the first one above.</p>`}
-    <h2>Cast</h2>${cast ? `<div class="gallery">${cast}</div>` : `<p class="muted">Pictures appear when the cast is painted.</p>`}${s.characters ? `<details><summary>Character notes</summary><p class="pre">${esc(s.characters)}</p></details>` : ""}
+    ${ready ? "" : conversation}
+    <h2>Episodes</h2>${live("episodes", episodes ? `<div class="grid">${episodes}</div>` : `<p class="muted">None yet. Start the first one above.</p>`)}
+    <h2>Cast</h2>${live("cast", cast ? `<div class="gallery">${cast}</div>` : `<p class="muted">Pictures appear when the cast is painted.</p>`)}${s.characters ? `<details><summary>Character notes</summary><p class="pre">${esc(s.characters)}</p></details>` : ""}
     ${places ? `<h2>Places</h2><div class="gallery wide">${places}</div>` : ""}
-    <h2>Posting</h2>${projectStrip(s)}`, { msg, heading: false, back: ["/projects", "Shows"] });
+    ${ready ? conversation : ""}
+    <h2>Posting</h2>${projectStrip(s)}`, { msg, heading: false, poll: !ready && s.status !== "failed" ? 8 : (eps.results as any[]).some((e) => ["queued", "running", "waiting"].includes(e.status)) ? 10 : undefined, back: ["/projects", "Shows"] });
+}
+
+async function showComment(request: Request, env: Env, slug: string, who: string): Promise<Response> {
+  const s = await env.DB.prepare("SELECT * FROM shows WHERE slug = ?").bind(slug).first<ShowRow>();
+  if (!s) return redirect("/projects", "That show is not here.");
+  const text = await commentText(request), author = by(who), t = now();
+  if (!text) return redirect(`/projects/${slug}`, "Write something first.");
+  let kept = "Noted, for everyone who signs in.";
+  if (s.status === "queued" && !isQuestion(text)) {
+    const r = await env.DB.prepare("UPDATE shows SET premise = substr(premise || ?, 1, 4000) WHERE slug = ? AND status = 'queued'").bind(`\n\nAlso, from ${author}: ${text}`, slug).run();
+    if (r.meta.changes) kept = "Added to the show's story, so the writers will see it.";
+  }
+  const w = showWhere(s), status = s.status === "ready" ? "The show is ready. You can start an episode at the top of this page." : s.status === "queued" ? `The show is in line and hasn't been started. ${await runnerWords(env, s.run_by ?? "") ?? engineWords(await pcStatus(env)).text}`
+    : s.status === "failed" ? `Setting up the show failed. ${s.detail}` : `The show is on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now}`;
+  await env.DB.batch([noteStatement(env, `s:${slug}`, "comment", text, { author, at: t }), noteStatement(env, `s:${slug}`, "reply", answer(status, text, kept), { at: new Date(Date.parse(t) + 1).toISOString() })]);
+  return redirect(`/projects/${slug}`, "Comment added.", "#comments");
 }
 
 async function ideaAction(env: Env, slug: string, id: number, action: string, who: string): Promise<Response> {
@@ -215,8 +250,8 @@ async function ideaAction(env: Env, slug: string, id: number, action: string, wh
   if (!s) return redirect("/projects", "That show is not here.");
   const base = `/projects/${slug}`;
   if (action === "ask") {
-    await env.DB.prepare("UPDATE shows SET ideas_wanted = 1 WHERE slug = ?").bind(slug).run();
-    return redirect(base, `Asked for new ideas. ${await engineNote(env)}`);
+    await env.DB.prepare("UPDATE shows SET ideas_wanted = 1, ideas_by = ? WHERE slug = ?").bind(runnerOf(who), slug).run();
+    return redirect(base, `Asked for new ideas. ${await engineNote(env, who)}`);
   }
   const idea = await env.DB.prepare("SELECT * FROM show_ideas WHERE id = ? AND show = ? AND status = 'new'").bind(id, slug).first<any>();
   if (!idea) return redirect(base, "That idea is gone.");
@@ -225,9 +260,9 @@ async function ideaAction(env: Env, slug: string, id: number, action: string, wh
     return redirect(base, "Idea set aside.");
   }
   if (s.status !== "ready") return redirect(base, "The show is not ready yet.");
-  const epId = await queueEpisode(env, slug, `${idea.title}\n${idea.pitch}`, by(who));
+  const epId = await queueEpisode(env, slug, `${idea.title}\n${idea.pitch}`, who);
   await env.DB.prepare("UPDATE show_ideas SET status = 'used' WHERE id = ?").bind(id).run();
-  return redirect(`/episodes/${epId}`, `Episode added. ${await engineNote(env)}`);
+  return redirect(`/episodes/${epId}`, `Episode added. ${await engineNote(env, who)}`);
 }
 
 // ---------- project settings ----------
@@ -248,7 +283,7 @@ const slotWords = (x: Slot) => `${DAYS.find(([k]) => k === x.days)?.[1]} at ${x.
 
 function projectStrip(s: ShowRow): string {
   const slots = parseSlots(s.slots), series = (s.kind ?? "series") === "series";
-  return `<div class="card"><p style="margin-top:0"><small>YouTube channel</small><br>${s.yt_channel ? `<b>${esc(s.yt_channel)} ✓</b>` : `${s.youtube ? `<b>${esc(s.youtube)}</b>, ` : ""}not connected yet`}</p>
+  return `<div class="card"><p style="margin-top:0"><small>YouTube channel</small><br>${s.yt_channel ? `<b>${esc(s.yt_channel)} ✓</b>` : `${s.youtube ? `<b>${esc(s.youtube)}</b>, ` : ""}not connected yet`}${series ? ` · <a href="/channels">${s.yt_channel ? "Change" : "Connect"}</a>` : ""}</p>
     <p><small>Posting times, Dhaka</small><br>${!series ? "Explainers are uploaded by hand after you approve them." : slots.length ? slots.map((x) => esc(slotWords(x))).join("<br>") : "None set, so nothing is scheduled"}</p>
     <a class="btn" href="/projects/${esc(s.slug)}/settings">Change settings</a></div>`;
 }

@@ -1,12 +1,15 @@
 // The front of the dashboard: Home (what needs you, what is being made, what goes out next), Create (start an episode or
 // an explainer in one step) and Library (everything made). Explainer data and actions are Raiyan's, reused as they are.
+import { noteStatement, roadCard } from "./activity";
 import { Env, decide, getSettings, now } from "./db";
 import { ART, artOf, budgetHtml, engineNote, EpisodeRow, engineWords, pcStatus, runCard, STATUS_WORDS } from "./episodes";
 import { dispatch, startShowsEngine } from "./github";
-import { attention, VIDEO_WORDS } from "./pages";
-import { comingPosts, when } from "./posts";
+import { attention, VIDEO_WORDS, whereTopic } from "./pages";
+import { comingPosts } from "./posts";
+import { runnerOf } from "./runners";
+import { showWhere } from "./shows";
 import { icon, libraryTabs } from "./theme";
-import { by, count, esc, form, page, redirect, thumb } from "./ui";
+import { by, count, esc, form, live, page, redirect, thumb } from "./ui";
 
 export async function handleStudio(request: Request, env: Env, who: string): Promise<Response | null> {
   const url = new URL(request.url);
@@ -22,24 +25,26 @@ export async function handleStudio(request: Request, env: Env, who: string): Pro
 }
 
 /** A new episode of a show, queued for the writers' room. Returns its id. */
-export async function queueEpisode(env: Env, show: string, brief: string, author: string): Promise<string> {
+export async function queueEpisode(env: Env, show: string, brief: string, who: string): Promise<string> {
+  const author = by(who);
   const d = new Date();
   const stamp = d.toISOString().slice(2, 19).replace(/[-:T]/g, "").replace(/^(\d{6})(\d{6})$/, "$1-$2");
   const id = `s${stamp}-${crypto.getRandomValues(new Uint8Array(2)).reduce((a, b) => a + b.toString(16).padStart(2, "0"), "")}`;
   const t = now();
   await env.DB.batch([
-    env.DB.prepare(`INSERT INTO episodes (id, series, title, stage, status, detail, brief, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, 'script', 'queued', 'Waiting for the writers'' room.', ?, ?, ?, ?)`)
-      .bind(id, show, brief.split("\n")[0].slice(0, 80), brief, author, t, t),
+    env.DB.prepare(`INSERT INTO episodes (id, series, title, stage, status, detail, brief, created_by, run_by, created_at, updated_at)
+       VALUES (?, ?, ?, 'script', 'queued', 'Waiting for the writers'' room.', ?, ?, ?, ?, ?)`)
+      .bind(id, show, brief.split("\n")[0].slice(0, 80), brief, author, runnerOf(who), t, t),
     env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('episode', ?, 'note', '', 'queued', ?, ?)")
       .bind(id, `started by ${author}`, t),
+    noteStatement(env, `e:${id}`, "step", "Your idea is saved and in line for the cloud.", { stage: "script", status: "queued", at: t }),
   ]);
   return id;
 }
 
 // ---------- Create ----------
 
-const explainersOf = (env: Env) => env.DB.prepare("SELECT t.title, v.id AS video, v.updated_at, CASE WHEN json_valid(v.metadata) THEN json_extract(v.metadata, '$.progress') END AS progress FROM topics t LEFT JOIN videos v ON v.id = (SELECT MAX(id) FROM videos WHERE topic_id = t.id AND status = 'making') WHERE t.status = 'making' ORDER BY t.id DESC");
+const explainersOf = (env: Env) => env.DB.prepare("SELECT t.id, t.title, t.status, v.id AS video, v.updated_at, CASE WHEN json_valid(v.metadata) THEN json_extract(v.metadata, '$.progress') END AS progress FROM topics t LEFT JOIN videos v ON v.id = (SELECT MAX(id) FROM videos WHERE topic_id = t.id AND status = 'making') WHERE t.status = 'making' OR (t.status = 'approved' AND t.priority > 0) ORDER BY t.status = 'making' DESC, t.priority DESC LIMIT 6");
 const ideasOf = (env: Env) => env.DB.prepare("SELECT i.id, i.show, i.title, i.pitch, s.name FROM show_ideas i JOIN shows s ON s.slug = i.show WHERE i.status = 'new' AND s.status = 'ready' ORDER BY i.id DESC LIMIT 6");
 const ideaCards = (rows: any[]) => `<div class="grid">${rows.map((i) => `<div class="card"><h3>${esc(i.title)}</h3><small>${esc(i.name)}</small><p>${esc(i.pitch)}</p>
   <div class="row">${form(`/projects/${i.show}/ideas/${i.id}/start`, "Make this one", "main")}${form(`/projects/${i.show}/ideas/${i.id}/dismiss`, "Not this one", "quiet")}</div></div>`).join("")}</div>`;
@@ -78,8 +83,8 @@ async function start(request: Request, env: Env, who: string): Promise<Response>
     const show = String(f.get("show") ?? "bangla-comedy");
     const known = show === "bangla-comedy" || (await env.DB.prepare("SELECT 1 FROM shows WHERE slug = ? AND status = 'ready' AND kind = 'series'").bind(show).first());
     if (!known) return redirect("/new", "That show is not ready yet.");
-    const id = await queueEpisode(env, show, brief, by(who));
-    return redirect(`/episodes/${id}`, `Episode added. ${await engineNote(env)}`);
+    const id = await queueEpisode(env, show, brief, who);
+    return redirect(`/episodes/${id}`, `Episode added. ${await engineNote(env, who)}`);
   }
   if (kind === "explainer") {
     const [first, ...rest] = brief.split("\n");
@@ -89,11 +94,14 @@ async function start(request: Request, env: Env, who: string): Promise<Response>
       `INSERT OR IGNORE INTO topics (profile, title, source, detail, status, priority, created_at)
        VALUES (?, ?, 'manual', ?, 'approved', (SELECT COALESCE(MAX(priority), 0) + 1 FROM topics), ?)`,
     ).bind(settings.active_profile, title, rest.join("\n").trim(), now()).run();
-    if (!res.meta.changes) return redirect("/new?kind=explainer", "That explainer topic already exists.");
+    if (!res.meta.changes) {
+      const there = await env.DB.prepare("SELECT id FROM topics WHERE profile = ? AND title = ? COLLATE NOCASE").bind(settings.active_profile, title).first<{ id: number }>();
+      return redirect(`/topics/${there?.id}`, "You already have this one. Here is how it stands.");
+    }
     const id = Number(res.meta.last_row_id);
     await decide(env, "topic", String(id), "approve", "", title, `started from New by ${by(who)}`);
     const result = await dispatch(env, settings.github_ref, id);
-    return redirect("/", result.ok ? "Explainer started." : `Explainer queued first in line. ${result.message}`);
+    return redirect(`/topics/${id}`, result.ok ? "Explainer started." : `Explainer saved, first in line. ${result.message}`);
   }
   return redirect("/new", "Pick Episode or Explainer.");
 }
@@ -107,7 +115,7 @@ async function home(env: Env, msg: string): Promise<Response> {
     env.DB.prepare(`SELECT e.*, ${ART("e.series", "e.id")} AS art, (SELECT name FROM shows w WHERE w.slug = e.series) AS show_name FROM episodes e WHERE status IN ('queued','running','waiting') ORDER BY updated_at DESC`),
     explainersOf(env),
     ideasOf(env),
-    env.DB.prepare("SELECT slug, name, status, detail FROM shows WHERE kind = 'series' AND status <> 'ready' ORDER BY updated_at DESC"),
+    env.DB.prepare("SELECT slug, name, status, detail, run_by FROM shows WHERE kind = 'series' AND status <> 'ready' ORDER BY updated_at DESC"),
     env.DB.prepare(`SELECT (SELECT COUNT(*) FROM posts WHERE status IN ('scheduled','uploading') OR (status = 'uploaded' AND slot_at > ?1)) AS planned,
       (SELECT COUNT(*) FROM posts WHERE status = 'uploaded' AND slot_at <= ?1 AND slot_at > ?2) + (SELECT COUNT(*) FROM videos WHERE status = 'published' AND updated_at > ?2) AS posted`).bind(now(), since),
   ]);
@@ -126,16 +134,16 @@ async function home(env: Env, msg: string): Promise<Response> {
     <div class="flow"><a href="#making"><b>${nMaking}</b>Being made</a><a href="#review"${nReview ? ' class="hot"' : ""}><b>${nReview}</b>To review</a><a href="/calendar"><b>${planned}</b>Scheduled</a><a href="/results"><b>${posted}</b>Posted, 30 days</a></div>`;
 
   const making2 = work.map((e) => runCard(e, pc)).join("")
-    + (making.results as any[]).map((t) => `<div class="card"><h3>${t.video ? `<a href="/videos/${t.video}">${esc(t.title)}</a>` : esc(t.title)}</h3><small>Explainer</small> <span class="chip running">Being made</span>${t.progress ? `<p>${esc(t.progress)}<br><small>since ${esc(when(t.updated_at))}</small></p>` : ""}</div>`).join("")
-    + (building.results as any[]).map((x) => `<div class="card"><h3><a href="/projects/${esc(x.slug)}">${esc(x.name)}</a></h3><small>New show</small> <span class="chip ${x.status === "failed" ? "failed" : "running"}">${x.status === "failed" ? "Failed" : "Being set up"}</span><p>${esc(x.detail)}</p></div>`).join("");
+    + (making.results as any[]).map((t) => `<div class="card"><h3><a href="${t.video ? `/videos/${t.video}` : `/topics/${t.id}`}">${esc(t.title)}</a></h3><small>Explainer</small><p style="margin:6px 0"><span class="chip ${t.status === "making" ? "running" : ""}">${t.status === "making" ? "Being made" : "In line"}</span></p>${roadCard(whereTopic(t.status, t.progress))}</div>`).join("")
+    + (building.results as any[]).map((x) => `<div class="card"><h3><a href="/projects/${esc(x.slug)}">${esc(x.name)}</a></h3><small>New show</small><p style="margin:6px 0"><span class="chip ${x.status === "failed" ? "failed" : "running"}">${x.status === "failed" ? "Failed" : "Being set up"}</span></p>${roadCard(showWhere(x))}</div>`).join("");
   const grid = (x: string) => `<div class="grid">${x}</div>`;
-  return page("Home", "/", `${hero}
-    <h2 id="review">To review</h2>${review.length || explainers.review ? grid(review.map((e) => runCard(e, pc)).join("") + explainers.review) : `<p class="muted">Nothing waiting for approval. Finished videos land here for you to watch.</p>`}
+  return page("Home", "/", `${live("top", hero)}
+    ${live("work", `<h2 id="review">To review</h2>${review.length || explainers.review ? grid(review.map((e) => runCard(e, pc)).join("") + explainers.review) : `<p class="muted">Nothing waiting for approval. Finished videos land here for you to watch.</p>`}
     ${stuck.length || explainers.problems ? `<h2>Needs a hand</h2>${grid(stuck.map((e) => runCard(e, pc)).join("") + explainers.problems)}` : ""}
-    <h2 id="making">Being made</h2>${making2 ? grid(making2) : `<p class="muted">Nothing is being made right now.</p>`}
+    <h2 id="making">Being made</h2>${making2 ? grid(making2) : `<p class="muted">Nothing is being made right now.</p>`}`)}
     ${ideas.results.length ? `<h2>Ideas ready to make</h2>${ideaCards((ideas.results as any[]).slice(0, 3))}` : ""}
     <h2>Going out next</h2>${posts ? `<div class="list">${posts}</div>` : `<p class="muted">Nothing is scheduled. Approve a video and it takes the next free posting time.</p>`}
-    ${await budgetHtml(env)}`, { msg, heading: false });
+    ${await budgetHtml(env)}`, { msg, heading: false, poll: nMaking ? 10 : 60 });
 }
 
 // ---------- Library ----------

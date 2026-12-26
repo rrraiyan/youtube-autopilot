@@ -1,7 +1,7 @@
 // Shorts of an episode: the engine sends each one with its texts and a small preview copy; the team watches, edits the
 // texts and approves each. The full-quality file stays with the engine, which posts it.
-import { requireEngine } from "./auth";
 import { Env, now } from "./db";
+import { requireRunner } from "./runners";
 import { by as nameOf, esc, picture } from "./ui";
 import { ON_YOUTUBE, schedule, slotNote, unschedule } from "./posts";
 
@@ -23,10 +23,11 @@ const tagText = (v: unknown): string =>
 export async function handleShortsApi(request: Request, env: Env): Promise<Response | null> {
   const m = /^\/api\/episodes\/([^/]+)\/shorts(?:\/(\d{1,2}))?$/.exec(new URL(request.url).pathname);
   if (!m) return null;
-  const denied = await requireEngine(request, env);
-  if (denied) return denied;
+  const me = await requireRunner(request, env);
+  if (me instanceof Response) return me;
   const id = decodeURIComponent(m[1]);
   if (!ID.test(id)) return json({ error: "bad episode id" }, 400);
+  if (me.runner && !(await env.DB.prepare("SELECT 1 FROM episodes WHERE id = ? AND run_by = ?").bind(id, me.runner).first())) return json({ error: "someone else's episode" }, 403);
   if (request.method === "GET" && !m[2]) return json({ shorts: (await env.DB.prepare(`SELECT ${COLS.replace(" cover,", "")} FROM shorts WHERE episode = ? ORDER BY n`).bind(id).all()).results });
   if (request.method !== "POST") return json({ error: "not found" }, 404);
   let b: any;

@@ -17,6 +17,17 @@ Keep rules the decisions still support, drop rules they contradict, add new ones
 Answer in plain text, at most {words} words, no preamble."""
 
 
+def _plain(answer: str) -> str:
+    """The rules as text. The model is asked in JSON mode, so it may wrap them in a JSON text, list or object."""
+    try:
+        found = json.loads(answer)
+    except ValueError:
+        return answer
+    if isinstance(found, dict):
+        found = next((v for v in found.values() if isinstance(v, (list, str))), "")
+    return "\n".join(str(x) for x in found) if isinstance(found, list) else str(found)
+
+
 def learn(state: dict, llm: LLM) -> str:
     notes = state.get("settings", {}).get("learned_notes", "")
     decisions = state.get("decisions", [])
@@ -27,7 +38,7 @@ def learn(state: dict, llm: LLM) -> str:
     ))
     # keep line breaks (one rule per line) but cut to the word limit
     out, count = [], 0
-    for line in answer.strip().splitlines():
+    for line in _plain(answer).strip().splitlines():
         words = line.split()[: WORDS - count]
         if words:
             out.append(" ".join(words))

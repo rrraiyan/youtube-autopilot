@@ -15,9 +15,10 @@ from autopilot.images import STILL_SECONDS, _words, pick_image
 from autopilot.images import search as search_images
 from autopilot.maps import map_clip
 from autopilot.models import Clip
+from autopilot.decisions import DECISION_MODEL, GeminiDecision
 from autopilot.judge import PictureJudge
 from autopilot.providers import OPENROUTER_VISION_BACKUP, build_models, check_models, openrouter_vision
-from autopilot.llm import GeminiLLM, TryEach, tiny_jpeg
+from autopilot.llm import DEFAULT_CHEAP, GeminiLLM, TryEach, _names, tiny_jpeg
 from autopilot.package import slugify
 from autopilot import pipeline
 from autopilot.pipeline import _direct_sections, _write_reels, load_avoid, load_package, make_video, music_track, render_package, save_directed
@@ -47,9 +48,10 @@ def choose_finder(env, cache_dir: Path, client: httpx.Client):
         return lambda query, words=frozenset(), used=frozenset(): None
     archive = archives.archive_video_finder(cache_dir, client)  # public-domain and CC video, for the shots stock sites have nothing for
 
-    def find(query, words=frozenset(), used=frozenset(), tall=None, avoid=()):
-        return (pick_clip(search(query, tall), set(words), set(used), cache_dir, client, min_overlap=1, describe=query, tall=tall, avoid=tuple(avoid))
-                or archive(query, words, used, tall, *([avoid] if avoid else [])))
+    def find(query, words=frozenset(), used=frozenset(), tall=None, avoid=(), fits=None):
+        return (pick_clip(search(query, tall), set(words), set(used), cache_dir, client, min_overlap=1, describe=query, tall=tall,
+                          avoid=tuple(avoid), fits=fits)
+                or archive(query, words, used, tall, **({"avoid": avoid} if avoid else {}), **({"fits": fits} if fits else {})))
 
     return find
 
@@ -81,11 +83,16 @@ def image_finder(cache_dir: Path, client: httpx.Client, profile: Profile | None 
     names = [s for s in (profile.extra_image_sources if profile else []) if s in extra] + ["commons", "openverse"]
     names += [n for n, key in (("pixabay", "PIXABAY_API_KEY"), ("pexels", "PEXELS_API_KEY")) if env.get(key)] + ["met"]
 
-    def find(query, words=frozenset(), used=frozenset(), tall=None, avoid=()):
-        for search in sources:
-            clip = pick_image(search(query, cache_dir, client), set(words), set(used), cache_dir, client, describe=query, tall=tall, avoid=tuple(avoid))
-            if clip is not None:
-                return clip
+    def find(query, words=frozenset(), used=frozenset(), tall=None, avoid=(), fits=None, by_name=""):
+        """`fits(words of a photo)` says which photos may be used at all. `by_name` (the proper name in the description) is searched
+        when no source has a fitting photo for the whole description; the photo must still fit, and pass the picture check for,
+        the whole description."""
+        for asked in (query, by_name) if by_name and by_name.lower() != query.lower() else (query,):
+            for search in sources:
+                clip = pick_image(search(asked, cache_dir, client), set(words), set(used), cache_dir, client, describe=query, tall=tall,
+                                  avoid=tuple(avoid), fits=fits)
+                if clip is not None:
+                    return clip
         return None
 
     find.sources = tuple(names)  # the bank's cache key includes them
@@ -164,16 +171,8 @@ def _music(profile: str | None, slug: str, mood: str = "", cache_dir: Path = Pat
     return track.path if track else None
 
 
-DEFAULT_WRITERS = "gemini-3.8-flash,gemini-3.7-flash,gemini-3.6-flash,gemini-3-flash-preview"
-DEFAULT_CHEAP = "gemini-3.5-flash-lite,gemini-flash-lite-latest"
-
-
-def _names(env, var: str, default: str, *old: str) -> list[str]:
-    """A comma list of model names from `var`; when it is unset, the older single-name settings in `old` (if any are set), else `default`."""
-    text = env.get(var)
-    if not text:
-        text = ",".join(env[o] for o in old if env.get(o)) or default
-    return [n.strip() for n in text.split(",") if n.strip()]
+# 23 Dec: gemini-3.7-flash is only another name for gemini-3.8-flash and gemini-3.5-flash for gemini-3.6-flash, so neither is spare capacity
+DEFAULT_WRITERS = "gemini-helium,gemini-4-hydrogen,gemini-3.8-flash,gemini-3.6-flash,gemini-3-flash-preview"
 
 
 JUDGE_RETRY_WAIT = 20.0  # seconds before the picture check is tried once more when no model answered it
@@ -184,11 +183,16 @@ class RunStopped(RuntimeError):
 
 
 def _make_judge(key: str, cheap_names: list[str], env=os.environ, retry_wait: float = JUDGE_RETRY_WAIT, sleep=time.sleep) -> PictureJudge | None:
-    """A picture judge on every vision model that answers a tiny picture, in order: the Gemini cheap models, then the OpenRouter
-    ones (Nemotron VL, Gemma 4 31B; 50 free calls a day between them). Each judge call goes to the first; when it fails, the
-    same call goes to the next (17 Dec: a 503 used to leave a batch unjudged). When no model answers, the check is made once more
-    after `retry_wait` seconds; None when it still fails (the caller stops the run: picture quality is not optional)."""
+    """A picture judge on every vision model that answers a tiny picture, in order: the Gemini cheap models, then Google's decision
+    model (its own, far larger free allowance), then the OpenRouter ones (Nemotron VL, Gemma 4 31B; 50 free calls a day between
+    them). Each judge call goes to the first; when it fails, the same call goes to the next (17 Dec: a 503 used to leave a batch
+    unjudged). When no model answers, the check is made once more after `retry_wait` seconds; None when it still fails (the caller
+    stops the run: picture quality is not optional). A model that did not answer the check, while another did, goes to the end of the
+    line instead of out: in all five test runs of December both OpenRouter models were only busy at the start, were dropped, and were
+    missing when the Gemini allowance ran out."""
     models = [GeminiLLM(key, m, role="judge", timeout=60) for m in cheap_names]
+    decision = env.get("GEMINI_DECISION_MODEL", DECISION_MODEL)  # set it empty to judge without the decision model
+    models += [GeminiDecision(key, decision)] if decision else []
     models += [m for m in (openrouter_vision(env), openrouter_vision(env, model=OPENROUTER_VISION_BACKUP)) if m is not None]
     alive = []
     for attempt in (1, 2):
@@ -202,8 +206,9 @@ def _make_judge(key: str, cheap_names: list[str], env=os.environ, retry_wait: fl
         print("No model answered a picture check, twice")
         return None
     only_openrouter = all(getattr(m, "provider", None) is not None and getattr(m.provider, "name", "") == "openrouter" for m in alive)
-    print(f"Picture judge: {' then '.join(m.model for m in alive)}")
-    return PictureJudge(TryEach(alive), **({"max_calls": OPENROUTER_JUDGE_CALLS} if only_openrouter else {}))
+    later = [m for m in models if m not in alive]
+    print(f"Picture judge: {' then '.join(m.model for m in alive)}" + (f"; last, if they answer later: {', '.join(m.model for m in later)}" if later else ""))
+    return PictureJudge(TryEach(alive + later), **({"max_calls": OPENROUTER_JUDGE_CALLS} if only_openrouter else {}))
 
 
 @dataclass

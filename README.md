@@ -10,7 +10,7 @@ For explainer videos it never uploads anything: you watch the video and upload i
 
 This part explains Prangon's work in plain words. The short version: the project started as an explainer-video maker. It can now also make **drama and comedy series with a fixed cast**, and a **private web dashboard** runs it all from a phone.
 
-Status on 23 December 2026: the newest parts arrive in two pull requests, the [dashboard (#7)](https://github.com/rrraiyan/youtube-autopilot/pull/7) first, then the [shows engine (#8)](https://github.com/rrraiyan/youtube-autopilot/pull/8).
+Status on 26 December 2026: the [dashboard (#7)](https://github.com/rrraiyan/youtube-autopilot/pull/7), the [shows engine (#8)](https://github.com/rrraiyan/youtube-autopilot/pull/8) and [its cloud job (#10)](https://github.com/rrraiyan/youtube-autopilot/pull/10) are all in `main`.
 
 ### How the pieces fit
 
@@ -98,7 +98,7 @@ Merging code does not change the live dashboard. It is deployed separately, from
 
 - No YouTube channel is connected. Uploads and results were tested against a stand-in, not the real YouTube.
 - Mouths open and close with loudness. They do not match the words yet.
-- Explainer videos cannot be played on the dashboard until its file storage (the `S3_*` settings) is set up, and they are still uploaded by hand.
+- Explainer videos cannot be played on the dashboard until the `S3_*` storage settings are set on the dashboard itself (GitHub has them since 23 December). They are still uploaded by hand.
 
 More detail: `docs/2026-12-23-handover-for-raiyan.md`, and `docs/2026-12-23-engine-comparison.md` for how this compares with similar projects.
 
@@ -215,9 +215,10 @@ Commands on your computer:
 - Example scripts: `profiles/<name>/examples/` first; when a profile has fewer than two, `library/examples/<profile>/` in the same R2 bucket fills in (text or Markdown files).
 - Every category starts from `profiles/_shared.toml` (planning step, three reels, picture limits, pacing, photo style, caption look, music mood); a profile's own `profile.toml` overrides any key. The playbook's `## Pictures` section is given to the picture director and judge.
 - Captions: `[captions] look` is `marker` (the channel look), `signature` or `classic`. The fonts (Archivo Black, Anton; SIL Open Font Licence) are in `assets/fonts/`, so cloud runs look the same as runs on a PC.
-- `GEMINI_WRITER_MODEL` picks the model that writes and edits the script (default `gemini-3-flash-preview`); if it fails, the cheap model (`GEMINI_MODEL`) does it.
+- `GEMINI_WRITER_MODELS` is the list of models that write and edit the script, best first (default `gemini-helium,gemini-4-hydrogen,gemini-3.8-flash,gemini-3.6-flash,gemini-3-flash-preview`). `GEMINI_CHEAP_MODELS` is the same for planning, checks and the picture judge (default `gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-flash-lite-latest`). When one is busy or used up, the next answers.
+- `GEMINI_DECISION_MODEL` is the picture judge's spare, with its own free allowance (default `gemini-decision-2`; set it empty to switch it off).
 - `WIKIMEDIA_CONTACT` (an email or web address) is added to the User-Agent of research and photo requests, as Wikimedia asks of automated programs.
-- On GitHub the workflows pass only the keys listed above in "Run it on GitHub", so cloud runs make AI illustrations only when the two Cloudflare secrets are set. Cloudflare's free allowance (10,000 neurons a day, reset at 00:00 UTC) belongs to the account, and one render can use all of it. Cloud runs get music from the R2 library or the free-licence search (see above). The cache key is fixed, so the map data downloads on every cloud run until the key changes.
+- On GitHub the workflows pass only the keys listed above in "Run it on GitHub", so cloud runs make AI illustrations only when the two Cloudflare secrets are set. Cloudflare's free allowance (10,000 neurons a day, reset at 00:00 UTC) belongs to the account, and one render can use all of it. Cloud runs get music from the R2 library or the free-licence search (see above). Each cloud run saves its downloads for the next one.
 
 ## Known limits
 

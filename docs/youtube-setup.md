@@ -29,7 +29,7 @@ Screen names marked (*) were not checked on a live Google screen, so the wording
    ```powershell
    .venv\Scripts\python.exe -m autopilot.youtube connect --project bangla-comedy
    ```
-2. Google's page opens. Pick the account, then the channel, and allow access.
+2. Google's page opens. Pick the account, then the channel, tick every box and allow access. If a box is missed, the terminal says so: run the command again.
 3. The terminal says `Connected: <your channel>`, and the project page on the dashboard shows the channel with a tick.
 
 From then on, approved videos upload by themselves. The app can upload videos and read figures. It can't delete or edit anything.

@@ -9,7 +9,8 @@ from autopilot.timeline import LONG, REEL, Pacing
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = ROOT / "profiles"  # one folder per channel or brand; folders starting with "_" are not profiles
-DEFAULT_ENGINES = ["gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview", "kokoro"]
+# one voice engine per video, in order. gemini-3.8-flash-lite-tts is Google's replacement for gemini-3.1-flash-tts-preview (off on 30 January 2027)
+DEFAULT_ENGINES = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "kokoro"]
 EXAMPLE_CHARS = 1500
 MAX_EXAMPLES = 3
 TITLES_FILE = "top_titles.txt"  # written by `python -m autopilot.hooks`; one "views | title" line per title, best first

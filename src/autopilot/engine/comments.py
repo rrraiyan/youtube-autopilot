@@ -277,7 +277,12 @@ def auth(client_id: str, client_secret: str, scope: str = SCOPE) -> str:
         "grant_type": "authorization_code", "code": result["code"], "client_id": client_id,
         "client_secret": client_secret, "redirect_uri": redirect,
     })
-    token = r.json().get("refresh_token") if r.is_success else None
+    answer = r.json() if r.is_success else {}
+    token = answer.get("refresh_token")
     if not token:
         raise RuntimeError(f"Google gave no refresh token (status {r.status_code})")
+    left_out = set(scope.split()) - set(answer.get("scope", scope).split())
+    if left_out:  # Google's page lets a person untick boxes, and uploads or replies would fail much later
+        raise RuntimeError("Some boxes were left unticked on Google's page. Run this again and tick every box. Missing: "
+                           + ", ".join(sorted(s.rsplit("/", 1)[-1] for s in left_out)))
     return token

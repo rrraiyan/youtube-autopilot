@@ -110,12 +110,15 @@ def test_the_model_check_gives_writers_more_time_and_asks_a_busy_model_twice(mon
     assert "second try" in lines[0] and "also on a second try" in lines[2]
 
 
-def test_openrouter_defaults_to_nemotron_ultra_free_and_comes_before_groq():
+def test_openrouter_defaults_to_glm_free_with_nemotron_behind_it_and_comes_before_groq():
     from autopilot.providers import known_providers
     names = [(p.name, p.model) for p in known_providers({"OPENROUTER_API_KEY": "k", "GROQ_API_KEY": "g"})]
-    assert names == [("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"), ("groq", "openai/gpt-oss-120b")]
+    assert names == [("openrouter", "z-ai/glm-5.3:free"), ("groq", "openai/gpt-oss-120b")]
     p = known_providers({"OPENROUTER_API_KEY": "k"})[0]
     assert p.timeout == 300 and p.preflight == 60
+    assert p.extra == {"models": ["z-ai/glm-5.3:free", "nvidia/nemotron-3-ultra-550b-a55b:free"]}
+    own = known_providers({"OPENROUTER_API_KEY": "k", "OPENROUTER_MODEL": "x/y"})[0]
+    assert own.model == "x/y" and own.extra == {}  # a model the owner names is the only one asked
 
 
 def test_openrouter_vision_sends_pictures_and_waits_longer_on_the_check():
@@ -157,7 +160,7 @@ def test_llm_writer_puts_a_provider_before_the_gemini_writers():
     first = writer
     while hasattr(first, "primary"):
         first = first.primary
-    assert first.model == "nvidia/nemotron-3-ultra-550b-a55b:free"
+    assert first.model == "z-ai/glm-5.3:free"
 
 
 def test_a_model_check_that_hit_a_network_error_is_asked_again(monkeypatch):

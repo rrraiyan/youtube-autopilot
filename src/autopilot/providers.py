@@ -3,10 +3,10 @@
 One client, OpenAIStyleLLM, talks to NVIDIA (Nemotron), Groq, OpenRouter or any other OpenAI-style endpoint. Which providers
 are used comes from .env: a provider whose key is missing is simply left out, so with no new keys the run is Gemini only.
 
-    NVIDIA_API_KEY      free key from build.nvidia.com (Nemotron). Trial terms: testing and evaluation; inputs may be recorded
+    NVIDIA_API_KEY      free key from build.nvidia.com (Nemotron). Trial terms: testing only, NOT for published videos; inputs may be recorded
     NVIDIA_MODEL        default nvidia/nemotron-3-ultra-550b-a55b (switch to Nemotron 4 here when it ships)
     GROQ_API_KEY        already used for word timing; GROQ_MODEL default openai/gpt-oss-120b
-    OPENROUTER_API_KEY  OPENROUTER_MODEL default nvidia/nemotron-3-ultra-550b-a55b:free (Nemotron 3 Ultra, free variant).
+    OPENROUTER_API_KEY  OPENROUTER_MODEL default z-ai/glm-5.3:free (GLM 5.3, free variant; Nemotron 3 Ultra free when it is busy).
                         Free variants: 20 calls a minute, 50 a day (1000 a day once 10 credits were ever bought). Used after the
                         Gemini writers and before Groq; OPENROUTER_VISION_MODEL (default nvidia/nemotron-3.5-super-vl:free) is
                         the picture judge's last fallback
@@ -30,7 +30,8 @@ from autopilot.llm import CONNECT, PREFLIGHT_TIMEOUT, WAITS, Fallback, ask_model
 
 THINKING = re.compile(r"<think>.*?</think>", re.S)
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
-OPENROUTER_TEXT = "nvidia/nemotron-3-ultra-550b-a55b:free"
+OPENROUTER_TEXT = "z-ai/glm-5.3:free"  # 23 Dec: accepts "answer in JSON", which the free Nemotron 3 Ultra does not list
+OPENROUTER_TEXT_BACKUP = "nvidia/nemotron-3-ultra-550b-a55b:free"
 OPENROUTER_VISION = "nvidia/nemotron-3.5-super-vl:free"
 
 
@@ -58,15 +59,17 @@ class Provider:
 
 
 def known_providers(env) -> list[Provider]:
-    """The providers whose keys are set, strongest first: nvidia, openrouter (Nemotron 3 Ultra free), groq, alt."""
+    """The providers whose keys are set, strongest first: nvidia, openrouter (GLM 5.3 free), groq, alt."""
     found = []
     if env.get("NVIDIA_API_KEY"):
         found.append(Provider("nvidia", "https://integrate.api.nvidia.com/v1", env.get("NVIDIA_MODEL") or "nvidia/nemotron-3-ultra-550b-a55b",
                               "NVIDIA_API_KEY", {"chat_template_kwargs": {"enable_thinking": False}}))
     if env.get("OPENROUTER_API_KEY"):
         # 16 Dec: 19 s for a tiny question, so a 60 s model check; a whole script can take minutes, so 300 s a call
-        found.append(Provider("openrouter", OPENROUTER_URL, env.get("OPENROUTER_MODEL") or OPENROUTER_TEXT, "OPENROUTER_API_KEY",
-                              timeout=300.0, preflight=60.0))
+        model = env.get("OPENROUTER_MODEL") or OPENROUTER_TEXT
+        # "models": OpenRouter itself asks the next name when the first is busy, in the same call
+        found.append(Provider("openrouter", OPENROUTER_URL, model, "OPENROUTER_API_KEY",
+                              {} if env.get("OPENROUTER_MODEL") else {"models": [model, OPENROUTER_TEXT_BACKUP]}, timeout=300.0, preflight=60.0))
     if env.get("GROQ_API_KEY"):
         found.append(Provider("groq", "https://api.groq.com/openai/v1", env.get("GROQ_MODEL") or "openai/gpt-oss-120b", "GROQ_API_KEY"))
     if env.get("ALT_LLM_BASE_URL") and env.get("ALT_LLM_MODEL"):

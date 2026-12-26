@@ -10,7 +10,7 @@ regions = ["US", "GB", "IN", "BD"]   # ISO country codes used for trends
 [voice]
 # Voice order: the first that works voices the whole video. A Gemini model is tried per chunk; if Gemini cannot
 # finish the whole video, the entire video is voiced again by the next kind ("kokoro" = free local voice), never mixed.
-engines = ["gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview", "kokoro"]
+engines = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "kokoro"]
 gemini_voice = "Charon"      # Gemini voice name used by every Gemini model above
 style_tags = "[low, tense, unhurried]"   # delivery hint in square brackets, put before the text (not read aloud)
 kokoro_voice = "af_heart"    # used when "kokoro" is the engine; first letter a = American, b = British English

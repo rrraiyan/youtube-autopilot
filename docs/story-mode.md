@@ -11,7 +11,7 @@ For anyone picking up story mode with their own keys. Written 26 November 2026.
 
 ## Set up (once)
 
-1. Get access to the GitHub repository from Raiyan, then: `git clone` it and `git switch feat/engine-refine` (the live branch; `main` is old).
+1. Get access to the GitHub repository from Raiyan, then: `git clone` it and stay on `main`.
 2. Install `uv`, then `uv sync --extra voice`.
 3. Copy `.env.example` to `.env` and fill in at least `GEMINI_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_AI_TOKEN` (your own). `GROQ_API_KEY` is optional.
 4. Check: `uv run pytest -q tests/test_story.py` should pass.
@@ -39,4 +39,4 @@ For anyone picking up story mode with their own keys. Written 26 November 2026.
 
 ## When you're done
 
-Push to your own branch, open a pull request into `feat/engine-refine`, add a row to the "Video ledger" in `HANDOVER.md`, and share `episode.mp4` with Raiyan (videos are not in git).
+Push to your own branch, open a pull request into `main`, add a row to the "Video ledger" in `HANDOVER.md`, and share `episode.mp4` with Raiyan (videos are not in git).

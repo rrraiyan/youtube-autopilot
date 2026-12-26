@@ -189,7 +189,7 @@ def split_on_pauses(path: Path, texts: list[str], min_gap: float = 0.3, starts: 
         clip = squeeze(pcm, quiet, s0, s1, hop)
         secs, n_words = len(clip) / rate, max(1, len(text.split()))
         if not (0.1 <= secs / n_words <= 1.8 or (n_words <= 2 and secs <= SHORT_LINE_MAX)):
-            raise VoiceError(f"cut looks wrong for '{text[:30]}' ({per_word:.2f} s per word)")
+            raise VoiceError(f"cut looks wrong for '{text[:30]}' ({secs / n_words:.2f} s per word)")
         clips.append(clip.tobytes())
     return clips
 
@@ -226,24 +226,45 @@ def heard_starts(path: Path, texts: list[str], ask) -> list[float]:
     return out
 
 
-class GeminiListener:
-    """A Gemini text model that listens to audio. One request per call; the free tier allows about 20 a day per model."""
+# models that can listen, best first; each has its own free allowance (gemini-3.5-flash is only another name for gemini-3.6-flash)
+LISTEN_MODELS = "gemini-3.6-flash,gemini-helium,gemini-4-hydrogen,gemini-3.5-flash-lite"
 
-    def __init__(self, key: str, model: str = "gemini-3.5-flash", timeout: float = 300):
-        self._key, self.model, self._timeout = key, model, timeout
+
+class GeminiListener:
+    """A Gemini text model that listens to audio. One request per call; the free tier allows about 20 a day per model.
+    `model` is one name or a comma list: when a model is busy, out of its allowance or gone, the next one is asked."""
+
+    def __init__(self, key: str, model: str = LISTEN_MODELS, timeout: float = 300):
+        self._key, self._timeout = key, timeout
+        self.models = [m.strip() for m in model.split(",") if m.strip()]
 
     def __call__(self, prompt: str, wav: bytes) -> str:
+        failed = []
+        for model in self.models:
+            try:
+                return self._ask(model, prompt, wav)
+            except VoiceError as e:
+                failed.append(str(e))
+        raise VoiceError("; ".join(failed))
+
+    def _ask(self, model: str, prompt: str, wav: bytes) -> str:
         import base64
 
         import httpx
         body = {"contents": [{"parts": [{"inlineData": {"mimeType": "audio/wav", "data": base64.b64encode(wav).decode()}},
                                         {"text": prompt}]}],
                 "generationConfig": {"responseMimeType": "application/json"}}
-        r = httpx.post(f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
-                       headers={"x-goog-api-key": self._key}, json=body, timeout=self._timeout)
+        try:
+            r = httpx.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                           headers={"x-goog-api-key": self._key}, json=body, timeout=self._timeout)
+        except httpx.HTTPError as e:  # its message may carry the request: keep only the kind of error
+            raise VoiceError(f"{model} listener: HTTP request failed ({type(e).__name__})") from None
         if r.status_code != 200:
-            raise VoiceError(f"{self.model} listener: HTTP {r.status_code}")
-        return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+            raise VoiceError(f"{model} listener: HTTP {r.status_code}")
+        try:
+            return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+        except (KeyError, IndexError, TypeError, ValueError):
+            raise VoiceError(f"{model} listener: HTTP 200 without an answer") from None
 
 
 MAX_BATCH = 10  # lines per request: longer recordings (13 slow, directed lines) were cut wrongly and misheard
@@ -301,7 +322,7 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--model", help="voice model; default: the cast file's tts_model")
     ap.add_argument("--batch", action="store_true", help="one request per character (fits the free daily allowance)")
-    ap.add_argument("--listen-model", default="gemini-3.5-flash", help="model that hears where lines start (--batch)")
+    ap.add_argument("--listen-model", default=LISTEN_MODELS, help="models that hear where lines start, in order (--batch)")
     a = ap.parse_args(argv)
     load_env()
     cast = json.loads(a.cast.read_text(encoding="utf-8"))

@@ -82,6 +82,17 @@ def tiny_jpeg() -> bytes:
     return buf.getvalue()
 
 
+DEFAULT_CHEAP = "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-flash-lite-latest"
+
+
+def _names(env, var: str, default: str, *old: str) -> list[str]:
+    """A comma list of model names from `var`; when it is unset, the older single-name settings in `old` (if any are set), else `default`."""
+    text = env.get(var)
+    if not text:
+        text = ",".join(env[o] for o in old if env.get(o)) or default
+    return [n.strip() for n in text.split(",") if n.strip()]
+
+
 class LLM(Protocol):
     calls: int
 
@@ -209,6 +220,10 @@ class TryEach:
 
     def complete_images(self, prompt: str, jpegs: list[bytes]) -> str:
         return self._ask(lambda m: m.complete_images(prompt, jpegs))
+
+    def judge_pictures(self, task, prompt: str, jpegs: list[bytes]) -> str:
+        """A picture question for models of both kinds: a decision model gets `task` as set questions, the others the written `prompt`."""
+        return self._ask(lambda m: m.judge_pictures(task, jpegs) if hasattr(m, "judge_pictures") else m.complete_images(prompt, jpegs))
 
 
 class Fallback:

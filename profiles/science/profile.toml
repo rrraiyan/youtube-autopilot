@@ -2,7 +2,7 @@ kind = "channel"
 name = "Science"
 
 [voice]
-engines = ["gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview", "kokoro"]
+engines = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "kokoro"]
 gemini_voice = "Puck"
 style_tags = "[curious, warm, calm, unhurried]"  # issue 6: "lively" read too fast
 kokoro_voice = "am_michael"  # first letter a = American, b = British English

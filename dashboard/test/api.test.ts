@@ -225,6 +225,14 @@ describe("state", () => {
     expect(s.decisions).toEqual([]);
   });
 
+  it("state_gives_the_explainer_engine_only_explainer_decisions", async () => {
+    const add = (kind: string, ref: string) =>
+      env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES (?, ?, 'edit', '', '', '', '2026-12-23')").bind(kind, ref).run();
+    for (const kind of ["video", "topic", "reply"]) await add(kind, "mine");
+    for (let i = 0; i < 60; i++) await add(["episode", "short", "post"][i % 3], "shows");
+    expect((await state()).decisions.map((d: any) => d.kind)).toEqual(["reply", "topic", "video"]);
+  });
+
   it("state_lists_videos_with_recent_youtube_url", async () => {
     const { videoId } = await newTopicAndVideo();
     expect((await state()).videos).toEqual([]);

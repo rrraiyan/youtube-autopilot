@@ -4,7 +4,7 @@ quota stops), then the render. Safe to stop and start again: every finished step
     python -m autopilot.sitcom.run --episode series/bangla-comedy/episodes/ep02.json --out out/ep02
 
 Log: <out>/run.log. Finished when <out>/DONE exists. Extra arguments after -- go to the voice step, for example
-    ... -- --model gemini-3.1-flash-tts-preview
+    ... -- --model gemini-3.8-flash-lite-tts
 """
 import argparse
 import json

@@ -27,7 +27,7 @@ Your pages, actions and tests are kept, and your tables are unchanged. All 112 d
 ## Yours to pick up
 1. **Merge order:** the dashboard first (clean), then the shows engine (three conflicts). In `voice.py`, keep your changes plus the `usage.count("voice")` line before each Gemini voice request.
 2. **"Make now" for explainers** needs `GITHUB_TOKEN` and `GITHUB_REPO` set on the dashboard. Until then a topic waits in the queue.
-3. **Explainer videos can't be played on the dashboard,** because the `S3_*` storage isn't set up.
+3. **Explainer videos can't be played on the dashboard** until the `S3_*` storage settings are set on the dashboard itself. GitHub has them since the evening of 23 December, and a test upload worked.
 4. **Explainer posting:** the calendar only posts show episodes and Shorts. Explainers still use your upload-by-hand page.
 
 ## Not finished

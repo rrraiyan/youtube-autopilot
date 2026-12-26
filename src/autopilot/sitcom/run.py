@@ -61,8 +61,13 @@ class Runner:
             if "Not logged in" in tail or "not found" in tail:
                 self.log("prepare: the claude tool is not signed in or not found (see docs/claude-sign-in.md); stopping")
                 return False
-            self.log(f"prepare: failed (attempt {attempt}); trying again in 5 min")
-            self._sleep(300)
+            if "is not in the cast file" in tail:  # asking again cannot help
+                self.log("prepare: the script uses someone who has no drawing or voice; stopping")
+                return False
+            if attempt < 5:
+                self.log(f"prepare: failed (attempt {attempt}); trying again in 5 min")
+                self._sleep(300)
+        self.log("prepare: failed 5 times; stopping")
         return False
 
     def unfinished_recording(self) -> Path | None:

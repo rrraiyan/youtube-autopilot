@@ -206,7 +206,9 @@ class Engine:
         named, own = Path(e.get("episode_file") or "-"), out / "episode.json"
         script = named if self._inside(named) else own if own.exists() else None
         runner = lambda path: self._runner(path, out, self.dash, pc.show_dir(e.get("series")), self.clock)  # noqa: E731
-        if script and not fresh:
+        # a script written here that the show cannot put on screen goes back to the writers instead of failing again
+        redo = asked and script and (out / "room" / "script.json").exists() and not pc.playable(script, pc.show_dir(e.get("series")))
+        if script and not fresh and not redo:
             self._work(run_id, lambda: runner(script).main())
         else:
             # only a tap on Continue counts as the owner's sign-off of a script that was held back

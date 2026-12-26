@@ -201,6 +201,47 @@ def cast_names(bible: str) -> list[str]:
     return [w for n in re.findall(r"\*\*([^*]+?)\*\*", cast) for w in re.findall(r"[A-Z][a-z]+", n)]
 
 
+def can_show(show_dir: Path, art: str) -> dict:
+    """What the show can really put on screen: who has a drawing and a voice (cast.json) and, for a show whose rooms are
+    not painted on demand, which places have a picture. The bible may name more people and places than that."""
+    file, out = show_dir / "cast.json", {}
+    if file.exists():
+        out["cast"] = json.loads(file.read_text(encoding="utf-8"))
+    places = sorted(p.stem for p in (show_dir / "places").glob("*.jpg"))
+    if art == "rig" and places:
+        out["places"] = places
+    return out
+
+
+def not_shown(ep: dict, able: dict) -> list[str]:
+    """People and places in the script that the show has no drawing, voice or picture for."""
+    from autopilot.sitcom.voices import character
+    p = []
+    if able.get("cast"):
+        named = [c.get("aliases", [k])[0] for k, c in able["cast"]["characters"].items()]
+        for who in dict.fromkeys(str(ln.get("who") or "").strip() for ln in lines(ep)):
+            try:
+                character(able["cast"], who)
+            except (KeyError, IndexError):
+                p.append(f"'{who}' has no drawing or voice yet; only these can appear: {', '.join(named)}")
+    if able.get("places"):
+        for place in dict.fromkeys(str(sc.get("place")) for sc in ep.get("scenes", [])):
+            if place not in able["places"]:
+                p.append(f"place '{place}' has no picture yet; use only: {', '.join(able['places'])}")
+    return p
+
+
+def only_these(able: dict) -> str:
+    """The same limits, told to the writer up front."""
+    out = []
+    if able.get("cast"):
+        named = [c.get("aliases", [k])[0] for k, c in able["cast"]["characters"].items()]
+        out.append(f"- Only these characters can speak or appear: {', '.join(named)}. Anyone else may only be talked about.")
+    if able.get("places"):
+        out.append(f"- \"place\" must be exactly one of: {', '.join(able['places'])}.")
+    return "\n\nHard limits for this episode, whatever the bible lists:\n" + "\n".join(out) if out else ""
+
+
 def validate(ep: dict, names: list[str], profile: dict | None = None) -> list[str]:
     """Free checks before any judge is asked: shape, cast, allowed expressions, length, Bangla text."""
     p = []
@@ -233,7 +274,7 @@ def validate(ep: dict, names: list[str], profile: dict | None = None) -> list[st
     for r in ep.get("reels", []):
         if not (isinstance(r, dict) and 0 <= int(r.get("from_line", -1)) <= int(r.get("to_line", -1)) < len(all_lines)):
             p.append(f"reel {r} does not point at real lines")
-    return p
+    return p + not_shown(ep, (profile or {}).get("able", {}))
 
 
 def ask_json(llm, prompt: str, check=None, tries: int = 3):
@@ -318,8 +359,9 @@ def run_room(writer, judges, bible: str, brief: str, rounds: int = 3, profile: d
     names = cast_names(bible)
     check = lambda ep: validate(ep, names, prof)  # noqa: E731
     fill = dict(bible=bible, min_w=MIN_WORDS, max_w=MAX_WORDS)
+    limits = only_these(prof.get("able", {}))
     ep = ask_json(writer, prof["writer"].format(brief=brief, schema=prof["schema"], expressions=prof["expressions"], poses=POSES,
-                                                camera=CAMERA, **fill, **prof["fill"]), check)
+                                                camera=CAMERA, **fill, **prof["fill"]) + limits, check)
     history = []
     for n in range(rounds):
         r = Round(ep, judge(judges, bible, ep, prof))
@@ -327,7 +369,7 @@ def run_room(writer, judges, bible: str, brief: str, rounds: int = 3, profile: d
         if passed(r.verdicts) or n == rounds - 1:
             break
         try:
-            ep = ask_json(writer, REWRITE.format(script=json.dumps(ep, ensure_ascii=False, indent=1), notes=notes_text(r.verdicts), **fill), check)
+            ep = ask_json(writer, REWRITE.format(script=json.dumps(ep, ensure_ascii=False, indent=1), notes=notes_text(r.verdicts), **fill) + limits, check)
         except RoomError as e:  # keep the last judged draft rather than lose the run
             print(f"rewrite failed, keeping round {n + 1}: {e}")
             break
@@ -377,7 +419,8 @@ def main(argv: list[str] | None = None) -> int:
     bible = a.bible.read_text(encoding="utf-8")
     a.out.mkdir(parents=True, exist_ok=True)
     from autopilot.shows.show import load as load_show
-    profile = profile_for(load_show(a.bible))
+    show = load_show(a.bible)
+    profile = {**profile_for(show), "able": can_show(a.bible.parent, show.art)}
     if a.mode == "write":
         history = run_room(writer, judges, bible, a.brief, a.rounds, profile)
     else:

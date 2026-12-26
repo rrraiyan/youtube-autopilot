@@ -134,3 +134,37 @@ def test_patient_retries_a_busy_model_then_gives_up():
 
     with pytest.raises(wr.RoomError):
         wr.Patient(Dead(), waits=(1,), sleep=lambda s: None).complete("x")
+
+
+ABLE = {"cast": json.loads(BIBLE.with_name("cast.json").read_text(encoding="utf-8")), "places": ["bedroom", "office"]}
+
+
+def test_a_script_may_only_use_people_and_places_the_show_can_draw():
+    """26 December 2026: a script gave lines to Nabila, who is in the bible but has no drawing or voice, and its run died."""
+    ep = episode()
+    ep["scenes"][0]["place"] = "office"
+    ep["scenes"][0]["lines"][3]["who"] = "Mahmud sir"
+    assert wr.not_shown(ep, ABLE) == []
+    ep["scenes"][0]["lines"][4]["who"] = "Nabila"
+    ep["scenes"][0]["place"] = "a café"
+    problems = wr.validate(ep, ["Tahsin", "Nabila", "Mahmud"], {**wr.profile_for(None), "able": ABLE})
+    assert any("'Nabila' has no drawing or voice" in p for p in problems) and any("'a café' has no picture" in p for p in problems)
+
+
+def test_the_writer_is_told_who_and_where_and_a_wrong_draft_goes_back():
+    bad, good = episode(), episode()
+    good["scenes"][0]["place"] = "bedroom"
+    bad["scenes"][0]["lines"][0]["who"] = "Nabila"
+    writer = FakeLLM([bad, good])
+    judges = FakeLLM([verdict(9, needs_owner_signoff=False, reasons=[]) for _ in wr.JUDGES])
+    history = wr.run_room(writer, judges, BIBLE.read_text(encoding="utf-8"), "an idea", profile={**wr.profile_for(None), "able": ABLE})
+    assert history[-1].script["scenes"][0]["place"] == "bedroom"
+    assert "Only these characters can speak or appear: Tahsin, Ammu, Samira, Abbu, Mahmud" in writer.prompts[0]
+    assert "'Nabila' has no drawing or voice" in writer.prompts[1]
+
+
+def test_painted_shows_get_their_places_painted_so_only_the_cast_is_limited(tmp_path):
+    (tmp_path / "places").mkdir()
+    (tmp_path / "places" / "hut.jpg").write_bytes(b"x")
+    assert wr.can_show(tmp_path, "painted") == {}
+    assert wr.can_show(tmp_path, "rig") == {"places": ["hut"]}

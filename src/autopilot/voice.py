@@ -546,7 +546,7 @@ class VoiceSlot:
             if alignment.extra:
                 print(f"Voice {v.engine}: it spoke words that are not in the script: {alignment.extra[:120]!r}")
             elif matches:
-                print(f"Voice {v.engine}: {len(missing)} sentence(s) missing or cut short in the recording")
+                print(f"Voice {v.engine}: {len(missing)} sentence(s) missing or cut short in the recording: {lines[missing[0]][-80:]!r}")
             else:
                 print(f"Voice {v.engine}: the words heard match the script only {alignment.ratio:.0%}")
         raise VoiceError(f"{v.engine}: recording does not match the script")

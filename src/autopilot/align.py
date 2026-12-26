@@ -107,6 +107,26 @@ def transcribe(path: Path) -> list[Word]:
     return [Word(w.word.strip(), float(w.start), float(w.end)) for seg in segments for w in (seg.words or []) if w.word.strip()]
 
 
+def _match_compounds(a: list[str], b: list[str], heard: list[Word], times: list, script: tuple[int, int], said: tuple[int, int]) -> None:
+    """Fill in times for words that were spoken but written differently: "super-dense" heard as "super dense", "space time" as "spacetime".
+
+    Only the same letters in the same order count, so a word that was not said is still noticed.
+    """
+    i, first = script[0], said[0]
+    while i < script[1]:
+        spans = ((i2, j, j2) for j in range(first, said[1]) for i2 in range(i + 1, min(i + 4, script[1]) + 1)
+                 for j2 in range(j + 1, min(j + 4, said[1]) + 1) if "".join(a[i:i2]) == "".join(b[j:j2]))
+        found = next(spans, None)
+        if found is None:
+            i += 1
+            continue
+        i2, j, j2 = found
+        start, step = heard[j].start, (heard[j2 - 1].end - heard[j].start) / (i2 - i)
+        for k in range(i, i2):
+            times[k] = (start + step * (k - i), start + step * (k - i + 1))
+        i, first = i2, j2
+
+
 def align_words(sentences: list[str], heard: list[Word]) -> Alignment:
     """Match the heard words to the script's words; sentence and word times come from the matches.
 
@@ -125,6 +145,9 @@ def align_words(sentences: list[str], heard: list[Word]) -> Alignment:
             for k in range(block.size):
                 h = heard[block.b + k]
                 times[block.a + k] = (h.start, h.end)
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag == "replace":
+                _match_compounds(a, b, heard, times, (i1, i2), (j1, j2))
         added = [(j2 - j1 - (i2 - i1), j1, j2) for tag, i1, i2, j1, j2 in matcher.get_opcodes() if tag != "equal"]
         most, j1, j2 = max(added, default=(0, 0, 0))
         extra = " ".join(h.text for h in heard[j1:j2]) if most >= EXTRA_WORDS else ""

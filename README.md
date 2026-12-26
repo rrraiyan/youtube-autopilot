@@ -57,6 +57,8 @@ The dashboard's web address, password and invite links are **not written here**,
 | Team | `/team` | Make or switch off invite links (owner only) |
 | Settings | `/settings` | Explainer settings |
 
+To keep the menu short, some pages are tabs: viewer replies are in Results; episodes, explainers and explainer topics in Library; YouTube channels and Team in Settings.
+
 Other places:
 
 | What | Where |
@@ -177,6 +179,7 @@ The folder is `out/<topic-as-words-and-hyphens>/`.
 
 1. In your GitHub repository open Settings, then Secrets and variables, then Actions.
 2. Choose "New repository secret" and add `GEMINI_API_KEY`. The names must match exactly. The "Make video" workflow also reads, when set: `PIXABAY_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN`, `OPENVERSE_CLIENT_ID`, `OPENVERSE_CLIENT_SECRET`. There is no Pexels secret: Pexels no longer issues API keys, so Pexels is off and its empty variable in the log is normal.
+   The dashboard's workflows ("Shows engine" and "Engine make video") use the keys of whoever started the work. Each person adds four secrets ending in their name, for example `GEMINI_API_KEY_RAIYAN`: `CLAUDE_CODE_OAUTH_TOKEN`, `GEMINI_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_AI_TOKEN`. Nobody needs a copy of the project. "Make video" and the daily job keep using the names without a person.
    The "Modal run" workflow needs `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` (its pipeline keys live in the Modal secret `autopilot-keys`, see `cloud/README.md`). The engine workflows need more; see `docs/setup-guide.md`.
 3. Open the Actions tab, choose "Make video", press "Run workflow", type the topic (and optional source URLs separated by spaces), pick the profile (default `history`) and run it. A run is allowed up to 5 hours (GitHub runners have 4 cores, so it is slower than a PC).
 4. When it finishes, open the run and download the `video-package` artifact (a zip of the output, kept for 3 days).

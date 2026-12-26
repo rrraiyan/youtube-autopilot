@@ -1,23 +1,22 @@
-// Whose Claude does the work. Work the owner starts runs on the owner's engine; work a teammate starts waits for that
-// teammate's own engine, which runs with their own Claude sign-in in their own copy of the project. The dashboard never
-// holds anyone's Claude sign-in: Anthropic does not allow that, so each engine keeps its own.
+// Whose Claude and keys do the work. Work runs on the keys of whoever starts it. The shared project on GitHub holds each
+// person's keys under their name and runs each person's work separately; the dashboard only keeps track of whose is whose.
 import { requireEngine } from "./auth";
 import { Env, now } from "./db";
-import { sha256hex } from "./password";
 
 /** The name work is filed under: '' for the owner, 'invite:<name>' for a teammate. */
 export const runnerOf = (who: string): string => (who.startsWith("invite:") ? who : "");
+/** The name the cloud works under: whose keys it is using. */
+export const cloudFor = (r: string): string => `The cloud, for ${runnerName(r) || "the owner"}`;
 export const runnerName = (r: string): string => r.replace(/^invite:/, "");
 
-/** Which engine is calling, or the refusal. */
+/** Whose run is calling (the X-Person header; without it, the owner's), or the refusal. */
 export async function requireRunner(request: Request, env: Env): Promise<{ runner: string } | Response> {
   const denied = await requireEngine(request, env);
-  if (!denied) return { runner: "" };
-  const key = /^Bearer (te_[A-Za-z0-9_-]{30,60})$/.exec(request.headers.get("Authorization") ?? "")?.[1];
-  const row = key ? await env.DB.prepare("SELECT id, name FROM invites WHERE engine_hash = ? AND revoked = 0").bind(await sha256hex(key)).first<{ id: number; name: string }>() : null;
-  if (!row) return denied;
-  await env.DB.prepare("UPDATE invites SET engine_seen = ? WHERE id = ?").bind(now(), row.id).run();
-  return { runner: `invite:${row.name}` };
+  if (denied) return denied;
+  const person = request.headers.get("X-Person") ?? "";
+  if (!person) return { runner: "" };
+  const row = await env.DB.prepare("UPDATE invites SET engine_seen = ? WHERE name = ? COLLATE NOCASE AND revoked = 0 RETURNING name").bind(now(), person).first<{ name: string }>();
+  return row ? { runner: `invite:${row.name}` } : new Response(JSON.stringify({ error: "no such person" }), { status: 403, headers: { "content-type": "application/json" } });
 }
 
 /** A list for one engine: everyone else's open work is shown as held, so it is never picked up on the wrong account. */
@@ -38,6 +37,6 @@ export function forRunner(rows: any[], runner: string): any[] {
 /** What a teammate's work is waiting for; null for the owner's. */
 export async function runnerWords(env: Env, runner: string): Promise<string | null> {
   if (!runner) return null;
-  const name = runnerName(runner), row = await env.DB.prepare("SELECT 1 FROM invites WHERE name = ? AND revoked = 0 AND engine_hash <> ''").bind(name).first();
-  return row ? `It runs on ${name}'s own Claude, at the next check of ${name}'s engine.` : `It waits until ${name} connects their own Claude, on the Team page.`;
+  const name = runnerName(runner), row = await env.DB.prepare("SELECT 1 FROM invites WHERE name = ? AND revoked = 0 AND engine_seen <> ''").bind(name).first();
+  return row ? `It runs on ${name}'s own Claude and keys.` : `It waits until ${name}'s keys are added. Settings, then Team, lists them.`;
 }

@@ -1,5 +1,5 @@
 // The page frame and the small pieces every page shares.
-import { CSP, emblem, icon, masthead, THEME_CSS } from "./theme";
+import { CSP, emblem, icon, masthead, sectionTabs, THEME_CSS } from "./theme";
 
 export const esc = (v: unknown): string =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -15,7 +15,7 @@ export const live = (id: string, html: string, v?: string): string => `<div id="
 /** A whole page. `poll`: look for changes every so many seconds. `path` marks the menu; `heading: false` leaves the h1 to the body. */
 export function page(title: string, path: string, body: string, o: PageOptions = {}): Response {
   const back = o.back ? `<a class="back" href="${esc(o.back[0])}">‹ ${esc(o.back[1])}</a>` : "";
-  return new Response(doc(title, `${masthead(path)}<main${o.poll ? ` data-poll="${o.poll}"` : ""}>${o.msg ? `<p class="msg" role="status">${esc(o.msg)}</p>` : ""}${back}${o.heading === false ? "" : `<h1>${esc(title)}</h1>`}${body}</main>`, true), { status: o.status ?? 200, headers: HEADERS });
+  return new Response(doc(title, `${masthead(path)}<main${o.poll ? ` data-poll="${o.poll}"` : ""}>${o.msg ? `<p class="msg" role="status">${esc(o.msg)}</p>` : ""}${back}${o.heading === false ? "" : `<h1>${esc(title)}</h1>${o.back ? "" : sectionTabs(path)}`}${body}</main>`, true), { status: o.status ?? 200, headers: HEADERS });
 }
 
 /** The page outside the dashboard: signing in. `extra` is already safe HTML. */

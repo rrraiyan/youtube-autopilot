@@ -8,9 +8,9 @@ class Conflict(RuntimeError):
 
 
 class Api:
-    def __init__(self, base_url: str, token: str, client: httpx.Client):
+    def __init__(self, base_url: str, token: str, client: httpx.Client, person: str = ""):
         self._base = base_url.rstrip("/")
-        self._headers = {"Authorization": f"Bearer {token}"}
+        self._headers = {"Authorization": f"Bearer {token}", **({"X-Person": person} if person else {})}
         self._client = client
 
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
@@ -41,6 +41,10 @@ class Api:
 
     def update_video(self, video_id: int, **fields) -> None:
         self._call("POST", f"/api/videos/{video_id}", fields)
+
+    def used(self, video_id: int, usage: list[dict]) -> None:
+        """What this video has used so far of its maker's free allowance."""
+        self._call("POST", "/api/engine", {"run": video_id, "usage": usage})
 
     def add_comments(self, comments: list[dict]) -> int:
         return self._call("POST", "/api/comments", {"comments": comments})["added"]

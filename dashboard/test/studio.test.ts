@@ -71,8 +71,8 @@ describe("Needs you and Library", () => {
 
   it("Today: an explainer being made shows its step and links to its page", async () => {
     const t = await env.DB.prepare("INSERT INTO topics (profile, title, source, status, created_at) VALUES ('science', 'Black holes', 'manual', 'making', 'x')").run();
-    const v = await env.DB.prepare("INSERT INTO videos (topic_id, profile, metadata, created_at, updated_at) VALUES (?, 'science', ?, 'x', '2026-12-23T14:05:00.000Z')")
-      .bind(t.meta.last_row_id, JSON.stringify({ progress: "Long video: voicing 80 sentences" })).run();
+    const v = await env.DB.prepare("INSERT INTO videos (topic_id, profile, metadata, created_at, updated_at) VALUES (?, 'science', ?, 'x', ?)")
+      .bind(t.meta.last_row_id, JSON.stringify({ progress: "Long video: voicing 80 sentences" }), new Date().toISOString()).run();
     const html = await get("/");
     expect(html).toContain(`href="/videos/${v.meta.last_row_id}"`);
     expect(html).toContain("Step 5 of 6. Recording the long video.");

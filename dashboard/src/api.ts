@@ -129,6 +129,7 @@ async function sweepStuck(env: Env): Promise<void> {
       v.id,
     ),
     env.DB.prepare("UPDATE topics SET status = 'failed' WHERE id = ?").bind(v.topic_id),
+    noteStatement(env, `t:${v.topic_id}`, "step", "It stopped before it was finished.", { status: "failed" }),
   ]);
   stmts.push(
     env.DB.prepare("UPDATE runs SET status = 'failed', detail = ?, last_end = ? WHERE status = 'started' AND last_start < ?").bind(
@@ -240,6 +241,7 @@ async function setComment(env: Env, id: string, body: any): Promise<Response> {
   const res = await env.DB.prepare(`UPDATE comments SET ${sets.join(", ")} WHERE id = ? AND reply_status = ?`)
     .bind(...vals, id, current.reply_status)
     .run();
+  if (res.meta.changes && ["posted", "failed"].includes(status)) await noteStatement(env, `r:${id}`, "step", status === "posted" ? "Posted the reply on YouTube." : "The reply could not be posted.", { status }).run();
   return res.meta.changes ? json({ ok: true }) : json({ error: "conflict" }, 409);
 }
 
@@ -269,6 +271,7 @@ async function setRun(env: Env, job: string, body: any): Promise<Response> {
     )
       .bind(job, stamp, stamp, status, detail)
       .run();
+    await noteStatement(env, `j:${job}`, "step", detail || (status === "ok" ? "Finished." : "It didn't work."), { status }).run();
   }
   return json({ ok: true });
 }

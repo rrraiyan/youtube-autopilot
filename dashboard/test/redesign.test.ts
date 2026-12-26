@@ -99,3 +99,25 @@ it("no page mentions a PC", async () => {
     for (const e of [owner, noKey]) expect(await (await get(p, e)).text(), p).not.toMatch(/\bPC\b|your computer|engine is off/);
   }
 });
+
+describe("the menu", () => {
+  const html = async (p: string) => (await worker.fetch(new Request(`http://localhost${p}`), { ...env, DEV_NO_AUTH: "1" } as any)).text();
+  const links = (h: string, from: string, to: string) => [...h.split(from)[1].split(to)[0].matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+
+  it("has eight items, and three under More on a phone", async () => {
+    const h = await html("/");
+    expect(links(h, '<nav class="side">', "</nav>").slice(1)).toEqual(["/", "/projects", "/new", "/calendar", "/results", "/activity", "/library", "/settings"]);
+    expect(links(h, '<div class="sheet">', "</nav>")).toEqual(["/activity", "/library", "/settings"]);
+  });
+
+  it("keeps every other page one tap from its section, with both marked", async () => {
+    const sections: Record<string, string[]> = { "/results": ["/results", "/comments"], "/library": ["/library", "/episodes", "/videos", "/topics"], "/settings": ["/settings", "/channels", "/team"] };
+    for (const [section, pages] of Object.entries(sections)) for (const p of pages) {
+      const h = await html(p);
+      expect(links(h, '<nav class="scroll"', "</nav>"), p).toEqual(pages);
+      expect(h, p).toContain(`<a class="pill on" aria-current="page" href="${p}">`);
+      expect(h.split('<nav class="side">')[1], p).toMatch(new RegExp(`href="${section}" class="on"`));
+    }
+    expect(await html("/calendar")).not.toContain('<nav class="scroll"');
+  });
+});

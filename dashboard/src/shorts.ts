@@ -1,5 +1,6 @@
 // Shorts of an episode: the engine sends each one with its texts and a small preview copy; the team watches, edits the
 // texts and approves each. The full-quality file stays with the engine, which posts it.
+import { did } from "./activity";
 import { Env, now } from "./db";
 import { requireRunner } from "./runners";
 import { by as nameOf, esc, picture } from "./ui";
@@ -84,7 +85,7 @@ export async function handleShortPages(request: Request, env: Env, who = ""): Pr
     const show = await seriesOf(env, id);
     let first: string | null = null;
     for (const x of mine) { const at = await schedule(env, show, id, x.n); first ??= at; }
-    await record(id, "approve", "awaiting_approval", "approved").run();
+    if (mine.length) await env.DB.batch([record(id, "approve", "awaiting_approval", "approved"), did(env, `e:${id}`, who, `Approved ${mine.length} Short${mine.length === 1 ? "" : "s"}.`)]);
     return redirect(`/episodes/${encodeURIComponent(id)}`, `${mine.length} Shorts approved.${mine.length ? ` The first:${slotNote(first)}` : ""}`, "#shorts");
   }
   if (!(m = /^\/episodes\/([^/]+)\/shorts\/(\d{1,2})\/(approve|reject|save)$/.exec(path))) return null;
@@ -93,7 +94,7 @@ export async function handleShortPages(request: Request, env: Env, who = ""): Pr
   const s = await env.DB.prepare(`SELECT ${COLS} FROM shorts WHERE episode = ? AND n = ?`).bind(id, n).first<ShortRow>();
   if (!s) return redirect(base, "That Short is not here.");
   if (action === "reject") {
-    await env.DB.batch([env.DB.prepare("UPDATE shorts SET status = 'rejected', updated_at = ? WHERE episode = ? AND n = ?").bind(t, id, n), record(`${id}#${n}`, "reject", s.status, "rejected")]);
+    await env.DB.batch([env.DB.prepare("UPDATE shorts SET status = 'rejected', updated_at = ? WHERE episode = ? AND n = ?").bind(t, id, n), record(`${id}#${n}`, "reject", s.status, "rejected"), did(env, `e:${id}`, who, `Rejected Short ${n}.`)]);
     return redirect(base, `Short ${n} rejected.${(await unschedule(env, id, n)) ? "" : ON_YOUTUBE}`, hash);
   }
   // save and approve both carry the text boxes, so an edit is never lost by tapping Approve
@@ -107,6 +108,7 @@ export async function handleShortPages(request: Request, env: Env, who = ""): Pr
   await env.DB.batch([
     env.DB.prepare("UPDATE shorts SET title = ?, description = ?, tags = ?, status = ?, updated_at = ? WHERE episode = ? AND n = ?").bind(title, description, tags, status, t, id, n),
     record(`${id}#${n}`, action === "approve" ? "approve" : "edit", s.status, status),
+    did(env, `e:${id}`, who, action === "approve" ? `Approved Short ${n}.` : `Changed the texts of Short ${n}.`),
   ]);
   return redirect(base, action === "approve" ? `Short ${n} approved.${slotNote(await schedule(env, await seriesOf(env, id), id, n))}` : "Saved.", hash);
 }

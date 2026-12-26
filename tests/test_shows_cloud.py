@@ -65,7 +65,7 @@ class FakeStorage:
                 to.parent.mkdir(parents=True, exist_ok=True)
                 to.write_bytes(f.read_bytes())
 
-    def save(self, folder, key):
+    def save(self, folder, key, changed_only=False):
         self.saved.append(key)
 
     def put(self, file, key):
@@ -207,6 +207,67 @@ def test_check_says_whether_anything_waits_and_an_unreachable_dashboard_is_an_er
             return None
     with pytest.raises(ConnectionError):
         cloud.check(Down())
+
+
+def test_a_named_persons_run_leaves_posting_alone_and_counts_its_own_allowance(world, monkeypatch):
+    monkeypatch.setenv("YOUTUBE_CHANNELS", "{}")
+    dash = FakeDash([{"id": "a", "status": "approved"}])
+    assert cloud.check(dash, "rai") is False and cloud.check(dash) is True  # posting is the owner's run, so nothing goes up twice
+    e = engine(world, dash, person="rai")
+    e.post = lambda: pytest.fail("posted twice")
+    assert e.main() == 0
+    assert "shows/usage-rai" in e.storage.fetched and "shows/usage" not in e.storage.fetched
+
+
+def test_a_person_without_keys_is_skipped_quietly(monkeypatch, capsys):
+    monkeypatch.setenv("DASHBOARD_PERSON", "rai")
+    monkeypatch.setenv("KEYS_READY", "false")
+    monkeypatch.setattr(cloud.pc, "Dashboard", lambda: FakeDash([{"id": "a", "status": "queued"}]))
+    assert cloud.main(["check"]) == 0 and "work=false" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("answer, work", [({}, "false"), ({"runner": ""}, "false"), ({"runner": "invite:Rai"}, "true")])
+def test_a_dashboard_that_does_not_know_the_person_gives_them_no_work(monkeypatch, capsys, answer, work):
+    """An older dashboard ignores the name and hands over the owner's work, which would then run twice."""
+    class Dash(FakeDash):
+        def _call(self, path, body=None, timeout=15):
+            got = super()._call(path, body, timeout)
+            return {**got, **answer} if path == "/api/episodes" else got
+    monkeypatch.setenv("DASHBOARD_PERSON", "rai")
+    monkeypatch.setattr(cloud.pc, "Dashboard", lambda: Dash([{"id": "a", "status": "queued"}]))
+    assert cloud.main(["check"]) == 0 and f"work={work}" in capsys.readouterr().out
+
+
+def test_the_dashboard_is_told_whose_run_it_is(monkeypatch):
+    import io
+    monkeypatch.setenv("DASHBOARD_PERSON", "rai")
+    seen = []
+    cloud.pc.Dashboard("https://d.example", "t", opener=lambda req, timeout: seen.append(req) or io.BytesIO(b"{}"))._call("/api/episodes")
+    assert seen[0].get_header("X-person") == "rai"
+
+
+def test_two_runs_at_once_never_put_back_each_others_old_files(world):
+    env, seen = dict.fromkeys(cloud.S3_KEYS, "x"), []
+    s = cloud.Storage(env, lambda cmd, **k: seen.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", ""))
+    s.fetch("shows/series", Path("series"))
+    seen.clear()
+    s.save(Path("series"), "shows/series", changed_only=True)
+    assert seen == []  # nothing changed here, so nothing is sent
+    (world / "series/bangla-comedy/places").mkdir()
+    (world / "series/bangla-comedy/places/cafe.jpg").write_bytes(b"new")
+    s.save(Path("series"), "shows/series", changed_only=True)
+    cmd = seen[0]
+    assert [cmd[i + 1] for i, a in enumerate(cmd) if a == "--include"] == ["bangla-comedy/places/cafe.jpg"]
+    assert cmd.index("*.running") > cmd.index("--include") and "*.part.*" in cmd  # the last word wins: half-written files never go up
+
+
+def test_personal_keys_in_the_workflows_always_name_a_person():
+    """A key without a name would let one person's work run on the other's account."""
+    root = Path(__file__).parents[1] / ".github/workflows"
+    for name in ("shows-engine.yml", "engine-make.yml"):
+        text = (root / name).read_text(encoding="utf-8")
+        for key in ("CLAUDE_CODE_OAUTH_TOKEN", "GEMINI_API_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_AI_TOKEN"):
+            assert f"secrets.{key}" not in text, (name, key)
 
 
 def test_storage_keeps_keys_off_the_command_line_and_errors_quiet():

@@ -15,9 +15,9 @@ export const emblem = (size = 34): string =>
 
 const PATHS: Record<string, string> = {
   home: "M4 11l8-7 8 7v9h-5v-6H9v6H4z", shows: "M4 7h16v13H4zM8 3l4 4 4-4", add: "M12 5v14M5 12h14", calendar: "M4 6h16v14H4zM4 10h16M8 3v5M16 3v5",
-  results: "M4 20h16M7 16v-5M12 16V5M17 16V9", library: "M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z", topics: "M9 18h6M10 21h4M12 3a6 6 0 0 0-3 11v1h6v-1a6 6 0 0 0-3-11z",
-  replies: "M4 5h16v11H10l-5 4v-4H4z", team: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-4 3-6 6-6s6 2 6 6M16 4.5a3.5 3.5 0 0 1 0 6M18 14.5c2 .8 3 2.7 3 5.5", settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5",
-  play: "M8 5v14l11-7z", menu: "M4 7h16M4 12h16M4 17h16",
+  results: "M4 20h16M7 16v-5M12 16V5M17 16V9", library: "M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z",
+  settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5",
+  play: "M8 5v14l11-7z", activity: "M3 12h4l3-8 4 16 3-8h4", menu: "M4 7h16M4 12h16M4 17h16",
 };
 export const icon = (name: string, fill = false): string =>
   `<svg class="i" viewBox="0 0 24 24" aria-hidden="true" fill="${fill ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${PATHS[name] ?? ""}"/></svg>`;
@@ -77,7 +77,7 @@ button.go{background:var(--green);border-color:var(--green);color:var(--onfill)}
 button.quiet{border-color:transparent;background:transparent;color:var(--soft)}
 .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px}.row form{margin:0}
 .pill{display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;border:1px solid var(--line);border-radius:99px;color:var(--ink);text-decoration:none;font-weight:600;font-size:15px;background:var(--card)}.pill:hover,.pill.on{background:var(--ink);color:var(--bg)}
-.scroll{display:flex;gap:8px;overflow-x:auto;margin:0 -16px 18px;padding:2px 16px 6px;scrollbar-width:none}.scroll a{flex:none}
+.scroll{display:flex;gap:8px;overflow-x:auto;margin:0 -16px 18px;padding:2px 16px 6px;scrollbar-width:none}.scroll a{flex:none}nav.scroll{flex-wrap:wrap}
 label{display:block;font-weight:600;font-size:15px;margin:16px 0 0}label small{font-weight:400}
 input[type=text],input[type=number],input[type=password],input[type=time],textarea,select{display:block;width:100%;min-height:48px;margin:6px 0 0;padding:11px 13px;font-family:inherit;font-size:16px;line-height:1.4;color:var(--ink);background:var(--card);border:1px solid var(--soft);border-radius:12px}
 textarea{min-height:7em;resize:vertical}form>button{margin-top:14px}.row form>button,.item form>button{margin-top:0}
@@ -119,22 +119,27 @@ meter{width:100%;height:12px}.foot{margin-top:48px;color:var(--soft);font-size:1
 `;
 
 const MAIN: [string, string, string][] = [["/", "Home", "home"], ["/projects", "Shows", "shows"], ["/new", "Create", "add"], ["/calendar", "Schedule", "calendar"], ["/results", "Results", "results"]];
-const MORE: [string, string, string][] = [["/library", "Library", "library"], ["/topics", "Explainer topics", "topics"], ["/comments", "YouTube replies", "replies"], ["/channels", "YouTube channels", "play"], ["/team", "Team", "team"], ["/settings", "Settings", "settings"]];
-const LIBRARY = ["/library", "/episodes", "/videos"];
+const MORE: [string, string, string][] = [["/activity", "Activity", "activity"], ["/library", "Library", "library"], ["/settings", "Settings", "settings"]];
+/** Menu items that hold more than one page, each a tab at the top of it. */
+const SECTIONS: Record<string, [string, string][]> = {
+  "/results": [["/results", "Results"], ["/comments", "YouTube replies"]],
+  "/library": [["/library", "Everything"], ["/episodes", "Episodes"], ["/videos", "Explainers"], ["/topics", "Explainer topics"]],
+  "/settings": [["/settings", "Settings"], ["/channels", "YouTube channels"], ["/team", "Team"]],
+};
 
 /** The menus: tabs and a "More" sheet on phones, a side menu on wide screens. `path` marks the current section. */
 export function masthead(path = ""): string {
-  const on = (href: string) => (href === "/" ? path === "/" : (href === "/library" ? LIBRARY : [href]).some((p) => path === p || path.startsWith(`${p}/`)));
+  const on = (href: string) => (href === "/" ? path === "/" : (SECTIONS[href]?.map(([p]) => p) ?? [href]).some((p) => path === p || path.startsWith(`${p}/`)));
   const a = ([href, label, ic]: [string, string, string]) => `<a href="${href}"${on(href) ? ` class="on${href === "/new" ? " make" : ""}" aria-current="page"` : href === "/new" ? ' class="make"' : ""}>${icon(ic)}${label}</a>`;
   const brand = `<a class="brand" href="/">${emblem(34)}Autopilot</a>`;
   return `<header class="top">${brand}<details><summary>${icon("menu")}More</summary><div class="sheet"><nav>${MORE.map(a).join("")}</nav></div></details></header>
 <nav class="side">${brand}${MAIN.map(a).join("")}<hr>${MORE.map(a).join("")}</nav><nav class="tabs">${MAIN.map(a).join("")}</nav>`;
 }
 
-/** The filters inside Library. */
-export function libraryTabs(path: string): string {
-  const tabs: [string, string][] = [["/library", "Everything"], ["/episodes", "Episodes"], ["/videos", "Explainers"]];
-  return `<div class="scroll">${tabs.map(([h, l]) => `<a class="pill${h === path ? " on" : ""}" href="${h}">${l}</a>`).join("")}</div>`;
+/** The tabs of the section a page is in, if it has any. */
+export function sectionTabs(path: string): string {
+  const tabs = Object.values(SECTIONS).find((s) => s.some(([h]) => h === path));
+  return tabs ? `<nav class="scroll" aria-label="In this section">${tabs.map(([h, l]) => `<a class="pill${h === path ? ' on" aria-current="page' : ""}" href="${h}">${l}</a>`).join("")}</nav>` : "";
 }
 
 export const CSP =

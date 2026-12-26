@@ -207,7 +207,7 @@ describe("topics", () => {
     expect(calls[0].headers.get("Authorization")).toBe("Bearer gh-test-token");
     expect(calls[0].headers.get("User-Agent")).toBe("youtube-autopilot-dashboard");
     expect(calls[0].headers.get("Accept")).toBe("application/vnd.github+json");
-    expect(await calls[0].json()).toEqual({ ref: "main", inputs: { topic_id: String(id) } });
+    expect(await calls[0].json()).toEqual({ ref: "main", inputs: { topic_id: String(id), person: "owner" } });
     expect(msgOf(res.location)).toContain("Started");
     expect((await env.DB.prepare("SELECT status FROM topics WHERE id = ?").bind(id).first<any>()).status).toBe("approved");
     expect(await decisions()).toMatchObject([{ kind: "topic", action: "approve", note: "make now" }]);

@@ -4,7 +4,7 @@
 import { Env, now } from "./db";
 import { when } from "./posts";
 import { emblem } from "./theme";
-import { esc, live } from "./ui";
+import { by, esc, live } from "./ui";
 
 export interface Step { name: string; doing: string }
 export interface Activity { id: number; ref: string; kind: string; author: string; stage: string; status: string; text: string; created_at: string }
@@ -66,6 +66,10 @@ export const noteStatement = (env: Env, ref: string, kind: "step" | "comment" | 
   env.DB.prepare("INSERT INTO activity (ref, kind, author, stage, status, text, created_at) VALUES (?,?,?,?,?,?,?)")
     .bind(ref, kind, o.author ?? "", o.stage ?? "", o.status ?? "", text.slice(0, 2000), o.at ?? now());
 
+/** Something a person did, under their name. Every such action goes through here, so the Activity page misses none. */
+export const did = (env: Env, ref: string, who: string, text: string, o: { stage?: string; status?: string; at?: string } = {}) =>
+  noteStatement(env, ref, "step", text, { ...o, author: by(who) });
+
 export const activityOf = async (env: Env, ref: string): Promise<Activity[]> =>
   (await env.DB.prepare("SELECT * FROM (SELECT * FROM activity WHERE ref = ? ORDER BY id DESC LIMIT 200) ORDER BY id").bind(ref).all<Activity>()).results;
 
@@ -81,7 +85,7 @@ export function talk(rows: Activity[], action: string, o: { older?: { author: st
   const one = (r: { kind: string; author: string; text: string; created_at: string }) => {
     const time = `<small>${esc(when(r.created_at))}</small>`;
     return r.kind === "comment" ? `<div class="say me"><p>${esc(r.text)}</p><small>${esc(r.author)} · </small>${time}</div>`
-      : `<div class="say${r.kind === "step" ? " step" : ""}">${r.kind === "reply" ? emblem(26) : ""}<div><p>${esc(r.text)}</p>${r.kind === "reply" ? "<small>Automatic answer · </small>" : ""}${time}</div></div>`;
+      : `<div class="say${r.kind === "step" ? " step" : ""}">${r.kind === "reply" ? emblem(26) : ""}<div><p>${esc(r.text)}</p>${r.kind === "reply" ? "<small>Automatic answer · </small>" : r.author ? `<small>${esc(r.author)} · </small>` : ""}${time}</div></div>`;
   };
   const old = all.slice(0, -12), fresh = all.slice(-12);
   return `<h2 id="comments">What's happening</h2><div class="card talk">${live("talk", `${old.length ? `<details><summary>Earlier (${old.length})</summary>${old.map(one).join("")}</details>` : ""}${fresh.map(one).join("") || `<p class="muted">Nothing yet. Each step shows up here as it happens.</p>`}`)}

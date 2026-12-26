@@ -1,6 +1,7 @@
 // Posting to YouTube: approving puts a video in its project's next free slot, /calendar shows the plan, and the engine
 // uploads each one ahead of time as private with a go-live time, so YouTube publishes it even if the engine is not running then.
 // The Google sign-in stays with the engine; nothing secret is stored here.
+import { did, noteStatement } from "./activity";
 import { requireEngine } from "./auth";
 import { Env, now } from "./db";
 import { parseSlots, Slot } from "./shows";
@@ -92,8 +93,9 @@ export async function handlePostsApi(request: Request, env: Env): Promise<Respon
     const shows = (url.searchParams.get("shows") ?? "").split(",").filter((x) => SLUG.test(x)).slice(0, 50);
     const due = [], live = [];
     for (const show of shows) {
-      await env.DB.prepare("UPDATE posts SET status = 'failed', error = 'The upload was cut off. Check YouTube Studio before trying again.', updated_at = ? WHERE show = ? AND status = 'uploading' AND updated_at < ?")
-        .bind(t, show, new Date(Date.now() - STALE).toISOString()).run();
+      const cut = await env.DB.prepare("UPDATE posts SET status = 'failed', error = 'The upload was cut off. Check YouTube Studio before trying again.', updated_at = ? WHERE show = ? AND status = 'uploading' AND updated_at < ? RETURNING *")
+        .bind(t, show, new Date(Date.now() - STALE).toISOString()).all<PostRow>();
+      for (const p of cut.results) await posted(env, p).run();
       // a slot that went by (engine not running, channel not connected yet) moves to the next free one, so videos never go out in a burst
       const late = (await env.DB.prepare("SELECT * FROM posts WHERE show = ? AND status = 'scheduled' AND slot_at < ? ORDER BY slot_at").bind(show, t).all<PostRow>()).results;
       for (const p of late) await schedule(env, show, p.episode, p.n);
@@ -124,10 +126,15 @@ export async function handlePostsApi(request: Request, env: Env): Promise<Respon
   const from: Record<string, string> = { uploading: "scheduled", uploaded: "uploading", failed: "uploading", scheduled: "uploading" };
   if (!from[b.status]) return json({ error: "bad status" }, 400);
   if (b.status === "uploaded" && !/^[A-Za-z0-9_-]{6,20}$/.test(String(b.youtube_id ?? ""))) return json({ error: "bad youtube id" }, 400);
-  const r = await env.DB.prepare("UPDATE posts SET status = ?, youtube_id = ?, error = ?, updated_at = ? WHERE id = ? AND status = ?")
-    .bind(b.status, b.status === "uploaded" ? b.youtube_id : "", String(b.error ?? "").slice(0, 500), t, id, from[b.status]).run();
-  return r.meta.changes ? json({ ok: true }) : json({ error: "not in that state" }, 409);
+  const r = await env.DB.prepare("UPDATE posts SET status = ?, youtube_id = ?, error = ?, updated_at = ? WHERE id = ? AND status = ? RETURNING *")
+    .bind(b.status, b.status === "uploaded" ? b.youtube_id : "", String(b.error ?? "").slice(0, 500), t, id, from[b.status]).first<PostRow>();
+  if (r && ["uploaded", "failed"].includes(r.status)) await posted(env, r).run();
+  return r ? json({ ok: true }) : json({ error: "not in that state" }, 409);
 }
+
+/** How an upload ended, for the Activity page and the episode's own. */
+const posted = (env: Env, p: PostRow) => noteStatement(env, `e:${p.episode}`, "step", p.status === "failed" ? `${kindWord(p)} didn't upload. ${p.error}`
+  : `${kindWord(p)} is on YouTube. ${p.slot_at > now() ? "It goes public" : "It went public"} ${when(p.slot_at)}.`, { author: "The cloud", status: p.status });
 
 // ---------- team side ----------
 
@@ -161,7 +168,7 @@ export async function handleCalendar(request: Request, env: Env, who = ""): Prom
   if (request.method === "GET" && url.pathname === "/results") return results(env, msg);
   if (request.method !== "POST") return null;
   const by = nameOf(who);
-  const log = (ref: string, note: string) => env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('post', ?, 'edit', '', ?, ?, ?)").bind(ref, note, `by ${by}`, now()).run();
+  const log = (ref: string, note: string, text: string) => env.DB.batch([did(env, `e:${ref.replace(/#\d+$/, "")}`, who, text), env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('post', ?, 'edit', '', ?, ?, ?)").bind(ref, note, `by ${by}`, now())]);
   const add = /^\/calendar\/add\/([^/]+)\/(\d{1,2})$/.exec(url.pathname);
   if (add) {
     const [ep, n] = [decodeURIComponent(add[1]), Number(add[2])];
@@ -169,14 +176,14 @@ export async function handleCalendar(request: Request, env: Env, who = ""): Prom
       .bind(ep, n).first<{ series: string; status: string }>();
     if (row?.status !== "approved") return redirect("/calendar", "Approve it first.");
     const at = await schedule(env, row.series, ep, n);
-    await log(`${ep}#${n}`, "scheduled");
+    await log(`${ep}#${n}`, "scheduled", `${kindWord({ n })} added to the schedule.${at ? slotNote(at) : ""}`);
     return redirect("/calendar", `Added.${slotNote(at)}`);
   }
   const m = /^\/calendar\/(\d+)\/(later|off|retry)$/.exec(url.pathname);
   if (!m) return null;
   const p = await env.DB.prepare("SELECT * FROM posts WHERE id = ?").bind(Number(m[1])).first<PostRow>();
   if (!p || !["scheduled", "failed"].includes(p.status)) return redirect("/calendar", "That one is already on its way to YouTube, so it can only be changed in YouTube Studio.");
-  await log(`${p.episode}#${p.n}`, m[2]);
+  await log(`${p.episode}#${p.n}`, m[2], `${kindWord(p)} ${{ later: "moved to a later time", off: "taken off the schedule", retry: "set to upload again" }[m[2]]}.`);
   if (m[2] === "off") {
     await unschedule(env, p.episode, p.n);
     return redirect("/calendar", "Taken off the calendar. It stays approved.");

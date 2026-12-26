@@ -15,7 +15,7 @@ const short = (stamp = "a") => ({ title: "S", stamp, seconds: 20 });
 const soon = (mins: number) => new Date(Date.now() + mins * 60_000).toISOString();
 
 beforeEach(async () => {
-  for (const t of ["posts", "shorts", "episodes", "shows"]) await env.DB.prepare(`DELETE FROM ${t}`).run();
+  for (const t of ["posts", "shorts", "episodes", "shows", "allowance"]) await env.DB.prepare(`DELETE FROM ${t}`).run();
   await env.DB.prepare("INSERT INTO shows (slug, name, genre, language, premise, status, created_at, updated_at, slots) VALUES ('com', 'Com', 'comedy', 'bangla', 'p', 'ready', 'x', 'x', ?)").bind(JSON.stringify(SLOTS)).run();
   await engine("POST", "/api/episodes/ep", { title: "Ep", series: "com", stage: "done", status: "awaiting_approval" });
   for (const n of [1, 2, 3]) await engine("POST", `/api/episodes/ep/shorts/${n}`, short());

@@ -1,10 +1,11 @@
 // Shows: one folder per series, grouped by genre. Anyone signed in can start a new show from a name, a genre, a premise
 // and a few lines about the characters; the engine builds it (Claude writes the bible and cast, the painter draws everyone)
 // and sends back small preview pictures. Explainers are Raiyan's and stay on his pages.
-import { Activity, activityOf, answer, commentText, isQuestion, noteStatement, panel, reached, SHOW_STEPS, talk, Where } from "./activity";
+import { Activity, activityOf, answer, commentText, did, isQuestion, noteStatement, panel, reached, SHOW_STEPS, talk, Where } from "./activity";
 import { Env, now } from "./db";
-import { ART, artOf, engineNote, engineWords, EpisodeRow, pcStatus, runCard } from "./episodes";
-import { forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
+import { ART, artOf, engineNote, EngineState, engineWords, EpisodeRow, pcStatus, runCard } from "./episodes";
+import { quiet } from "./signal";
+import { cloudFor, forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
 import { queueEpisode } from "./studio";
 import { by, count, esc, form, live, notFound, page, picture, redirect, thumb } from "./ui";
 
@@ -21,11 +22,13 @@ const genreLabel = (g: string) => GENRES.find(([k]) => k === g)?.[1] ?? g;
 const SHOW_WORDS: Record<string, string> = { queued: "In line", building: "Writing the show", painting: "Painting the cast", ready: "Ready", failed: "Failed" };
 
 /** Where a new show is on its road. */
-export function showWhere(s: { status: string; detail: string; run_by?: string }): Where {
+export function showWhere(s: { status: string; detail: string; run_by?: string; updated_at: string }, pc?: EngineState): Where {
   const at = { queued: 0, building: 1, painting: 2, ready: 3 }[s.status] ?? 1;
   if (s.status === "failed") return { steps: SHOW_STEPS, at: /paint/i.test(s.detail) ? 2 : 1, mood: "stop", now: s.detail };
+  const silent = pc && quiet(s, pc.signals);
+  if (silent) return { steps: SHOW_STEPS, at, mood: "stop", now: silent.text };
   const waits = s.status === "queued" || /^Waiting for the free|trying again/.test(s.detail);
-  return { steps: SHOW_STEPS, at, mood: s.status === "ready" ? "done" : waits ? "wait" : "go", now: s.status === "queued" ? s.run_by ? `In line for ${runnerName(s.run_by)}'s own Claude.` : "In line. The cloud hasn't started on it yet." : s.detail || `${SHOW_WORDS[s.status]}.` };
+  return { steps: SHOW_STEPS, at, mood: s.status === "ready" ? "done" : waits ? "wait" : "go", now: s.status === "queued" ? s.run_by ? `In line for ${runnerName(s.run_by)}'s own keys.` : "In line. The cloud hasn't started on it yet." : s.detail || `${SHOW_WORDS[s.status]}.` };
 }
 const showStop = (a: Activity): number => ({ building: 1, painting: 2, ready: 3 } as Record<string, number>)[a.status] ?? 0;
 const SHOW_SAID: Record<string, string> = { queued: "In line for the cloud.", building: "Writing the show's rules, cast and places.", painting: "The show is written. Painting the cast and places.", ready: "The show is ready for its first episode." };
@@ -104,7 +107,7 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET name=excluded.name, genre=excluded.genre, language=excluded.language,
     premise=excluded.premise, characters=excluded.characters, look=excluded.look, status=excluded.status, detail=excluded.detail, updated_at=excluded.updated_at`)
     .bind(row.slug, row.name, row.genre, row.language, row.premise, row.characters, row.look, row.status, row.detail, row.created_by, row.created_at, row.updated_at).run();
-  if (old && old.status !== row.status) await noteStatement(env, `s:${slug}`, "step", SHOW_SAID[row.status] ?? `Something went wrong. ${row.detail}`, { status: row.status, at: t }).run();
+  if (old && old.status !== row.status) await noteStatement(env, `s:${slug}`, "step", SHOW_SAID[row.status] ?? `Something went wrong. ${row.detail}`, { author: cloudFor(me.runner), status: row.status, at: t }).run();
   if (!old) await env.DB.prepare("UPDATE shows SET slots = ? WHERE slug = ?").bind(DEFAULT_SLOTS, slug).run();
   if (wantIdeas) await env.DB.prepare("UPDATE shows SET ideas_wanted = 1, ideas_by = run_by WHERE slug = ?").bind(slug).run();
   return json({ ok: true });
@@ -183,7 +186,7 @@ async function createShow(request: Request, env: Env, who: string): Promise<Resp
   await env.DB.prepare(`INSERT INTO shows (slug, name, genre, language, premise, characters, look, status, detail, created_by, created_at, updated_at)
     VALUES (?,?,?,?,?,?,?,'queued','Waiting for the cloud to start.',?,?,?)`).bind(slug, name, genre, language, premise, get("characters", 3000), get("look", 300), by(who), t, t).run();
   await env.DB.prepare("UPDATE shows SET slots = ?, run_by = ? WHERE slug = ?").bind(DEFAULT_SLOTS, runnerOf(who), slug).run();
-  await noteStatement(env, `s:${slug}`, "step", "Your show is saved and in line for the cloud.", { status: "queued", at: t }).run();
+  await did(env, `s:${slug}`, who, "Show created. It's in line for the cloud.", { status: "queued", at: t }).run();
   return redirect(`/projects/${slug}`, `Show created. ${await engineNote(env, who)}`);
 }
 
@@ -214,7 +217,7 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
   const make = ready ? `<h2 id="make">Next episode</h2><form method="post" action="/new" class="card"><input type="hidden" name="kind" value="story"><input type="hidden" name="show" value="${esc(s.slug)}">
     <label style="margin-top:0">Your own idea<textarea name="brief" rows="3" required maxlength="2000" placeholder="What happens in this one? A sentence or two is enough."></textarea></label><button class="big">Start episode</button></form>
     ${thinking}${ideaCards ? `<h3 style="margin:22px 0 10px">Or pick an idea</h3><div class="grid">${ideaCards}</div>` : ""}${s.ideas_wanted ? "" : form(`${base}/ideas`, ideaCards ? "Suggest different ideas" : "Suggest ideas")}`
-    : live("where", panel(showWhere(s), reached(said, s.created_at, showStop), s.status === "failed" ? "" : theirs ? `<p>${esc(theirs)} <a href="/team">Team</a></p>` : `<p><span class="live ${engineWords(pc).dot}"></span>${esc(engineWords(pc).text)}</p>${pc.button && !pc.online ? `<div class="row">${form("/engine/start", "Start the cloud now")}</div>` : ""}`));
+    : live("where", panel(showWhere(s, pc), reached(said, s.created_at, showStop), s.status === "failed" ? "" : theirs ? `<p>${esc(theirs)} <a href="/team">Team</a></p>` : `<p><span class="live ${engineWords(pc).dot}"></span>${esc(engineWords(pc).text)}</p>${pc.button && !pc.online ? `<div class="row">${form("/engine/start", "Start the cloud now")}</div>` : ""}`));
   const conversation = !ready || said.length ? talk(said, `${base}/comment`, { hint: "Notes stay with the show for everyone who signs in. Before the writers start, they are added to its story too." }) : "";
   const cover = (media.results as any[]).find((r) => r.kind === "place");
   return page(s.name, "/projects", `${cover ? `<div class="thumb" style="border-radius:20px;max-height:300px;width:100%"><img src="${base}/art/place/${esc(cover.name)}" alt=""></div>` : ""}
@@ -239,7 +242,7 @@ async function showComment(request: Request, env: Env, slug: string, who: string
     const r = await env.DB.prepare("UPDATE shows SET premise = substr(premise || ?, 1, 4000) WHERE slug = ? AND status = 'queued'").bind(`\n\nAlso, from ${author}: ${text}`, slug).run();
     if (r.meta.changes) kept = "Added to the show's story, so the writers will see it.";
   }
-  const w = showWhere(s), status = s.status === "ready" ? "The show is ready. You can start an episode at the top of this page." : s.status === "queued" ? `The show is in line and hasn't been started. ${await runnerWords(env, s.run_by ?? "") ?? engineWords(await pcStatus(env)).text}`
+  const w = showWhere(s, await pcStatus(env)), status = s.status === "ready" ? "The show is ready. You can start an episode at the top of this page." : s.status === "queued" ? `The show is in line and hasn't been started. ${await runnerWords(env, s.run_by ?? "") ?? engineWords(await pcStatus(env)).text}`
     : s.status === "failed" ? `Setting up the show failed. ${s.detail}` : `The show is on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now}`;
   await env.DB.batch([noteStatement(env, `s:${slug}`, "comment", text, { author, at: t }), noteStatement(env, `s:${slug}`, "reply", answer(status, text, kept), { at: new Date(Date.parse(t) + 1).toISOString() })]);
   return redirect(`/projects/${slug}`, "Comment added.", "#comments");
@@ -251,12 +254,14 @@ async function ideaAction(env: Env, slug: string, id: number, action: string, wh
   const base = `/projects/${slug}`;
   if (action === "ask") {
     await env.DB.prepare("UPDATE shows SET ideas_wanted = 1, ideas_by = ? WHERE slug = ?").bind(runnerOf(who), slug).run();
+    await did(env, `s:${slug}`, who, "Asked for new episode ideas.").run();
     return redirect(base, `Asked for new ideas. ${await engineNote(env, who)}`);
   }
   const idea = await env.DB.prepare("SELECT * FROM show_ideas WHERE id = ? AND show = ? AND status = 'new'").bind(id, slug).first<any>();
   if (!idea) return redirect(base, "That idea is gone.");
   if (action === "dismiss") {
     await env.DB.prepare("UPDATE show_ideas SET status = 'dismissed' WHERE id = ?").bind(id).run();
+    await did(env, `s:${slug}`, who, `Set aside the idea "${idea.title}".`).run();
     return redirect(base, "Idea set aside.");
   }
   if (s.status !== "ready") return redirect(base, "The show is not ready yet.");

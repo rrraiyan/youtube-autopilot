@@ -3,6 +3,7 @@
 // decisions when the owner approves or rejects), so nothing of the explainer side changes.
 import { Activity, activityOf, answer, commentText, EPISODE_STEPS, isQuestion, lasted, noteStatement, panel, reached, roadCard, talk, Where } from "./activity";
 import { Env, now } from "./db";
+import { logPanel } from "./log";
 import { ON_YOUTUBE, schedule, slotNote, unschedule, when } from "./posts";
 import { forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
 import { shortsHtml } from "./shorts";
@@ -312,6 +313,7 @@ async function page(env: Env, id: string, msg: string): Promise<Response> {
     ${live("where", w && e.stage !== "done" ? panel(w, reached(rows, e.created_at, stopOf), making ? cloud : "") : w ? "" : `<p>${esc(plain(e.detail))}</p>`)}
     ${live("decide", actions ? `<div class="decide">${actions}</div>` : "")}
     ${making ? conversation : ""}
+    ${await logPanel(env, `e:${id}`, making)}
     ${live("shorts-box", shorts, `${shorts.length}`)}
     ${making ? "" : conversation}
     <h2>About this episode</h2>

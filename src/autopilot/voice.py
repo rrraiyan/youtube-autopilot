@@ -12,7 +12,7 @@ from typing import Callable, Protocol
 
 import httpx
 
-from autopilot import calllog, usage
+from autopilot import calllog, trace, usage
 from autopilot.align import MIN_RATIO, AlignerError, Alignment, SentenceTimes, Word, align_chunk, script_words, spread_words
 
 SAMPLE_RATE = 24000
@@ -115,9 +115,24 @@ class GeminiVoice:
         self.engine, self.voice_name, self.style_tags = model, voice, style_tags.strip()
         self.name = f"{model}|{voice}|{self.style_tags}"
 
+    def _logged(self, asked: str, how) -> float:
+        """Runs one recording and writes it in the video's log."""
+        started, since = calllog.timed()
+        uid = trace.begin("Speak the lines", "gemini", self.engine, started)
+        try:
+            seconds = how()
+        except Exception as e:
+            trace.ai("Speak the lines", "gemini", self.engine, started, since(), False, asked, error=f"{type(e).__name__}: {e}", uid=uid)
+            raise
+        trace.ai("Speak the lines", "gemini", self.engine, started, since(), True, asked, f"[{seconds:.0f} seconds of speech]", uid=uid)
+        return seconds
+
     def speak(self, text: str, out_path: Path) -> float:
         if not text.strip():
             raise ValueError("text is empty")
+        return self._logged(f"Voice: {self.voice_name}. {self.style_tags}\n{text}", lambda: self._speak(text, out_path))
+
+    def _speak(self, text: str, out_path: Path) -> float:
         body = {
             # a style tag in square brackets is not read aloud by the tts models; a spoken prefix would be
             "contents": [{"parts": [{"text": f"{self.style_tags} {text}".strip()}]}],
@@ -163,6 +178,10 @@ class GeminiVoice:
         return wav_seconds(out_path)
 
     def speak_lines(self, lines: list[tuple[str, str]], out_path: Path) -> float:
+        asked = "\n".join(f"{text}  ({delivery})" if delivery else text for text, delivery in lines)
+        return self._logged(f"Voice: {self.voice_name}. {self.style_tags}\n{asked}", lambda: self._speak_lines(lines, out_path))
+
+    def _speak_lines(self, lines: list[tuple[str, str]], out_path: Path) -> float:
         """Several lines in one request, each with its own delivery, as Google documents for the 3.x voice models:
         the text holds only the words to speak, each line's delivery goes in its own style field, and a <long pause>
         tag sits between lines. Directions written into the text (as in speak()) were read aloud or set off ad-libs."""
@@ -480,6 +499,8 @@ class VoiceSlot:
                 except AlignerError:
                     raise  # nothing could listen to the recording: another voice would not help
                 except Exception as e:  # quota, server error, timeout, bad audio: the whole script goes to the next engine
+                    if n + 1 < len(engines):
+                        trace.switch("Speak the lines", f"gemini:{v.engine}", f"gemini:{engines[n + 1].engine}", trace.why(e), f"{type(e).__name__}: {e}")
                     print(f"Voice {v.engine} gave up ({type(e).__name__}: {e}); voicing the whole video again with the next engine")
             fell = True
         if self._kokoro is None:

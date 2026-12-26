@@ -14,6 +14,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from autopilot import trace
+
 SHOW = "series/bangla-comedy"
 CUT_ERRORS = ("listener", "no pause near", "cut looks wrong", "pauses for", "came out silent", "spoken before", "not in the script")
 MAX_RERECORDS = 2  # a recording that keeps cutting badly will not fix itself: stop rather than spend the allowance
@@ -33,6 +35,7 @@ class Runner:
         with self.log_path.open("a", encoding="utf-8") as f:
             f.write(f"[{datetime.now():%d %b %H:%M}] {msg}\n")
         self.tell(msg)
+        trace.note(msg)
 
     def tell(self, msg: str, **extra):
         """Passes the line to the dashboard's Episodes page; does nothing when no dashboard is set."""
@@ -157,6 +160,7 @@ class Runner:
 
     def main(self) -> int:
         from autopilot import alive
+        trace.start(f"e:{self.out.name}")
         self.out.mkdir(parents=True, exist_ok=True)
         if not alive.hold(alive.marker(self.out)):
             print(f"{self.out} is already running in another process", flush=True)
@@ -172,9 +176,11 @@ class Runner:
             return 1
         if not self.paint_step():
             return 1
-        code, _ = self.run(["autopilot.sitcom.animate", "--episode", str(self.ready), "--cast", self.cast_path,
-                            "--places", str(self.show_dir / "places"), "--voices", str(self.voices),
-                            "--out", str(self.out), "--only", "episode"])
+        with trace.work("Draw the episode") as drawn:
+            code, tail = self.run(["autopilot.sitcom.animate", "--episode", str(self.ready), "--cast", self.cast_path,
+                                   "--places", str(self.show_dir / "places"), "--voices", str(self.voices),
+                                   "--out", str(self.out), "--only", "episode"])
+            drawn.update(ok=code == 0, error="" if code == 0 else tail)
         if code != 0:
             self.log("render: FAILED, see the lines above")
             return 1

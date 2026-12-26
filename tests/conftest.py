@@ -80,3 +80,12 @@ def _count_nothing_real(tmp_path_factory, monkeypatch):
     """Tests must not add to this PC's count of free requests."""
     from autopilot import usage
     monkeypatch.setattr(usage, "FOLDER", tmp_path_factory.mktemp("usage"))
+
+
+@pytest.fixture(autouse=True)
+def no_dashboard_log(monkeypatch):
+    """Tests send nothing to a dashboard and read no choices from one; test_trace and test_choices turn their own fakes on."""
+    for name in ("AUTOPILOT_LOG_REF", "AUTOPILOT_NO_CLAUDE", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.setenv(name, "x")  # so that whatever a test sets is put back
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("AUTOPILOT_LOG", "0")

@@ -18,6 +18,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from autopilot import trace
+
 EXPRESSIONS = ["neutral", "happy", "smug", "angry", "shocked", "worried", "sad", "bored", "embarrassed"]
 POSES = ["down", "up", "stop", "hip", "shrug"]  # arms: by the sides, finger raised, palms out, hand on hip, shrug
 CAMERA = ["wide", "pan", "cut_zoom"]  # cut_zoom: hard cut and push in, for punchlines only
@@ -27,6 +29,7 @@ MIN_WORDS, MAX_WORDS = 240, 420  # 2 to 3 minutes at about 2.2 Bangla words a se
 COMEDY_LIMITS = {"words": (105, 175), "lines": (16, 24), "people": 4, "scenes": 2, "pauses": 1}
 MAX_PAUSE, PHONE_WORDS = 2.5, 12
 PASS_SCORE = 8
+JUDGE_WORDS = {"viewer": "a first-time viewer", "hook_plot": "opening and plot", "bangla_ear": "how the Bangla sounds"}  # for the log
 BENGALI = re.compile("[ঀ-৿]")
 WRITER_MODEL = "gemini-3-flash-preview"
 JUDGE_MODEL = "gemini-3-flash-preview"
@@ -446,7 +449,7 @@ def validate(ep: dict, names: list[str], profile: dict | None = None) -> list[st
 def ask_json(llm, prompt: str, check=None, tries: int = 3):
     """One JSON answer; a parse failure or a failed check is sent back for another go, up to `tries` calls."""
     problems: list[str] = []
-    for _ in range(tries):
+    for n in range(1, tries + 1):
         ask = prompt if not problems else prompt + "\n\nYour last answer failed these checks, fix them:\n- " + "\n- ".join(problems)
         try:
             out = json.loads(llm.complete(ask))
@@ -457,6 +460,8 @@ def ask_json(llm, prompt: str, check=None, tries: int = 3):
             out, problems = None, [f"answer was not valid JSON ({type(e).__name__})"]
         if not problems:
             return out
+        trace.note("The answer didn't pass the checks" + (", so it was asked again." if n < tries else ", and there are no tries left."),
+                   ok=False, error="; ".join(problems))
     raise RoomError("no usable answer: " + "; ".join(problems))
 
 
@@ -507,9 +512,11 @@ def judge(llm, bible: str, ep: dict, profile: dict | None = None) -> dict[str, d
     verdicts = {}
     example = (profile or {}).get("example")
     for name, brief in (profile or {}).get("judges", JUDGES).items():
+        task = f"Judge the script: {JUDGE_WORDS.get(name, name.replace('_', ' '))}"
         if name == "viewer":  # sees no bible and no logline
-            verdicts[name] = ask_json(llm, brief + BLIND_TAIL.format(script=numbered(ep, blind=True)),
-                                      lambda v: _judge_check(v) or ([] if str(v.get("retell") or "").strip() else ["retell is missing"]))
+            with trace.doing(task):
+                verdicts[name] = ask_json(llm, brief + BLIND_TAIL.format(script=numbered(ep, blind=True)),
+                                          lambda v: _judge_check(v) or ([] if str(v.get("retell") or "").strip() else ["retell is missing"]))
             continue
         if example and name in ("humour", "bangla_ear"):
             brief += EXAMPLE.format(example=example) + "\n\nThat episode scores 8. Mark down one that copies it.\n"
@@ -517,7 +524,8 @@ def judge(llm, bible: str, ep: dict, profile: dict | None = None) -> dict[str, d
             brief += RETOLD.format(retell=verdicts["viewer"]["retell"])
         extra = ', "needs_owner_signoff": <true or false>, "reasons": ["<...>"]' if name == "safety" else ""
         prompt = brief + JUDGE_TAIL.format(bible=bible, script=numbered(ep), extra=extra)
-        verdicts[name] = ask_json(llm, prompt, _judge_check)
+        with trace.doing(task):
+            verdicts[name] = ask_json(llm, prompt, _judge_check)
     return verdicts
 
 
@@ -562,10 +570,13 @@ def run_room(writer, judges, bible: str, brief: str, rounds: int = 3, profile: d
     for n in range(rounds):
         r = Round(ep, judge(judges, bible, ep, prof))
         history.append(r)
+        trace.note(f"Round {n + 1} of {rounds}: the judges gave it {r.average():.1f} out of 10 and "
+                   + ("passed it." if passed(r.verdicts) else "didn't pass it."))
         if passed(r.verdicts) or n == rounds - 1:
             break
         try:
-            ep = ask_json(writer, REWRITE.format(script=json.dumps(ep, ensure_ascii=False, indent=1), notes=notes_text(r.verdicts), **fill) + limits, check)
+            with trace.doing("Rewrite the script"):
+                ep = ask_json(writer, REWRITE.format(script=json.dumps(ep, ensure_ascii=False, indent=1), notes=notes_text(r.verdicts), **fill) + limits, check)
         except RoomError as e:  # keep the last judged draft rather than lose the run
             print(f"rewrite failed, keeping round {n + 1}: {e}")
             break
@@ -618,15 +629,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--name", default="gemini")
     ap.add_argument("--rounds", type=int, default=3)
-    ap.add_argument("--backend", choices=["claude", "gemini"], default="claude", help="who writes and judges")
+    ap.add_argument("--backend", choices=["claude", "gemini"], help="who writes and judges (default: as chosen on the dashboard, else Claude)")
     a = ap.parse_args(argv)
     load_env()
     import httpx
-    key, slow = os.environ["GEMINI_API_KEY"], httpx.Client(timeout=360)  # a whole episode can take minutes to write
-    if a.backend == "claude":  # the owner's choice: Claude writes and judges, Gemini only speaks
+    if not a.backend:
+        from autopilot import choices
+        writer, judges = Patient(choices.chain("show.write")), Patient(choices.chain("show.judge"))
+    elif a.backend == "claude":
         from autopilot.claude_cli import ClaudeCLI
         writer, judges = Patient(ClaudeCLI("opus")), Patient(ClaudeCLI("opus"))
     else:
+        key, slow = os.environ["GEMINI_API_KEY"], httpx.Client(timeout=360)  # a whole episode can take minutes to write
         writer = Patient(GeminiLLM(key, os.environ.get("ROOM_WRITER_MODEL", WRITER_MODEL), slow, waits=()))
         judges = Patient(GeminiLLM(key, os.environ.get("ROOM_JUDGE_MODEL", JUDGE_MODEL), slow, waits=()))
     bible = a.bible.read_text(encoding="utf-8")
@@ -639,6 +653,7 @@ def main(argv: list[str] | None = None) -> int:
         print("the saved script cannot be shown:\n- " + "\n- ".join(problems))
         return 1
     if saved:
+        trace.note("This is a saved script of the show, so no AI wrote or judged it.")
         history = [Round(saved)]
     elif a.mode == "write":
         history = run_room(writer, judges, bible, a.brief, a.rounds, profile)

@@ -12,6 +12,7 @@ import time
 import wave
 from pathlib import Path
 
+from autopilot import calllog, choices, trace
 from autopilot.voice import GeminiVoice, VoiceError, wav_seconds
 
 
@@ -230,6 +231,9 @@ def heard_starts(path: Path, texts: list[str], ask) -> list[float]:
 LISTEN_MODELS = "gemini-3.6-flash,gemini-helium,gemini-4-hydrogen,gemini-3.5-flash-lite"
 
 
+LISTENS = "Listen to the recordings"
+
+
 class GeminiListener:
     """A Gemini text model that listens to audio. One request per call; the free tier allows about 20 a day per model.
     `model` is one name or a comma list: when a model is busy, out of its allowance or gone, the next one is asked."""
@@ -240,11 +244,18 @@ class GeminiListener:
 
     def __call__(self, prompt: str, wav: bytes) -> str:
         failed = []
-        for model in self.models:
+        for model, after in zip(self.models, [*self.models[1:], None]):
+            started, since = calllog.timed()
             try:
-                return self._ask(model, prompt, wav)
+                answer = self._ask(model, prompt, wav)
             except VoiceError as e:
                 failed.append(str(e))
+                trace.ai(LISTENS, "gemini", model, started, since(), False, f"[a recording]\n{prompt}", error=str(e))
+                if after:
+                    trace.switch(LISTENS, f"gemini:{model}", f"gemini:{after}", trace.why(e), str(e))
+                continue
+            trace.ai(LISTENS, "gemini", model, started, since(), True, f"[a recording]\n{prompt}", answer)
+            return answer
         raise VoiceError("; ".join(failed))
 
     def _ask(self, model: str, prompt: str, wav: bytes) -> str:
@@ -313,6 +324,27 @@ def voice_batched(ep: dict, cast: dict, out: Path, speak, sleep=time.sleep, pace
     return [paths[n] for n in range(len(lines))]
 
 
+class Voices:
+    """The cast's voices on the first voice AI that works. When it fails or its daily allowance is used up, the next one
+    speaks the rest with the same voice names. When none works, the first one's error says why, and the run waits."""
+
+    def __init__(self, models: list[str], cast_of):
+        self.models, self._cast_of = models, cast_of
+
+    def record(self, how):
+        first = None
+        while True:
+            model = self.models[0]
+            try:
+                return how(self._cast_of(model))
+            except VoiceError as e:
+                first = first or e
+                if len(self.models) == 1:
+                    raise first from None
+                del self.models[0]
+                trace.switch("Speak the lines", f"gemini:{model}", f"gemini:{self.models[0]}", trace.why(e), str(e))
+
+
 def main(argv=None) -> int:
     from autopilot.story import load_env
 
@@ -322,20 +354,23 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--model", help="voice model; default: the cast file's tts_model")
     ap.add_argument("--batch", action="store_true", help="one request per character (fits the free daily allowance)")
-    ap.add_argument("--listen-model", default=LISTEN_MODELS, help="models that hear where lines start, in order (--batch)")
+    ap.add_argument("--listen-model", help="models that hear where lines start, in order (--batch; default: the dashboard's choice, then the usual ones)")
     a = ap.parse_args(argv)
     load_env()
     cast = json.loads(a.cast.read_text(encoding="utf-8"))
     ep = json.loads(a.episode.read_text(encoding="utf-8"))
     key = os.environ["GEMINI_API_KEY"]
-    model = a.model or cast["tts_model"]
+    first = a.model or choices.picked("show.voice").partition(":")[2] or cast["tts_model"]
+    models = [first] if a.model else list(dict.fromkeys([first, *(m.partition(":")[2] for m in choices.JOBS["show.voice"]["order"])]))
+    listen = a.listen_model or ",".join(m.partition(":")[2] for m in choices.order("show.listen"))
     arcs = ep.get("direction", {}).get("arcs", {})  # written by autopilot.sitcom.director
-    voices = {k: GeminiVoice(key, model, c["voice"], styled(c["style"], arcs.get(k))) for k, c in cast["characters"].items()}
+    voices = Voices(models, lambda model: {k: GeminiVoice(key, model, c["voice"], styled(c["style"], arcs.get(k)))
+                                           for k, c in cast["characters"].items()})
     if a.batch:
-        speak_lines = lambda k, items, path: voices[k].speak_lines(items, path)  # noqa: E731
-        voice_batched(ep, cast, a.out, speak_lines, listen=GeminiListener(key, a.listen_model))
+        speak_lines = lambda k, items, path: voices.record(lambda v: v[k].speak_lines(items, path))  # noqa: E731
+        voice_batched(ep, cast, a.out, speak_lines, listen=GeminiListener(key, listen))
     else:
-        voice_episode(ep, cast, a.out, lambda k, text, path: voices[k].speak(text, path), pace=20)
+        voice_episode(ep, cast, a.out, lambda k, text, path: voices.record(lambda v: v[k].speak(text, path)), pace=20)
     return 0
 
 

@@ -1,9 +1,11 @@
 import { activityOf, Activity, answer, commentText, EXPLAINER_STEPS, isQuestion, noteStatement, panel, reached, talk, Where } from "./activity";
 import { decide, Env, getSettings, now, setSetting } from "./db";
 import { dispatch } from "./github";
+import { logPanel } from "./log";
 import { deleteKeys, signedUrl } from "./store";
 import { when } from "./posts";
 import { libraryTabs } from "./theme";
+import { runnerOf } from "./runners";
 import { by, count, esc, form as button, live, notFound, page, redirect } from "./ui";
 
 const PROFILES = ["geography", "history", "science"];
@@ -154,8 +156,11 @@ export async function handlePages(request: Request, env: Env, who = ""): Promise
   const f = await form(request);
   if (!f) return new Response("Bad form", { status: 400 });
   if ((m = /^\/videos\/(\d+)\/(approve|reject|edit|publish)$/.exec(path))) return videoAction(env, Number(m[1]), m[2], f);
-  if (path === "/topics/add") return topicAdd(env, f);
-  if ((m = /^\/topics\/(\d+)\/(approve|reject|next|now)$/.exec(path))) return topicAction(env, Number(m[1]), m[2], f);
+  if (path === "/topics/add") return topicAdd(env, f, who);
+  if ((m = /^\/topics\/(\d+)\/(approve|reject|next|now)$/.exec(path))) {
+    if (m[2] !== "reject") await env.DB.prepare("UPDATE topics SET asked_by = ? WHERE id = ?").bind(runnerOf(who), Number(m[1])).run();
+    return topicAction(env, Number(m[1]), m[2], f);
+  }
   if ((m = /^\/comments\/([^/]+)\/(approve|reject|edit)$/.exec(path))) {
     return commentAction(env, decodeURIComponent(m[1]), m[2], f);
   }
@@ -247,6 +252,7 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
 <form method="post" action="/videos/${id}/publish"><label>YouTube link<input type="text" name="link" placeholder="https://youtu.be/..."></label><button class="main">Mark as published and delete the stored files</button></form>`;
   }
   if (making || rows.length) body += talk(rows, `/topics/${v.topic_id}/comment`, { hint: "Notes stay with this explainer for everyone who signs in." });
+  body += await logPanel(env, `t:${v.topic_id}`, making);
   if (open && !making) {
     body += `<details${v.status === "approved" ? "" : " open"}><summary>Title, description and tags</summary><form method="post" action="/videos/${id}/edit">
 <label>Title<input type="text" name="title" value="${esc(meta.title ?? "")}"></label>
@@ -369,7 +375,7 @@ async function topicsPage(env: Env, msg: string): Promise<Response> {
   return page("Explainer topics", "/topics", body, { msg });
 }
 
-async function topicAdd(env: Env, f: FormData): Promise<Response> {
+async function topicAdd(env: Env, f: FormData, who: string): Promise<Response> {
   const title = field(f, "title").trim();
   if (!title) return redirect("/topics", "A topic needs a title.");
   const { active_profile } = await getSettings(env);
@@ -379,6 +385,7 @@ async function topicAdd(env: Env, f: FormData): Promise<Response> {
     .bind(active_profile, title, field(f, "detail"), now())
     .run();
   if (!res.meta.changes) return redirect("/topics", "That topic already exists.");
+  await env.DB.prepare("UPDATE topics SET asked_by = ? WHERE id = ?").bind(runnerOf(who), res.meta.last_row_id).run();
   await decide(env, "topic", String(res.meta.last_row_id), "approve", "", title, "added by hand");
   return redirect("/topics", "Topic added.");
 }

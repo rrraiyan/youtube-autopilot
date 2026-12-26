@@ -105,7 +105,8 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resum
     """A story started from the dashboard's New page: the writers' room writes it from the idea, then the run goes on.
     resume (the dashboard's Continue): keep a script already written, and take Continue on a script that waited for
     sign-off as the owner's go-ahead."""
-    from autopilot import alive
+    from autopilot import alive, trace
+    trace.start(f"e:{run_id}")
     if not alive.hold(alive.marker(Path("out", run_id))):
         return 1
     info = dash._call(f"/api/episodes/{run_id}") or {}
@@ -204,8 +205,10 @@ def sync_shows(dash: "Dashboard") -> None:
 
 def build_show(dash: "Dashboard", slug: str, llm=None, painter=None, sleep=time.sleep) -> int:
     """A show started from the dashboard: Claude writes the bible and cast, the painter draws everyone."""
+    from autopilot import trace
     from autopilot.shows import create, paint
     from autopilot.shows.show import load
+    trace.start(f"s:{slug}")
     info = next((s for s in (dash._call("/api/shows") or {}).get("shows", []) if s.get("slug") == slug), None)
     if not info:
         return 1
@@ -214,8 +217,8 @@ def build_show(dash: "Dashboard", slug: str, llm=None, painter=None, sleep=time.
         dash._call(f"/api/shows/{slug}", {"status": "building", "detail": "Claude is writing the show's rules, cast and places."})
         try:
             if llm is None:
-                from autopilot.claude_cli import ClaudeCLI
-                llm = ClaudeCLI("opus")
+                from autopilot import choices
+                llm = choices.chain("show.create")
             create.create(llm, slug, info["name"], info["genre"], info.get("language", "bangla"), info["premise"],
                           info.get("characters", ""), info.get("look", ""))
         except Exception as e:  # report and stop; nothing half-written is kept
@@ -249,15 +252,17 @@ def build_show(dash: "Dashboard", slug: str, llm=None, painter=None, sleep=time.
 
 def make_ideas(dash: "Dashboard", slug: str, llm=None) -> int:
     """Claude pitches the show's next episodes from its bible, the episodes so far and the team's comments."""
+    from autopilot import trace
     from autopilot.shows import ideas
     from autopilot.shows.show import load
+    trace.start(f"s:{slug}")
     d = Path("series") / slug
     if not (d / "bible.md").exists():
         return 1
     context = dash._call(f"/api/shows/{slug}/context") or {}
     if llm is None:
-        from autopilot.claude_cli import ClaudeCLI
-        llm = ClaudeCLI("opus")
+        from autopilot import choices
+        llm = choices.chain("show.ideas")
     dash._call(f"/api/shows/{slug}/ideas", {"ideas": ideas.suggest(llm, load(d), context)})
     return 0
 

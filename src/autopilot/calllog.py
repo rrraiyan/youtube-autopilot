@@ -10,6 +10,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from autopilot import trace
+
 SLOW = 30.0  # seconds; a successful call slower than this is announced
 
 
@@ -32,6 +34,7 @@ class CallLog:
         row = {"kind": kind, "detail": detail, "time": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         with self._lock:
             self._degraded.append(row)
+            trace.note(detail, ok=False)
             self._say(f"DEGRADED ({kind}): {detail}")
 
     def degraded(self) -> list[dict]:
@@ -137,6 +140,7 @@ _run = {"t0": time.monotonic(), "lines": [], "lock": threading.Lock()}
 def step(text: str) -> None:
     """A step of the run starts: printed with the clock and the minutes since the run began, so a slow step stands out."""
     print(f"== {datetime.now().strftime('%H:%M:%S')} (+{(time.monotonic() - _run['t0']) / 60:4.1f} min) {text}", flush=True)
+    trace.step(text)
 
 
 class _Tee:

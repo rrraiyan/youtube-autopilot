@@ -16,6 +16,7 @@ import wave
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
+from autopilot import trace
 from autopilot.checks import ffmpeg_exe
 from autopilot.sitcom import animate
 
@@ -191,8 +192,8 @@ def main(argv=None, llm=None, dash=None) -> int:
     wavs = [sorted(a.voices.glob(f"{ln.n:02d}_*.wav"))[-1] for ln in lines]
     timed(lines, wavs)
     if llm is None:
-        from autopilot.claude_cli import ClaudeCLI
-        llm = ClaudeCLI("opus")
+        from autopilot import choices
+        llm = choices.chain("show.shorts")
     chosen = choose(llm, show, lines, a.out)
     audio, jobs = a.out / "episode.wav", []
     for n, s in enumerate(chosen["shorts"], 1):
@@ -206,7 +207,7 @@ def main(argv=None, llm=None, dash=None) -> int:
         jobs.append((s, key, start, end, video))
     if jobs:
         loud = animate.join_voices(lines, wavs, audio)
-        with ProcessPoolExecutor(min(WORKERS, len(jobs))) as pool:
+        with trace.work(f"Draw {len(jobs)} Short(s)"), ProcessPoolExecutor(min(WORKERS, len(jobs))) as pool:
             made = {pool.submit(draw, ep, cast, show.places, lines, loud, audio, start, end, video, s["headline"]): (s, key, start, end)
                     for s, key, start, end, video in jobs}
             for done in as_completed(made):

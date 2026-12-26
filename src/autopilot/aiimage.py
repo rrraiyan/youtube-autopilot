@@ -16,7 +16,7 @@ from pathlib import Path
 import httpx
 from PIL import Image
 
-from autopilot import calllog
+from autopilot import calllog, trace
 
 URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/@cf/black-forest-labs/flux-1-schnell"
 STYLE = ", digital illustration, painterly, no text"
@@ -39,6 +39,7 @@ def generate(prompt: str, cache_dir: Path, client: httpx.Client, account_id: str
         return path
     if USED_UP.is_set():
         return None
+    started, since = calllog.timed()
     try:
         r = client.post(
             URL.format(account=account_id), json={"prompt": (prompt + (f", {style}" if style else STYLE))[:2000]},
@@ -56,9 +57,11 @@ def generate(prompt: str, cache_dir: Path, client: httpx.Client, account_id: str
         part = path.with_name(path.name + f".{threading.get_ident()}.part")
         image.save(part, "JPEG", quality=92)
         part.replace(path)
+        trace.ai("Draw a picture", "cloudflare", "flux-1-schnell", started, since(), True, prompt, "[a picture]")
         return path
     except Exception as e:  # never let the error text (it can echo the request) reach a log
         body = getattr(getattr(e, "response", None), "text", "") or ""
+        trace.ai("Draw a picture", "cloudflare", "flux-1-schnell", started, since(), False, prompt, error=f"{type(e).__name__}\n{body[:2000]}")
         if ("daily free allocation" in body.lower() or '"code":4006' in body.replace(" ", "")) and not USED_UP.is_set():
             USED_UP.set()
             calllog.degrade("ai_pictures", "Cloudflare's daily free allocation is used up (it resets at 00:00 UTC): no new AI pictures for the rest of the run")

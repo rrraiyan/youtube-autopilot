@@ -46,16 +46,16 @@ describe("run controls", () => {
     await engine("/api/episodes/run1", { status: "queued", stage: "script", title: "Busy" });
     let html = await get("/");
     expect(html).toContain("checks for new work by itself every few hours");
-    expect(html).not.toContain("Held up");
+    expect(html).not.toContain("No signal");
     expect(html).not.toContain("Start the cloud now"); // it can't, without the key
     await env.DB.prepare("UPDATE episodes SET updated_at = ? WHERE id = 'run1'").bind(new Date(Date.now() - 13 * 3600_000).toISOString()).run();
     html = await get("/");
     expect(html).toContain("waited over 12 hours");
-    expect(html).toContain("Held up");
+    expect(html).toContain("No signal");
     expect((await engine("/api/engine", { detail: "cloud" })).status).toBe(200);
     expect((await engine("/api/engine", { detail: "x" }, "wrong")).status).toBe(401);
     html = await get("/");
     expect(html).toContain("The cloud is working now");
-    expect(html).not.toContain("Held up");
+    expect(html).not.toContain("No signal");
   });
 });

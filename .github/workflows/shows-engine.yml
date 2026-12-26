@@ -1,6 +1,8 @@
 # The shows engine without a PC: new shows, episodes, Shorts, ideas and posting. It takes no inputs: the dashboard keeps
 # what is waiting, and this does it. The dashboard starts it; the schedule picks up parked runs and anything missed.
 # This repository is public, so its logs are too: the engine prints no titles, scripts or error texts (see sitcom/cloud.py).
+# Everyone works in this one project. Each person has their own job below, on their own keys: the secrets that end in their
+# name. A person's keys are never used for someone else's work. A new person: one more line under `include`.
 name: Shows engine
 
 on:
@@ -11,15 +13,21 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: shows-engine
-  cancel-in-progress: false
-
 jobs:
   shows:
     runs-on: ubuntu-latest
     timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { person: PRANGON, invite: "" }  # signs in with the dashboard's password
+          - { person: RAIYAN, invite: raiyan }  # signs in with the invite link of this name
+    concurrency:
+      group: shows-engine-${{ matrix.person }}
+      cancel-in-progress: false
     env:
+      DASHBOARD_PERSON: ${{ matrix.invite }}
       DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
       DASHBOARD_ENGINE_TOKEN: ${{ secrets.ENGINE_TOKEN }}
       YOUTUBE_CHANNELS: ${{ secrets.YOUTUBE_CHANNELS }}
@@ -27,6 +35,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Is anything waiting?
         id: look
+        env:
+          KEYS_READY: ${{ secrets[format('CLAUDE_CODE_OAUTH_TOKEN_{0}', matrix.person)] != '' && secrets[format('GEMINI_API_KEY_{0}', matrix.person)] != '' }}
         run: |
           PYTHONPATH=src python3 -m autopilot.sitcom.cloud check | tee result.txt
           grep '^work=' result.txt >> "$GITHUB_OUTPUT"
@@ -43,11 +53,11 @@ jobs:
       - if: steps.look.outputs.work == 'true'
         name: Do the work
         env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets[format('CLAUDE_CODE_OAUTH_TOKEN_{0}', matrix.person)] }}
+          GEMINI_API_KEY: ${{ secrets[format('GEMINI_API_KEY_{0}', matrix.person)] }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_AI_TOKEN: ${{ secrets.CLOUDFLARE_AI_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets[format('CLOUDFLARE_ACCOUNT_ID_{0}', matrix.person)] }}
+          CLOUDFLARE_AI_TOKEN: ${{ secrets[format('CLOUDFLARE_AI_TOKEN_{0}', matrix.person)] }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}

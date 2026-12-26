@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     if missing("DASHBOARD_URL", "ENGINE_TOKEN", *(["GEMINI_API_KEY"] if job in NEEDS_AI else [])):
         return 2
     with httpx.Client(timeout=60, follow_redirects=True) as client:
-        api = Api(env["DASHBOARD_URL"], env["ENGINE_TOKEN"], client)
+        api = Api(env["DASHBOARD_URL"], env["ENGINE_TOKEN"], client, env.get("DASHBOARD_PERSON", ""))
         if job == "make":  # the video maker is a separate process and reads GEMINI_API_KEY itself
             return run_job(job, api, lambda: make(api, env, topic_id))
         # one busy model must not cost the day's trends and comments: the next one answers instead

@@ -16,6 +16,9 @@ The repository is public and so are its job logs: nothing about a show, a script
 to the dashboard and to the private run folder.
 
 Run either this or the PC watcher against one dashboard, not both.
+
+Each person has a run of their own, on their own keys (DASHBOARD_PERSON; empty is the owner's). Both can be at work at
+once. Posting belongs to the owner's run alone, so nothing is uploaded twice.
 """
 import hashlib
 import json
@@ -72,6 +75,7 @@ class Storage:
 
     def __init__(self, env=None, run=subprocess.run):
         self.env, self._run = os.environ if env is None else env, run
+        self._known: dict[Path, tuple] = {}  # files as they were when last fetched or saved
 
     @property
     def on(self) -> bool:
@@ -93,10 +97,24 @@ class Storage:
         # cp, not sync: a fresh checkout's files look newer than the stored ones, and sync would keep the older text
         dest.mkdir(parents=True, exist_ok=True)
         self._aws("cp", self._url(f"{key}/"), str(dest), "--recursive")
+        self._known.update(self._files(dest))
 
-    def save(self, folder: Path, key: str) -> None:
-        if folder.is_dir():
-            self._aws("sync", str(folder), self._url(f"{key}/"), "--exclude", "*.running", "--exclude", "*.part.*")
+    @staticmethod
+    def _files(folder: Path) -> dict[Path, tuple]:
+        return {f: (f.stat().st_mtime_ns, f.stat().st_size) for f in folder.rglob("*") if f.is_file()}
+
+    def save(self, folder: Path, key: str, changed_only: bool = False) -> None:
+        """changed_only: for folders two runs share, so that one never puts its older copies over the other's work."""
+        if not folder.is_dir():
+            return
+        which, now = ["--exclude", "*.running", "--exclude", "*.part.*"], {}
+        if changed_only:
+            now = {f: v for f, v in self._files(folder).items() if self._known.get(f) != v}
+            if not now:
+                return
+            which = ["--exclude", "*", *(x for f in now for x in ("--include", f.relative_to(folder).as_posix())), *which]
+        self._aws("sync", str(folder), self._url(f"{key}/"), *which)
+        self._known.update(now)
 
     def put(self, file: Path, key: str) -> None:
         self._aws("cp", str(file), self._url(key), "--content-type", "video/mp4")
@@ -141,7 +159,8 @@ def make_runner(episode: Path, out: Path, dash, show: Path, clock: Clock):
 
 
 class Engine:
-    def __init__(self, dash, storage: Storage, clock: Clock, runner=make_runner, run=subprocess.run, claude: bool = True):
+    def __init__(self, dash, storage: Storage, clock: Clock, runner=make_runner, run=subprocess.run, claude: bool = True, person: str = ""):
+        self.person, self.usage = person, f"shows/usage-{person}" if person else "shows/usage"
         self.dash, self.storage, self.clock, self._runner, self._run, self.claude = dash, storage, clock, runner, run, claude
         self.current: str | None = None  # the run being worked on, saved by the background thread
         self.seen: set[tuple] = set()  # each piece of work is tried once per job, so one that cannot start never loops
@@ -153,8 +172,8 @@ class Engine:
 
     def save(self) -> None:
         with self._saving:
-            self.storage.save(Path("series"), "shows/series")
-            self.storage.save(Path("cache/usage"), "shows/usage")
+            self.storage.save(Path("series"), "shows/series", changed_only=True)
+            self.storage.save(Path("cache/usage"), self.usage)
             if self.current:
                 self.storage.save(Path("out", self.current), f"shows/out/{self.current}")
 
@@ -312,21 +331,23 @@ class Engine:
 
     def main(self) -> int:
         self.storage.fetch("shows/series", Path("series"))
-        self.storage.fetch("shows/usage", Path("cache/usage"))
+        self.storage.fetch(self.usage, Path("cache/usage"))
         stop = threading.Event()
         beat = threading.Thread(target=self.background, args=(stop,), daemon=True)
         beat.start()
         try:
-            self.post()
+            if not self.person:
+                self.post()
             if self.claude:
                 try:
-                    pc.sync_shows(self.dash)
+                    if not self.person:
+                        pc.sync_shows(self.dash)
                 except Exception as e:  # a preview picture that fails to send must not stop the work
                     print(f"cloud: a show's pictures could not be sent ({type(e).__name__})", flush=True)
                 while self.clock.left() > LAST_START and self.step():
                     pass
             else:
-                print("cloud: CLAUDE_CODE_OAUTH_TOKEN is not set, so shows and episodes wait", flush=True)
+                print("cloud: the Claude or Gemini key is not set, so shows and episodes wait", flush=True)
                 self.failed += 1
         finally:
             stop.set()
@@ -359,9 +380,15 @@ def posts(dash) -> bool:
     return bool((dash._call("/api/youtube") or {}).get("shows"))
 
 
-def check(dash) -> bool:
+def check(dash, person: str = "") -> bool:
     shows, episodes = waiting_work(dash)
-    return bool(shows or episodes or os.environ.get("YOUTUBE_CHANNELS") or posts(dash))
+    return bool(shows or episodes) or not person and bool(os.environ.get("YOUTUBE_CHANNELS") or posts(dash))
+
+
+def knows(dash, person: str) -> bool:
+    """False for a dashboard too old to tell people apart: it would hand this run the owner's work."""
+    answer = dash._call("/api/episodes")
+    return answer is None or answer.get("runner", "").lower() == f"invite:{person}".lower()  # no answer: check() says so
 
 
 def main(argv=None) -> int:
@@ -373,15 +400,23 @@ def main(argv=None) -> int:
     if not dash.on:
         print("DASHBOARD_URL and DASHBOARD_ENGINE_TOKEN are not set")
         return 2
+    person = os.environ.get("DASHBOARD_PERSON", "")
     try:
         if argv == ["check"]:
-            print(f"work={'true' if check(dash) else 'false'}")
+            if person and os.environ.get("KEYS_READY") == "false":  # not set up yet is not a failure
+                print("cloud: this person's Claude or Gemini key is not added yet\nwork=false")
+                return 0
+            if person and not knows(dash, person):
+                print("cloud: the dashboard needs its update before this person's work can run\nwork=false")
+                return 0
+            print(f"work={'true' if check(dash, person) else 'false'}")
             return 0
         storage = Storage()
         if not storage.on:
             print("The S3_* storage settings are not all set")
             return 2
-        return Engine(dash, storage, Clock(), claude=bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))).main()
+        return Engine(dash, storage, Clock(), person=person,
+                      claude=bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") and os.environ.get("GEMINI_API_KEY"))).main()
     except (ConnectionError, StorageError) as e:  # both are our own words
         print(f"cloud: {e}", flush=True)
         return 1

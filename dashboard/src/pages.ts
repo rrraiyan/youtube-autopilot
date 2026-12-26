@@ -1,9 +1,9 @@
-import { activityOf, Activity, answer, commentText, EXPLAINER_STEPS, isQuestion, noteStatement, panel, reached, talk, Where } from "./activity";
+import { activityOf, Activity, answer, commentText, did, EXPLAINER_STEPS, isQuestion, noteStatement, panel, reached, talk, Where } from "./activity";
 import { decide, Env, getSettings, now, setSetting } from "./db";
 import { dispatch } from "./github";
 import { deleteKeys, signedUrl } from "./store";
 import { when } from "./posts";
-import { libraryTabs } from "./theme";
+import { ASKED, Quiet, quietExplainer, signals } from "./signal";
 import { by, count, esc, form as button, live, notFound, page, redirect } from "./ui";
 
 const PROFILES = ["geography", "history", "science"];
@@ -93,8 +93,9 @@ const PROGRESS: [RegExp, number, string][] = [[/^Checking which AI/, 1, "Checkin
   [/^Long video: voic/, 4, "Recording the long video."], [/^Long video: render/, 4, "Putting the long video together."], [/^Long video/, 4, "Choosing pictures for the long video."]];
 
 /** Where an explainer is on its road, from its topic's state and the maker's last line. */
-export function whereTopic(status: string, progress = ""): Where {
+export function whereTopic(status: string, progress = "", silent: Quiet | null = null): Where {
   const steps = EXPLAINER_STEPS;
+  if (silent) return { ...whereTopic(status, progress), mood: "stop", now: silent.text };
   if (status === "making") { const p = PROGRESS.find(([re]) => re.test(progress ?? "")); return { steps, at: p?.[1] ?? 1, mood: "go", now: p?.[2] ?? (progress || "The cloud has started on it.") }; }
   if (status === "made") return { steps, at: 5, mood: "done", now: "Ready." };
   if (status === "failed") return { steps, at: 1, mood: "stop", now: "It didn't work." };
@@ -107,19 +108,19 @@ const topicStop = (a: Activity): number => Number(a.stage) || 0;
 
 /** An explainer before its video exists. Once it does, its own page takes over. */
 async function topicPage(env: Env, id: number, msg: string): Promise<Response> {
-  const [t, v] = await Promise.all([env.DB.prepare("SELECT * FROM topics WHERE id = ?").bind(id).first<any>(), env.DB.prepare("SELECT id, status FROM videos WHERE topic_id = ? ORDER BY id DESC LIMIT 1").bind(id).first<{ id: number; status: string }>()]);
+  const [t, v] = await Promise.all([env.DB.prepare(`SELECT t.*, ${ASKED} AS asked FROM topics t WHERE id = ?`).bind(id).first<any>(), env.DB.prepare("SELECT id, status FROM videos WHERE topic_id = ? ORDER BY id DESC LIMIT 1").bind(id).first<{ id: number; status: string }>()]);
   if (!t) return notFound("/topics", "See all topics");
   if (v && !["approved", "proposed"].includes(t.status)) return redirect(`/videos/${v.id}`, msg);
-  const rows = await activityOf(env, `t:${id}`), open = ["approved", "proposed"].includes(t.status);
-  return page(t.title, "/topics", `<p><span class="chip">${open ? "In line" : esc(String(t.status).replace(/^./, (c) => c.toUpperCase()))}</span> <small>Explainer</small></p>
-    ${live("where", t.status === "rejected" ? `<p class="muted">This topic was removed.</p>` : panel(whereTopic(t.status), reached(rows, t.created_at, topicStop), open ? `<p>${topicWait(env)}</p>` : ""))}
+  const rows = await activityOf(env, `t:${id}`), open = ["approved", "proposed"].includes(t.status), silent = quietExplainer(t, await signals(env));
+  return page(t.title, "/topics", `<p><span class="chip${silent ? " stopped" : ""}">${silent ? silent.chip : open ? "In line" : esc(String(t.status).replace(/^./, (c) => c.toUpperCase()))}</span> <small>Explainer</small></p>
+    ${live("where", t.status === "rejected" ? `<p class="muted">This topic was removed.</p>` : panel(whereTopic(t.status, "", silent), reached(rows, t.created_at, topicStop), open ? `<p>${topicWait(env)}</p>` : ""))}
     ${open ? `<div class="row">${button(`/topics/${id}/now`, "Make now", "main")}${button(`/topics/${id}/reject`, "Remove", "quiet")}</div>` : ""}
     ${talk(rows, `/topics/${id}/comment`, { hint: "Before it is started, your comments are added to the notes the writer reads." })}
     ${t.detail ? `<h2>Your notes</h2><p class="pre">${esc(t.detail)}</p>` : ""}`, { msg, poll: open || t.status === "making" ? 10 : undefined, back: ["/topics", "Explainer topics"] });
 }
 
 async function topicComment(request: Request, env: Env, id: number, who: string): Promise<Response> {
-  const [t, v] = await Promise.all([env.DB.prepare("SELECT * FROM topics WHERE id = ?").bind(id).first<any>(), env.DB.prepare("SELECT id, status, metadata FROM videos WHERE topic_id = ? ORDER BY id DESC LIMIT 1").bind(id).first<any>()]);
+  const [t, v] = await Promise.all([env.DB.prepare("SELECT * FROM topics WHERE id = ?").bind(id).first<any>(), env.DB.prepare("SELECT id, status, metadata, updated_at FROM videos WHERE topic_id = ? ORDER BY id DESC LIMIT 1").bind(id).first<any>()]);
   if (!t) return redirect("/topics", "That topic is not here.");
   const open = ["approved", "proposed"].includes(t.status), back = v && !open ? `/videos/${v.id}` : `/topics/${id}`;
   const text = await commentText(request), author = by(who), at = now();
@@ -129,7 +130,7 @@ async function topicComment(request: Request, env: Env, id: number, who: string)
     await env.DB.prepare("UPDATE topics SET note = substr(note || ?, 1, 4000) WHERE id = ?").bind(`${t.note ? "\n" : ""}${text}`, id).run();
     kept = "Added to the notes the writer reads.";
   }
-  const w = whereTopic(t.status, jsonOr<any>(v?.metadata ?? "", {}).progress);
+  const w = whereTopic(t.status, jsonOr<any>(v?.metadata ?? "", {}).progress, quietExplainer({ ...t, video: v?.id, updated_at: v?.updated_at }, await signals(env)));
   const status = open ? `It's in line and hasn't been started. ${topicWait(env)}` : t.status === "making" ? `It's on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now} I can't say exactly when it will be ready.` : v ? `${statusWords(v.status)}.` : "This topic is closed.";
   await env.DB.batch([noteStatement(env, `t:${id}`, "comment", text, { author, at }), noteStatement(env, `t:${id}`, "reply", answer(status, text, kept), { at: new Date(Date.parse(at) + 1).toISOString() })]);
   return redirect(back, "Comment added.", "#comments");
@@ -153,11 +154,11 @@ export async function handlePages(request: Request, env: Env, who = ""): Promise
   if ((m = /^\/topics\/(\d+)\/comment$/.exec(path))) return topicComment(request, env, Number(m[1]), who);
   const f = await form(request);
   if (!f) return new Response("Bad form", { status: 400 });
-  if ((m = /^\/videos\/(\d+)\/(approve|reject|edit|publish)$/.exec(path))) return videoAction(env, Number(m[1]), m[2], f);
-  if (path === "/topics/add") return topicAdd(env, f);
-  if ((m = /^\/topics\/(\d+)\/(approve|reject|next|now)$/.exec(path))) return topicAction(env, Number(m[1]), m[2], f);
+  if ((m = /^\/videos\/(\d+)\/(approve|reject|edit|publish)$/.exec(path))) return videoAction(env, Number(m[1]), m[2], f, who);
+  if (path === "/topics/add") return topicAdd(env, f, who);
+  if ((m = /^\/topics\/(\d+)\/(approve|reject|next|now)$/.exec(path))) return topicAction(env, Number(m[1]), m[2], f, who);
   if ((m = /^\/comments\/([^/]+)\/(approve|reject|edit)$/.exec(path))) {
-    return commentAction(env, decodeURIComponent(m[1]), m[2], f);
+    return commentAction(env, decodeURIComponent(m[1]), m[2], f, who);
   }
   if (path === "/settings") return settingsSave(env, f);
   return notFound();
@@ -165,7 +166,7 @@ export async function handlePages(request: Request, env: Env, who = ""): Promise
 
 // ---------- For Home ----------
 
-const JOBS: Record<string, string> = { trends: "Looking for new topics", comments: "Reading and answering YouTube comments", learn: "Learning from your decisions", make: "Making the explainer" };
+export const JOBS: Record<string, string> = { trends: "Looking for new topics", comments: "Reading and answering YouTube comments", learn: "Learning from your decisions", make: "Making the explainer" };
 
 /** The explainer side of Home: what to review, and what needs a hand. `toReview` counts the videos only. */
 export async function attention(env: Env): Promise<{ review: string; problems: string; toReview: number }> {
@@ -210,7 +211,7 @@ async function videoList(env: Env, msg: string): Promise<Response> {
   const body = rows
     .map((v) => `<div class="item"><div class="body"><a class="t" href="/videos/${v.id}">${esc(videoTitle(v))}</a><br><span class="chip ${esc(v.status)}">${esc(statusWords(v.status))}</span></div></div>`)
     .join("");
-  return page("Explainers", "/videos", libraryTabs("/videos") + (body ? `<div class="list">${body}</div>` : `<p class="muted">No explainers yet. <a href="/new?kind=explainer">Create one</a>.</p>`), { msg });
+  return page("Explainers", "/videos", (body ? `<div class="list">${body}</div>` : `<p class="muted">No explainers yet. <a href="/new?kind=explainer">Create one</a>.</p>`), { msg });
 }
 
 async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
@@ -228,10 +229,11 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
   }
   const open = v.status !== "published" && v.status !== "rejected", making = v.status === "making";
   const rows = await activityOf(env, `t:${v.topic_id}`), started = String((v as any).created_at);
+  const silent = making ? quietExplainer({ status: "making", video: id, updated_at: (v as any).updated_at }, await signals(env)) : null;
   let body = `${players || (making ? "" : `<p class="msg">${open ? "There is no video to play here yet." : "The video files were deleted when this was closed."}</p>`)}<h1>${esc(videoTitle(v))}</h1>
-<p><span class="chip ${esc(v.status)}">${esc(statusWords(v.status))}</span> <small>Explainer</small></p>`;
+<p>${silent ? `<span class="chip stopped">${silent.chip}</span>` : `<span class="chip ${esc(v.status)}">${esc(statusWords(v.status))}</span>`} <small>Explainer</small></p>`;
   if (v.note) body += `<p>Note: ${esc(v.note)}</p>`;
-  if (making) body += live("where", panel(whereTopic("making", meta.progress), reached(rows, started, topicStop), `<p class="muted">You can close this page. The finished video appears on Home.</p>`));
+  if (making) body += live("where", panel(whereTopic("making", meta.progress, silent), reached(rows, started, topicStop), silent ? "" : `<p class="muted">You can close this page. The finished video appears on Home.</p>`));
   else if (meta.progress) body += `<p>Stopped during: ${esc(meta.progress)}</p>`;
   if (v.youtube_url) body += `<p>${youtubeId(v.youtube_url) ? `<a class="btn" href="https://youtu.be/${esc(youtubeId(v.youtube_url))}" rel="noreferrer">Open on YouTube</a>` : esc(v.youtube_url)}</p>`;
   if (v.issues !== "[]") body += `<h2>What needs a look</h2><ul>${issueList(v.issues)}</ul>`;
@@ -282,18 +284,19 @@ async function deleteVideoFiles(env: Env, v: VideoRow): Promise<number> {
   return failed.length;
 }
 
-async function videoAction(env: Env, id: number, action: string, f: FormData): Promise<Response> {
+async function videoAction(env: Env, id: number, action: string, f: FormData, who: string): Promise<Response> {
   const v = await env.DB.prepare("SELECT * FROM videos WHERE id = ?").bind(id).first<VideoRow>();
   if (!v) return notFound();
   const back = `/videos/${id}`;
   const stamp = now();
-  const ref = String(id);
+  const ref = String(id), tell = (text: string) => did(env, `t:${v.topic_id}`, who, text).run();
   if (action === "approve") {
     const anyway = v.status === "needs_attention" && jsonOr<FileEntry[]>(v.files, []).some(watchable);
     if (v.status !== "awaiting_approval" && !anyway) return redirect(back, "This video is not waiting for approval.");
     await env.DB.prepare("UPDATE videos SET status = 'approved', updated_at = ? WHERE id = ?").bind(stamp, id).run();
     if (anyway) await env.DB.prepare("UPDATE topics SET status = 'made' WHERE id = ? AND status = 'failed'").bind(v.topic_id).run();
     await decide(env, "video", ref, "approve", "", "", anyway ? "approved with issues" : "");
+    await tell(anyway ? "Approved the video, with its known problems." : "Approved the video.");
     return redirect(back, "Approved. It is ready to upload.");
   }
   if (action === "reject") {
@@ -302,6 +305,7 @@ async function videoAction(env: Env, id: number, action: string, f: FormData): P
     if (v.status === "published" || v.status === "rejected") return redirect(back, "This video is already closed.");
     await env.DB.prepare("UPDATE videos SET status = 'rejected', note = ?, updated_at = ? WHERE id = ?").bind(note, stamp, id).run();
     await decide(env, "video", ref, "reject", "", "", note);
+    await tell(`Rejected the video. ${note}`);
     const failed = await deleteVideoFiles(env, v);
     return redirect(back, failed ? `Rejected, but ${failed} stored file(s) could not be deleted.` : "Rejected. Stored files deleted.");
   }
@@ -324,6 +328,7 @@ async function videoAction(env: Env, id: number, action: string, f: FormData): P
       .bind(JSON.stringify({ ...meta, ...next }), stamp, id)
       .run();
     for (const k of changed) await decide(env, "video", ref, "edit", before[k], after[k], k);
+    await tell(`Changed the ${changed.join(" and ")}.`);
     return redirect(back, "Saved.");
   }
   // publish
@@ -334,6 +339,7 @@ async function videoAction(env: Env, id: number, action: string, f: FormData): P
   }
   await env.DB.prepare("UPDATE videos SET status = 'published', youtube_url = ?, updated_at = ? WHERE id = ?").bind(link, stamp, id).run();
   await decide(env, "video", ref, "note", "", link, "published");
+  await tell("Published it on YouTube.");
   const failed = await deleteVideoFiles(env, v);
   return redirect(back, failed ? `Published, but ${failed} stored file(s) could not be deleted.` : "Published. Stored files deleted.");
 }
@@ -369,7 +375,7 @@ async function topicsPage(env: Env, msg: string): Promise<Response> {
   return page("Explainer topics", "/topics", body, { msg });
 }
 
-async function topicAdd(env: Env, f: FormData): Promise<Response> {
+async function topicAdd(env: Env, f: FormData, who: string): Promise<Response> {
   const title = field(f, "title").trim();
   if (!title) return redirect("/topics", "A topic needs a title.");
   const { active_profile } = await getSettings(env);
@@ -380,21 +386,24 @@ async function topicAdd(env: Env, f: FormData): Promise<Response> {
     .run();
   if (!res.meta.changes) return redirect("/topics", "That topic already exists.");
   await decide(env, "topic", String(res.meta.last_row_id), "approve", "", title, "added by hand");
+  await did(env, `t:${res.meta.last_row_id}`, who, "Added the topic.").run();
   return redirect("/topics", "Topic added.");
 }
 
-async function topicAction(env: Env, id: number, action: string, f: FormData): Promise<Response> {
+async function topicAction(env: Env, id: number, action: string, f: FormData, who: string): Promise<Response> {
   const t = await env.DB.prepare("SELECT * FROM topics WHERE id = ?").bind(id).first<any>();
   if (!t) return notFound();
   const ref = String(id);
   if (action === "reject") {
     await env.DB.prepare("UPDATE topics SET status = 'rejected', note = ? WHERE id = ?").bind(field(f, "note"), id).run();
     await decide(env, "topic", ref, "reject", t.title, "", field(f, "note"));
+    await did(env, `t:${id}`, who, `Rejected the topic. ${field(f, "note")}`.trim()).run();
     return redirect("/topics", "Topic rejected.");
   }
   if (action === "approve") {
     await env.DB.prepare("UPDATE topics SET status = 'approved' WHERE id = ?").bind(id).run();
     await decide(env, "topic", ref, "approve", t.title);
+    await did(env, `t:${id}`, who, "Approved the topic.").run();
     return redirect("/topics", "Topic approved.");
   }
   await env.DB.prepare(
@@ -403,10 +412,10 @@ async function topicAction(env: Env, id: number, action: string, f: FormData): P
     .bind(id)
     .run();
   await decide(env, "topic", ref, "approve", t.title, "", action === "now" ? "make now" : "make next");
-  await noteStatement(env, `t:${id}`, "step", action === "now" ? "Asked to make this one now." : "Moved to the front of the line.").run();
+  await did(env, `t:${id}`, who, action === "now" ? "Asked to make this one now." : "Moved to the front of the line.").run();
   if (action === "next") return redirect("/topics", "This topic will be made next.");
   const settings = await getSettings(env);
-  const result = await dispatch(env, settings.github_ref, id);
+  const result = await dispatch(env, settings.github_ref, id, who);
   return redirect(`/topics/${id}`, result.message);
 }
 
@@ -432,7 +441,7 @@ async function commentsPage(env: Env, msg: string): Promise<Response> {
   return page("YouTube replies", "/comments", `<p class="lead">Answers drafted for comments on your explainers. Approved ones are posted at the next daily run. If you change the words, save before you approve.</p>${body ? `<div class="grid">${body}</div>` : `<p class="muted">No replies waiting.</p>`}`, { msg });
 }
 
-async function commentAction(env: Env, id: string, action: string, f: FormData): Promise<Response> {
+async function commentAction(env: Env, id: string, action: string, f: FormData, who: string): Promise<Response> {
   const c = await env.DB.prepare("SELECT * FROM comments WHERE id = ?").bind(id).first<any>();
   if (!c) return notFound();
   const stamp = now();
@@ -443,7 +452,10 @@ async function commentAction(env: Env, id: string, action: string, f: FormData):
     const text = field(f, "reply").trim();
     if (!text) return redirect("/comments", "A reply cannot be empty.");
     await env.DB.prepare("UPDATE comments SET reply = ?, updated_at = ? WHERE id = ?").bind(text, stamp, id).run();
-    if (text !== current) await decide(env, "reply", id, "edit", current, text);
+    if (text !== current) {
+      await decide(env, "reply", id, "edit", current, text);
+      await did(env, `r:${id}`, who, "Changed the reply.").run();
+    }
     return redirect("/comments", "Saved.");
   }
   const status = action === "approve" ? "approved" : "rejected";
@@ -451,6 +463,7 @@ async function commentAction(env: Env, id: string, action: string, f: FormData):
     .bind(status, current, stamp, id)
     .run();
   await decide(env, "reply", id, action === "approve" ? "approve" : "reject", current);
+  await did(env, `r:${id}`, who, action === "approve" ? "Approved the reply." : "Rejected the reply.").run();
   return redirect("/comments", action === "approve" ? "Approved. It will be posted at the next run." : "Rejected.");
 }
 
@@ -472,7 +485,6 @@ async function connections(env: Env): Promise<string> {
     ${line(start, "Instant start", start ? "Create starts the cloud straight away." : "Your requests wait for the cloud's own check, every few hours. It needs a GitHub key from the repository's owner.")}
     ${line(store, "Video storage", store ? "Finished videos play here." : "Finished videos can't play here until the storage details are added.")}
     ${(shows.results as any[]).map((s) => line(Boolean(s.yt_channel) && !s.yt_problem, `YouTube: ${s.name}`, s.yt_problem || s.yt_channel || "Approved videos wait on the schedule until a channel is connected.")).join("")}</div>
-    <p><a class="btn" href="/channels">YouTube channels</a></p>
     <p><small>${seen ? `The cloud last reported ${esc(when(seen))}, Dhaka time.` : "The cloud has not reported yet."}</small></p>`;
 }
 

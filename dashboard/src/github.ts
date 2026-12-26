@@ -1,12 +1,13 @@
 import type { Env } from "./db";
+import { by } from "./ui";
 
 export interface DispatchResult {
   ok: boolean;
   message: string;
 }
 
-/** Starts the on-demand video workflow for one topic. Never throws; the page shows `message`. */
-export async function dispatch(env: Env, ref: string, topicId: number): Promise<DispatchResult> {
+/** Starts the on-demand video workflow for one topic, on the keys of whoever asked. Never throws; the page shows `message`. */
+export async function dispatch(env: Env, ref: string, topicId: number, who: string): Promise<DispatchResult> {
   if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) {
     return { ok: false, message: "It will run at the next scheduled time, Monday at noon." };
   }
@@ -21,7 +22,7 @@ export async function dispatch(env: Env, ref: string, topicId: number): Promise<
           "User-Agent": "youtube-autopilot-dashboard",
           "content-type": "application/json",
         },
-        body: JSON.stringify({ ref, inputs: { topic_id: String(topicId) } }),
+        body: JSON.stringify({ ref, inputs: { topic_id: String(topicId), person: by(who).toLowerCase() } }),
       },
     );
     if (!res.ok) return { ok: false, message: `GitHub refused the request (status ${res.status}).` };

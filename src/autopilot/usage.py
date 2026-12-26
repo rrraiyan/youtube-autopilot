@@ -2,6 +2,7 @@
 
 One line per request in cache/usage/<service>.txt. Google starts a new day at midnight in California, Cloudflare at
 midnight UTC. Counting must never stop a run, so every error here is swallowed."""
+import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -9,6 +10,9 @@ FOLDER = Path("cache/usage")
 # the free daily limits as measured on this account; the real limit is the service's own answer
 LIMITS = {"voice": 10, "pictures": 80}
 LABELS = {"voice": "Voice requests", "pictures": "Pictures"}
+# A FLUX.1 schnell picture (1024x1024, 4 steps) costs about 58 of Cloudflare's 10,000 free units a day, a painted FLUX.2 klein
+# one 104 to 125 (developers.cloudflare.com/workers-ai/platform/pricing, 26 December 2026), so it counts as half a picture.
+COSTS = {"voice": {"voice": 1}, "pictures": {"pictures": 1, "simple_pictures": 0.5}}
 
 
 def _california(now: datetime) -> datetime:
@@ -35,15 +39,20 @@ def count(service: str, now: datetime | None = None) -> None:
         pass
 
 
-def today(now: datetime | None = None) -> list[dict]:
+def _since(service: str, start: datetime) -> int:
+    try:
+        stamps = (FOLDER / f"{service}.txt").read_text(encoding="utf-8").split()
+        return sum(datetime.fromisoformat(s) >= start for s in stamps)
+    except (OSError, ValueError):
+        return 0
+
+
+def today(now: datetime | None = None, since: datetime | None = None) -> list[dict]:
+    """since: count only from then on, for one run's own share."""
     now = now or datetime.now(timezone.utc)
     out = []
     for service, limit in LIMITS.items():
         start = day_start(service, now)
-        try:
-            stamps = (FOLDER / f"{service}.txt").read_text(encoding="utf-8").split()
-            used = sum(datetime.fromisoformat(s) >= start for s in stamps)
-        except (OSError, ValueError):
-            used = 0
+        used = math.ceil(sum(cost * _since(name, max(start, since or start)) for name, cost in COSTS[service].items()))
         out.append({"label": LABELS[service], "used": used, "limit": limit, "resets": (start + timedelta(days=1)).isoformat()})
     return out

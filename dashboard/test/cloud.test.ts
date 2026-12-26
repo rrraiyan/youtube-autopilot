@@ -73,7 +73,7 @@ describe("an engine that runs in the cloud only while there is work", () => {
     await queued(300, "waiting");
     const html = await get("/", cloud);
     expect(html).toContain("It starts when there is work");
-    expect(html).not.toContain("Held up");
+    expect(html).not.toContain("No signal");
   });
 
   it("counts a show being painted, but not one waiting for the free painting allowance", async () => {

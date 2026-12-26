@@ -58,6 +58,7 @@ class Dashboard:
     def __init__(self, url: str | None = None, token: str | None = None, opener=urllib.request.urlopen):
         self.url = (url if url is not None else _setting("DASHBOARD_URL")).rstrip("/")
         self.token = token if token is not None else _setting("DASHBOARD_ENGINE_TOKEN")
+        self.person = os.environ.get("DASHBOARD_PERSON", "")  # whose work this run does; empty is the owner's
         self._open = opener
 
     @property
@@ -70,7 +71,8 @@ class Dashboard:
         req = urllib.request.Request(f"{self.url}{path}", method="POST" if body is not None else "GET",
                                      data=None if body is None else json.dumps(body).encode("utf-8"),
                                      headers={"Authorization": f"Bearer {self.token}", "content-type": "application/json",
-                                              "User-Agent": "youtube-autopilot"})
+                                              "User-Agent": "youtube-autopilot",
+                                              **({"X-Person": self.person} if self.person else {})})
         try:
             with self._open(req, timeout=timeout) as r:
                 return json.loads(r.read().decode("utf-8") or "{}")

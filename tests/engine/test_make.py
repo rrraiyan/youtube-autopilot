@@ -31,6 +31,10 @@ class FakeApi:
         self.new = []
         self.updates = []
         self.topic_status = []
+        self.used_calls = []
+
+    def used(self, run, usage):
+        self.used_calls.append((run, usage))
 
     def state(self):
         return self.st
@@ -247,3 +251,57 @@ def test_estimate_is_six_calls_when_a_run_left_no_metadata(tmp_path):
 
     _, calls, _ = run_maker(topic(1), tmp_path / "n.txt", tmp_path / "out", maker)
     assert calls == 12  # two attempts of 6; a third would pass the cap of 12
+
+
+def test_an_explainer_reports_only_what_its_own_run_used():
+    from datetime import datetime, timedelta, timezone
+
+    from autopilot import usage
+    usage.count("voice", datetime.now(timezone.utc) - timedelta(minutes=5))  # left in the shared cache by another run
+    api, maker = FakeApi(state([topic(1)])), Maker()
+
+    def run(cmd, **kw):
+        if cmd[0] != "aws":
+            usage.count("voice")
+        return maker(cmd, **kw)
+    make(api, S3, 1, run)
+    run_id, counts = api.used_calls[-1]
+    assert run_id == 42 and [c["used"] for c in counts if c["label"] == "Voice requests"] == [1]
+
+
+def test_a_count_that_cannot_be_sent_does_not_stop_the_video():
+    api = FakeApi(state([topic(1)]))
+
+    def used(run, usage):
+        raise RuntimeError("dashboard API /api/engine: 403")
+    api.used = used
+    make(api, S3, 1, Maker())
+    assert api.updates[-1][1]["status"] == "awaiting_approval"
+
+
+def test_the_count_is_sent_under_the_persons_name():
+    import httpx
+
+    from autopilot.engine.api import Api
+    seen = []
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: seen.append(r) or httpx.Response(200, json={})))
+    Api("https://d.example", "t", client, person="raiyan").used(42, [])
+    Api("https://d.example", "t", client).used(42, [])
+    assert seen[0].url.path == "/api/engine" and json.loads(seen[0].content) == {"run": 42, "usage": []}
+    assert seen[0].headers["X-Person"] == "raiyan" and "X-Person" not in seen[1].headers
+
+
+def test_an_explainer_says_every_minute_that_it_is_alive(monkeypatch):
+    import threading
+
+    from autopilot.engine import make as m
+    monkeypatch.setattr(m, "SIGNAL_EVERY", 0.01)
+    api, maker, several = FakeApi(state([topic(1)])), Maker(), threading.Event()
+    api.used = lambda run_id, counts: api.used_calls.append(run_id) or (len(api.used_calls) > 3 and several.set())
+
+    def run(cmd, **kw):  # one long step that prints nothing
+        assert several.wait(5)
+        return maker(cmd, **kw)
+    make(api, S3, 1, run)
+    assert set(api.used_calls) == {42}
+    assert not [x for x in threading.enumerate() if x.name == "signal"]  # it ends with the video

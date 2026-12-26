@@ -8,8 +8,10 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
+from autopilot import usage
 from autopilot.engine.api import Api
 from autopilot.package import slugify
 
@@ -17,6 +19,7 @@ MAX_ATTEMPTS = 3
 MAX_AI_CALLS = 12
 CALLS_PER_ATTEMPT = 6  # assumed when a run left no metadata.json to count from
 STEP = re.compile(r"== \d\d:\d\d:\d\d \(\+ *[\d.]+ min\) (.+)")  # as printed by calllog.step
+SIGNAL_EVERY = 60  # seconds; the dashboard warns after 15 minutes without one
 S3_KEYS = ("S3_ENDPOINT", "S3_BUCKET", "S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY")
 
 
@@ -61,6 +64,26 @@ def _output(report: Callable[[str], None]):
             yield pipe
     finally:
         reader.join()  # so a late step never overwrites the finished video's details
+
+
+@contextmanager
+def _signal(send: Callable[[], None]):
+    """Calls `send` at once and then every minute, because one step can take far longer than the dashboard waits before it warns."""
+    stop = threading.Event()
+
+    def loop() -> None:
+        while True:
+            send()
+            if stop.wait(SIGNAL_EVERY):
+                return
+
+    beat = threading.Thread(target=loop, daemon=True, name="signal")
+    beat.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        beat.join(5)  # a slow dashboard must not hold up the end of the run
 
 
 def run_maker(topic: dict, notes_file: Path, out: Path, run=subprocess.run, report=lambda step: None) -> tuple[Path | None, int, list[dict]]:
@@ -128,14 +151,24 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
     if topic is None:
         return "No topic chosen for this week"
     video = api.new_video(topic["id"], topic["profile"])
-    started = now()
+    started, began = now(), datetime.now(timezone.utc).replace(microsecond=0)
+
+    def count_used() -> None:
+        try:
+            api.used(video, usage.today(since=began))
+        except Exception as e:  # the count is a nicety: it must not stop the video
+            print(f"Could not report the free allowance: {type(e).__name__}")
+
     try:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, _signal(count_used):
             out = Path(tmp) / "out"
-            package, calls, issues = run_maker(
-                {**topic, "learned_notes": state["settings"].get("learned_notes", "")}, Path(tmp) / "notes.txt", out, run,
-                lambda step: api.update_video(video, metadata={"title": topic["title"], "progress": step}),
-            )
+            try:
+                package, calls, issues = run_maker(
+                    {**topic, "learned_notes": state["settings"].get("learned_notes", "")}, Path(tmp) / "notes.txt", out, run,
+                    lambda step: api.update_video(video, metadata={"title": topic["title"], "progress": step}),
+                )
+            finally:
+                count_used()
             metadata = _read(package / "metadata.json") if package else None
             script = _read(package / "script.json") if package else None
             try:

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from autopilot import story, story_images as si
+from autopilot import story, story_images as si, usage
 from autopilot.profile import load_profile
 from autopilot.story_images import Expect
 from fakes import FakeLLM
@@ -136,6 +136,7 @@ def test_flux_caches_counts_and_limits(tmp_path):
     gen.generate("p", [ref], 2)
     with pytest.raises(si.ImageBudget):
         gen.generate("p", [ref], 3)
+    assert next(u for u in usage.today() if u["label"] == "Pictures")["used"] == 2
 
 
 class FakeGen:

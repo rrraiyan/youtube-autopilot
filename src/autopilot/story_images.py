@@ -16,6 +16,8 @@ from pathlib import Path
 import httpx
 from PIL import Image
 
+from autopilot import usage
+
 FLUX_MODEL = "@cf/black-forest-labs/flux-2-klein-4b"
 FLUX_URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/" + FLUX_MODEL
 VISION_MODEL = "gemini-flash-latest"
@@ -63,6 +65,7 @@ class FluxClient:
             for i, ref in enumerate(refs[:2]):  # two references worked; more is untested
                 files[f"input_image_{i}"] = (Path(ref).name, Path(ref).read_bytes(), "image/jpeg")
             try:
+                usage.count("pictures")
                 r = self._client.post(FLUX_URL.format(account=self._account), headers={"Authorization": f"Bearer {self._token}"}, files=files)
             except httpx.HTTPError as e:
                 raise RuntimeError(f"picture request failed ({type(e).__name__})") from None

@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 from PIL import Image
 
-from autopilot import aiimage, nasa
+from autopilot import aiimage, nasa, usage
 from autopilot.images import STILL_SECONDS, pick_image
 from autopilot.models import Clip
 from autopilot.pipeline import _ai_ok, _Footage
@@ -83,6 +83,10 @@ def test_ai_image_saved_and_cached(tmp_path):
     assert seen[0].headers["authorization"] == "Bearer tok" and "/accounts/acct/ai/run/" in str(seen[0].url)
     assert aiimage.generate("a calm sea", tmp_path, client, "acct", "tok") == path
     assert len(seen) == 1
+    for prompt in ("a hill", "a road"):
+        aiimage.generate(prompt, tmp_path, client, "acct", "tok")
+    pictures = next(u for u in usage.today() if u["label"] == "Pictures")
+    assert pictures["used"] == 2  # three simple pictures cost what one and a half painted ones do
 
 
 def test_ai_image_plain_response_shape_works(tmp_path):

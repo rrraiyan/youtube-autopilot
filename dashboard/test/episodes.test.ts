@@ -70,7 +70,7 @@ describe("episodes owner pages", () => {
     expect(list).toContain("&lt;b&gt;x&lt;/b&gt;");
     const one = await (await get("/episodes/ep01")).text();
     expect(one).toContain("hole 1");
-    expect(one).not.toContain("Approve"); // only a finished run can be approved
+    expect(one).not.toContain("/approve"); // only a finished run can be approved
   });
 
   it("approve writes a decision; a cross-site post is refused", async () => {
@@ -87,7 +87,7 @@ describe("episodes owner pages", () => {
     const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
     const res = await post("/episodes/ep01/rerun");
     expect(spy.mock.calls[0][0]).toContain("shows-engine.yml");
-    expect(decodeURIComponent(res.headers.get("location") ?? "")).toContain("cloud engine is starting");
+    expect(decodeURIComponent(res.headers.get("location") ?? "")).toContain("cloud is starting");
     spy.mockRestore();
   });
 

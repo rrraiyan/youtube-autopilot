@@ -206,7 +206,9 @@ class Engine:
         named, own = Path(e.get("episode_file") or "-"), out / "episode.json"
         script = named if self._inside(named) else own if own.exists() else None
         runner = lambda path: self._runner(path, out, self.dash, pc.show_dir(e.get("series")), self.clock)  # noqa: E731
-        if script and not fresh:
+        # a script written here that the show cannot put on screen goes back to the writers instead of failing again
+        redo = asked and script and (out / "room" / "script.json").exists() and not pc.playable(script, pc.show_dir(e.get("series")))
+        if script and not fresh and not redo:
             self._work(run_id, lambda: runner(script).main())
         else:
             # only a tap on Continue counts as the owner's sign-off of a script that was held back
@@ -285,13 +287,14 @@ class Engine:
     # ---- posting ----
 
     def post(self) -> None:
-        """Uploads what is due. YOUTUBE_CHANNELS holds {"<show>": {"refresh_token": "..."}}; without it nothing is posted."""
+        """Uploads what is due, for shows whose channel is connected on the dashboard or in YOUTUBE_CHANNELS, which holds
+        {"<show>": {"refresh_token": "..."}}. With neither, nothing is posted."""
         raw = os.environ.get("YOUTUBE_CHANNELS")
-        if not raw:
+        if not raw and not posts(self.dash):
             return
         from autopilot import youtube
         try:
-            channels = {k: v for k, v in json.loads(raw).items() if youtube.SLUG.fullmatch(k) and v.get("refresh_token")}
+            channels = {k: v for k, v in json.loads(raw or "{}").items() if youtube.SLUG.fullmatch(k) and v.get("refresh_token")}
         except (ValueError, AttributeError):
             print("cloud: YOUTUBE_CHANNELS is not in the right form; nothing posted", flush=True)
             self.failed += 1
@@ -299,7 +302,7 @@ class Engine:
         youtube.HOME.mkdir(exist_ok=True)
         for slug, v in channels.items():
             (youtube.HOME / f"{slug}.json").write_text(json.dumps({"refresh_token": v["refresh_token"]}), encoding="utf-8")
-        todo = self.dash._call(f"/api/posts?shows={','.join(channels)}") or {}
+        todo = self.dash._call(f"/api/posts?shows={','.join([*channels, *youtube.from_dashboard(self.dash)])}") or {}
         for run_id in {str(p.get("episode")) for p in todo.get("due", [])}:
             if RUN_ID.fullmatch(run_id):
                 self.storage.fetch(f"shows/out/{run_id}", Path("out", run_id))
@@ -351,9 +354,14 @@ class Engine:
         return False
 
 
+def posts(dash) -> bool:
+    """Is any show's channel connected on the dashboard? Standard library only, like `check`."""
+    return bool((dash._call("/api/youtube") or {}).get("shows"))
+
+
 def check(dash) -> bool:
     shows, episodes = waiting_work(dash)
-    return bool(shows or episodes or os.environ.get("YOUTUBE_CHANNELS"))
+    return bool(shows or episodes or os.environ.get("YOUTUBE_CHANNELS") or posts(dash))
 
 
 def main(argv=None) -> int:

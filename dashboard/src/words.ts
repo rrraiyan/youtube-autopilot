@@ -14,6 +14,7 @@ const LINES: [RegExp, string | ((m: RegExpExecArray) => string)][] = [
   [/^paint: gave up/i, "The pictures failed too many times, so it stopped."],
   [/^paint: .*waiting (\d+) min/i, (m) => `Waiting for the picture service. It tries again by itself in ${m[1]} minutes.`],
   [/^shorts: /i, "Picking the best moments for Shorts."],
+  [/^render: drawing scene (\d+) of (\d+)/i, (m) => `Drawing scene ${m[1]} of ${m[2]}.`],
   [/^render: failed/i, "Drawing the video failed. The technical log has the details."],
   [/^render: the episode is ready.*could not be finished/i, "The episode is ready, but its Shorts could not be finished."],
   [/^render: the episode is ready/i, "The episode is ready."],

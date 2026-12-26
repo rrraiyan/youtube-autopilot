@@ -15,10 +15,10 @@ beforeEach(async () => {
 });
 
 describe("run controls", () => {
-  it("Continue on a stopped run is handed to the PC once, then cleared", async () => {
+  it("Continue on a stopped run is handed to the engine once, then cleared", async () => {
     await engine("/api/episodes/ep01-v4", { title: "T", stage: "voices", status: "stopped" });
     const res = await post("/episodes/ep01-v4/continue");
-    expect(decodeURIComponent(res.headers.get("location") ?? "")).toContain("engine is off");
+    expect(decodeURIComponent(res.headers.get("location") ?? "")).toContain("at its next check");
     const list: any = await (await engine("/api/episodes")).json();
     expect(list.episodes[0]).toMatchObject({ id: "ep01-v4", resume: 1, status: "stopped" });
     expect(await get("/episodes/ep01-v4")).toContain("Continue asked");
@@ -42,15 +42,20 @@ describe("run controls", () => {
     expect(await get("/episodes/done1")).toContain("Start over asked");
   });
 
-  it("the PC's heartbeat turns the banner on; without it running cards say the PC is off", async () => {
-    await engine("/api/episodes/run1", { status: "waiting", stage: "voices", title: "Busy" });
+  it("without a GitHub key the cloud's own timer is explained, and only a very long wait is a problem", async () => {
+    await engine("/api/episodes/run1", { status: "queued", stage: "script", title: "Busy" });
     let html = await get("/");
-    expect(html).toContain("The engine is off");
-    expect(html).toContain("Paused, engine is off");
-    expect((await engine("/api/engine", { detail: "watching" })).status).toBe(200);
+    expect(html).toContain("checks for new work by itself every few hours");
+    expect(html).not.toContain("Held up");
+    expect(html).not.toContain("Start the cloud now"); // it can't, without the key
+    await env.DB.prepare("UPDATE episodes SET updated_at = ? WHERE id = 'run1'").bind(new Date(Date.now() - 13 * 3600_000).toISOString()).run();
+    html = await get("/");
+    expect(html).toContain("waited over 12 hours");
+    expect(html).toContain("Held up");
+    expect((await engine("/api/engine", { detail: "cloud" })).status).toBe(200);
     expect((await engine("/api/engine", { detail: "x" }, "wrong")).status).toBe(401);
     html = await get("/");
-    expect(html).toContain("The engine is working");
-    expect(html).not.toContain("Paused, engine is off");
+    expect(html).toContain("The cloud is working now");
+    expect(html).not.toContain("Held up");
   });
 });

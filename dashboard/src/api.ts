@@ -1,4 +1,6 @@
+import { noteStatement } from "./activity";
 import { requireEngine } from "./auth";
+import { whereTopic } from "./pages";
 import { Env, getSettings, now, setSetting } from "./db";
 
 const json = (data: unknown, status = 200): Response =>
@@ -154,7 +156,7 @@ async function newVideo(env: Env, body: any): Promise<Response> {
 }
 
 async function updateVideo(env: Env, id: number, body: any): Promise<Response> {
-  const row = await env.DB.prepare("SELECT issues FROM videos WHERE id = ?").bind(id).first<{ issues: string }>();
+  const row = await env.DB.prepare("SELECT topic_id, status, issues, metadata FROM videos WHERE id = ?").bind(id).first<{ topic_id: number; status: string; issues: string; metadata: string }>();
   if (!row) return json({ error: "not found" }, 404);
   const sets: string[] = [];
   const vals: unknown[] = [];
@@ -178,6 +180,13 @@ async function updateVideo(env: Env, id: number, body: any): Promise<Response> {
   }
   put("updated_at", now());
   await env.DB.prepare(`UPDATE videos SET ${sets.join(", ")} WHERE id = ?`).bind(...vals, id).run();
+  // the conversation on the explainer's page gets a line when it reaches a new step, and one when it ends
+  const step = (progress: unknown) => whereTopic("making", str(progress)), ended = body.status !== undefined && body.status !== row.status;
+  let before: any = {};
+  try { before = JSON.parse(row.metadata) ?? {}; } catch { /* nothing yet */ }
+  const to = body.metadata?.progress ? step(body.metadata.progress) : null;
+  if (ended && body.status !== "making") await noteStatement(env, `t:${row.topic_id}`, "step", body.status === "needs_attention" ? "It finished, but something needs a look before you approve it." : "It's ready to watch.", { stage: "5", status: body.status }).run();
+  else if (to && (!before.progress || step(before.progress).at !== to.at)) await noteStatement(env, `t:${row.topic_id}`, "step", to.now, { stage: String(to.at), status: "making" }).run();
   return json({ ok: true });
 }
 

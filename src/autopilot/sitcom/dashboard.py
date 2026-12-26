@@ -94,6 +94,13 @@ def show_dir(slug: str | None) -> Path:
     return Path("series") / DEFAULT_SHOW
 
 
+def playable(script: Path, show: Path) -> bool:
+    """False when a script names a person or place the show has no drawing, voice or picture for."""
+    from autopilot.shows.show import load
+    from autopilot.writers_room import can_show, not_shown
+    return not not_shown(json.loads(script.read_text(encoding="utf-8")), can_show(show, load(show).art))
+
+
 def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resume: bool = False) -> int:
     """A story started from the dashboard's New page: the writers' room writes it from the idea, then the run goes on.
     resume (the dashboard's Continue): keep a script already written, and take Continue on a script that waited for
@@ -111,6 +118,9 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resum
     room = out / "room"
     room.mkdir(parents=True, exist_ok=True)
     script = room / "script.json"
+    if resume and script.exists() and not playable(script, show):
+        dash.report(run_id, log_append="continue: the script used someone or somewhere the show cannot draw; writing it again")
+        resume = False  # a new script, so Continue is not a sign-off of it
     if resume and script.exists():
         dash.report(run_id, status="running", detail="Continuing with the script already written.",
                     log_append="continue: keeping the written script")

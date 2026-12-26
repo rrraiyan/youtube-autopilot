@@ -233,3 +233,46 @@ def test_the_real_runner_parks_a_step_that_outlives_the_job(world):
     t[0] = 3600
     with pytest.raises(cloud.Paused):
         r.run(["timeit", "-n", "1", "-r", "1", "import time; time.sleep(20)"])
+
+
+@pytest.mark.parametrize("who, room", [("Nabila", True), ("Tahsin", False)])
+def test_continue_sends_a_script_the_show_cannot_draw_back_to_the_writers(world, monkeypatch, who, room):
+    script = {"title": "t", "scenes": [{"place": "bedroom", "lines": [{"who": who, "text": "x"}]}]}
+    for f in ("out/s1/episode.json", "out/s1/room/script.json"):
+        Path(f).parent.mkdir(parents=True, exist_ok=True)
+        Path(f).write_text(json.dumps(script), encoding="utf-8")
+    show = Path("series/bangla-comedy")
+    (show / "places").mkdir(parents=True, exist_ok=True)
+    (show / "places" / "bedroom.jpg").write_bytes(b"x")
+    (show / "cast.json").write_text(json.dumps({"characters": {"tahsin": {"aliases": ["Tahsin"], "voice": "Puck"}}}), encoding="utf-8")
+    asked = []
+    monkeypatch.setattr(cloud.pc, "story", lambda dash, run_id, run, runner, resume: asked.append(run_id) or 1)
+    dash = FakeDash([{"id": "s1", "status": "stopped", "resume": 1, "brief": "b", "series": "bangla-comedy", "episode_file": "out/s1/episode.json"}])
+    engine(world, dash).main()
+    assert (asked == ["s1"]) is room
+
+
+def test_a_new_script_written_on_continue_still_waits_for_its_own_sign_off(world, monkeypatch):
+    from autopilot.sitcom import dashboard as pc
+    monkeypatch.setattr(pc, "playable", lambda script, show: False)
+    room = Path("out/s2/room")
+    room.mkdir(parents=True)
+    (room / "script.json").write_text('{"title": "old"}', encoding="utf-8")
+
+    def write(args, **kw):
+        (room / "script.json").write_text(json.dumps({"title": "new", "flags": ["religion"], "scenes": []}), encoding="utf-8")
+        return subprocess.CompletedProcess(args, 0)
+    dash = FakeDash([{"id": "s2", "status": "stopped", "brief": "b"}])
+    assert pc.story(dash, "s2", run=write, runner=object(), resume=True) == 1
+    assert dash.eps["s2"]["status"] == "stopped" and "sign-off" in dash.eps["s2"]["detail"]
+
+
+def test_a_script_check_that_keeps_failing_says_it_stopped(tmp_path):
+    from autopilot.sitcom.run import Runner
+    from autopilot.sitcom.dashboard import stage_of
+    for tail, tries in (("Traceback: boom", 5), ("KeyError: \"'Nabila' is not in the cast file\"", 1)):
+        r = Runner(tmp_path / "e.json", tmp_path, [], sleep=lambda s: None, dashboard=FakeDash())
+        said, ran = [], []
+        r.run, r.log = (lambda args, t=tail: ran.append(1) or (1, t)), said.append
+        assert r.prepare_step() is False
+        assert len(ran) == tries and stage_of(said[-1]) == ("logic", "stopped")

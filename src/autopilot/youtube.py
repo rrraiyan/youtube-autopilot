@@ -3,6 +3,8 @@
     python -m autopilot.youtube connect --project bangla-comedy   # once per channel: Google's own sign-in page
     python -m autopilot.youtube post                              # upload what is due, then results (the watcher runs this)
 
+Channels can also be connected on the dashboard's YouTube channels page, any number of them; `post` then uploads for those too.
+
 A video is uploaded up to a day early as private with its go-live time, so YouTube makes it public on time even when this PC
 is off. The sign-in is kept in .youtube/<project>.json on this PC (never in git, never sent to the dashboard).
 .env needs YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET.
@@ -43,7 +45,21 @@ def connected() -> list[str]:
     return sorted(f.stem for f in HOME.glob("*.json") if SLUG.fullmatch(f.stem))
 
 
-def token(client: httpx.Client, slug: str) -> str:
+def from_dashboard(dash: Dashboard) -> list[str]:
+    """Shows whose channel was connected on the dashboard. A channel connected on this PC keeps its own sign-in."""
+    here = connected()
+    return [s for s in (dash._call("/api/youtube") or {}).get("shows", []) if SLUG.fullmatch(str(s)) and s not in here]
+
+
+def token(client: httpx.Client, slug: str, dash: Dashboard | None = None) -> str:
+    if dash is not None and not (HOME / f"{slug}.json").exists():
+        # the dashboard keeps the lasting permission and hands out an hour's access
+        got = dash._call(f"/api/youtube/{slug}/pass", {}, timeout=60) or {}
+        if got.get("problem"):
+            raise SignInExpired()
+        if not got.get("access_token"):
+            raise RuntimeError("the dashboard gave no access")
+        return got["access_token"]
     saved = json.loads((HOME / f"{slug}.json").read_text(encoding="utf-8"))
     return access_token(client, _setting("YOUTUBE_CLIENT_ID"), _setting("YOUTUBE_CLIENT_SECRET"), saved["refresh_token"])
 
@@ -189,7 +205,8 @@ def results(dash: Dashboard, client: httpx.Client, bearer: str, live: list[dict]
 
 
 def run(dash: Dashboard, client: httpx.Client | None = None, now: datetime | None = None, sleep=time.sleep) -> str:
-    slugs = connected()
+    away = from_dashboard(dash) if dash.on else []
+    slugs = sorted([*connected(), *away])
     if not slugs or not dash.on:
         return "nothing connected"
     client = client or httpx.Client(timeout=60)
@@ -201,9 +218,10 @@ def run(dash: Dashboard, client: httpx.Client | None = None, now: datetime | Non
         if not due and not live:
             continue
         try:
-            bearer = token(client, slug)
+            bearer = token(client, slug, dash)
         except SignInExpired:
-            dash._call(f"/api/youtube/{slug}", {"problem": "YouTube's sign-in has expired. On the PC, connect the channel again; nothing is posted until then."})
+            if slug not in away:  # the dashboard already knows about its own
+                dash._call(f"/api/youtube/{slug}", {"problem": "YouTube's sign-in has expired. On the PC, connect the channel again; nothing is posted until then."})
             said.append(f"{slug}: sign-in expired")
             continue
         except Exception as e:

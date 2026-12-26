@@ -65,8 +65,8 @@ describe("Needs you and Library", () => {
     expect(html).toContain('action="/episodes/cc/continue"');
     expect(html).not.toContain('action="/episodes/bb/continue"');
     expect(html.indexOf("T-a")).toBeLessThan(html.indexOf("T-cc"));
-    expect(html.indexOf("T-cc")).toBeLessThan(html.indexOf("Running now"));
-    expect(html.indexOf("T-bb")).toBeGreaterThan(html.indexOf("Running now"));
+    expect(html.indexOf("T-cc")).toBeLessThan(html.indexOf('<h2 id="making">'));
+    expect(html.indexOf("T-bb")).toBeGreaterThan(html.indexOf('<h2 id="making">'));
   });
 
   it("Today: an explainer being made shows its step and links to its page", async () => {
@@ -75,8 +75,7 @@ describe("Needs you and Library", () => {
       .bind(t.meta.last_row_id, JSON.stringify({ progress: "Long video: voicing 80 sentences" })).run();
     const html = await get("/");
     expect(html).toContain(`href="/videos/${v.meta.last_row_id}"`);
-    expect(html).toContain("Long video: voicing 80 sentences");
-    expect(html).toContain("20:05"); // Dhaka time
+    expect(html).toContain("Step 5 of 6. Recording the long video.");
   });
 
   it("library lists both shows", async () => {
@@ -91,6 +90,6 @@ describe("Needs you and Library", () => {
     await env.DB.prepare("INSERT INTO topics (profile, title, source, status, created_at) VALUES ('geography', 'x', 'manual', 'approved', 'x')").run();
     const html = await get("/");
     expect(html).toContain("Nothing waiting for approval.");
-    expect(html).toContain("Nothing stuck.");
+    expect(html).not.toContain("Needs a hand");
   });
 });

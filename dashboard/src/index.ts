@@ -1,5 +1,7 @@
 import { handleApi } from "./api";
 import { requireOwner } from "./auth";
+import { handleChannelPages, handleChannelsApi } from "./channels";
+import { appJs } from "./client";
 import type { Env } from "./db";
 import { handlePages } from "./pages";
 import { handleJoin, handleLogin } from "./password";
@@ -15,6 +17,9 @@ export default {
     const url = new URL(request.url);
     const engineStatus = await handleEngineStatus(request, env);
     if (engineStatus) return engineStatus;
+    if (url.pathname === "/app.js" && request.method === "GET") return appJs();
+    const channelsApi = await handleChannelsApi(request, env);
+    if (channelsApi) return channelsApi;
     const showsApi = await handleShowsApi(request, env);
     if (showsApi) return showsApi;
     const postsApi = await handlePostsApi(request, env);
@@ -30,6 +35,6 @@ export default {
     if (login) return login;
     const who = await requireOwner(request, env);
     if (who instanceof Response) return who;
-    return (await handleShowPages(request, env, who)) ?? (await handleStudio(request, env, who)) ?? (await handleTeam(request, env, who)) ?? (await handleCalendar(request, env, who)) ?? (await handleShortPages(request, env, who)) ?? (await handleEpisodePages(request, env, who)) ?? handlePages(request, env);
+    return (await handleChannelPages(request, env, who)) ?? (await handleShowPages(request, env, who)) ?? (await handleStudio(request, env, who)) ?? (await handleTeam(request, env, who)) ?? (await handleCalendar(request, env, who)) ?? (await handleShortPages(request, env, who)) ?? (await handleEpisodePages(request, env, who)) ?? handlePages(request, env, who);
   },
 };

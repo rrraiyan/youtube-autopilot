@@ -9,6 +9,8 @@ export interface Env {
   OWNER_EMAIL?: string;
   DASHBOARD_PASSWORD?: string;
   GITHUB_REF?: string;
+  YOUTUBE_CLIENT_ID?: string;
+  YOUTUBE_CLIENT_SECRET?: string;
   SESSION_SECRET?: string;
   S3_ENDPOINT?: string;
   S3_BUCKET?: string;

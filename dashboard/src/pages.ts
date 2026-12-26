@@ -1,46 +1,18 @@
+import { activityOf, Activity, answer, commentText, EXPLAINER_STEPS, isQuestion, noteStatement, panel, reached, talk, Where } from "./activity";
 import { decide, Env, getSettings, now, setSetting } from "./db";
 import { dispatch } from "./github";
 import { deleteKeys, signedUrl } from "./store";
 import { when } from "./posts";
-import { CSP, FOOT, libraryTabs, masthead, THEME_CSS } from "./theme";
+import { libraryTabs } from "./theme";
+import { by, count, esc, form as button, live, notFound, page, redirect } from "./ui";
 
 const PROFILES = ["geography", "history", "science"];
 
-export const esc = (v: unknown): string =>
-  String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
-
-const SHELF: Record<string, string> = { Videos: "/videos", Topics: "/topics", Comments: "/comments", Settings: "/settings" };
-
-function layout(title: string, body: string, msg = "", status = 200): Response {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${THEME_CSS}</style></head><body>
-${masthead(SHELF[title] ?? "")}
-${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h1>${esc(title)}</h1>${SHELF[title] ? libraryTabs(SHELF[title]) : ""}${body}${FOOT}</body></html>`;
-  return new Response(html, {
-    status,
-    headers: {
-      "content-type": "text/html; charset=utf-8",
-      "content-security-policy": CSP,
-      "x-content-type-options": "nosniff",
-      "cache-control": "no-store",
-    },
-  });
-}
-
-/** A missing page, with the menu, so nobody is stranded on a blank one. */
-export const notFound = (back = "/", label = "Back to Today"): Response =>
-  layout("Not found", `<p class="center">There is nothing at this address. <a href="${back}">${label}</a></p>`, "", 404);
-
-const VIDEO_WORDS: Record<string, string> = {
+export const VIDEO_WORDS: Record<string, string> = {
   making: "Being made", needs_attention: "Needs attention", awaiting_approval: "Ready for your approval",
   approved: "Approved, ready to upload", rejected: "Rejected", published: "Published",
 };
 const statusWords = (s: string): string => VIDEO_WORDS[s] ?? s;
-
-const redirect = (path: string, msg = ""): Response =>
-  new Response(null, {
-    status: 303,
-    headers: { location: msg ? `${path}?msg=${encodeURIComponent(msg)}` : path, "cache-control": "no-store" },
-  });
 
 const jsonOr = <T>(s: string, fallback: T): T => {
   try {
@@ -50,11 +22,6 @@ const jsonOr = <T>(s: string, fallback: T): T => {
     return fallback;
   }
 };
-
-const button = (action: string, label: string, fields: Record<string, string> = {}): string =>
-  `<form method="post" action="${esc(action)}" style="display:inline">${Object.entries(fields)
-    .map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`)
-    .join("")}<button>${esc(label)}</button></form>`;
 
 /** Same video-id rules as the Python side: watch?v=ID, youtu.be/ID, shorts/ID; ID is 11 chars of A-Za-z0-9_-. */
 export function youtubeId(link: string): string | null {
@@ -103,7 +70,8 @@ const videoTitle = (v: VideoRow): string => String(jsonOr<any>(v.metadata, {}).t
 const watchable = (f: FileEntry): boolean => Boolean(f.key) && /\.(mp4|webm|mov)$/i.test(f.file);
 const issueList = (s: string): string =>
   jsonOr<any[]>(s, [])
-    .map((i) => `<li class="bad">${esc(i?.check)}: ${esc(i?.detail)}</li>`)
+    // the codes of the picture and sound checks mean nothing to a reader; their sentences do
+    .map((i) => `<li>${/^(qa:|run$|media$)/.test(String(i?.check)) ? "" : `${esc(i?.check)}: `}${esc(i?.detail)}</li>`)
     .join("");
 
 async function form(request: Request): Promise<FormData | null> {
@@ -118,21 +86,71 @@ const field = (f: FormData, name: string): string => {
   return typeof v === "string" ? v : "";
 };
 
-export async function handlePages(request: Request, env: Env): Promise<Response> {
+// ---------- Following an explainer ----------
+
+const PROGRESS: [RegExp, number, string][] = [[/^Checking which AI/, 1, "Checking which AI helpers are free."], [/^Research/, 1, "Finding and reading sources."], [/^Script: checking/, 2, "Checking every claim in the script."], [/^Script/, 2, "Writing the script."],
+  [/^Pictures/, 3, "Planning a picture for every phrase."], [/^Reels: voic/, 4, "Recording the reels."], [/^Reels: render/, 4, "Putting the reels together."], [/^Reels/, 4, "Choosing pictures for the reels."],
+  [/^Long video: voic/, 4, "Recording the long video."], [/^Long video: render/, 4, "Putting the long video together."], [/^Long video/, 4, "Choosing pictures for the long video."]];
+
+/** Where an explainer is on its road, from its topic's state and the maker's last line. */
+export function whereTopic(status: string, progress = ""): Where {
+  const steps = EXPLAINER_STEPS;
+  if (status === "making") { const p = PROGRESS.find(([re]) => re.test(progress ?? "")); return { steps, at: p?.[1] ?? 1, mood: "go", now: p?.[2] ?? (progress || "The cloud has started on it.") }; }
+  if (status === "made") return { steps, at: 5, mood: "done", now: "Ready." };
+  if (status === "failed") return { steps, at: 1, mood: "stop", now: "It didn't work." };
+  return { steps, at: 0, mood: "wait", now: "In line. The cloud hasn't started on it yet." };
+}
+
+const instant = (env: Env): boolean => Boolean(env.GITHUB_TOKEN && env.GITHUB_REPO);
+const topicWait = (env: Env): string => instant(env) ? "The cloud was asked to start. That can take a few minutes. If nothing moves, tap Make now." : "Explainers can't start straight away until the GitHub key is added. Until then the first in line is made on Monday at 12:00, Dhaka time.";
+const topicStop = (a: Activity): number => Number(a.stage) || 0;
+
+/** An explainer before its video exists. Once it does, its own page takes over. */
+async function topicPage(env: Env, id: number, msg: string): Promise<Response> {
+  const [t, v] = await Promise.all([env.DB.prepare("SELECT * FROM topics WHERE id = ?").bind(id).first<any>(), env.DB.prepare("SELECT id, status FROM videos WHERE topic_id = ? ORDER BY id DESC LIMIT 1").bind(id).first<{ id: number; status: string }>()]);
+  if (!t) return notFound("/topics", "See all topics");
+  if (v && !["approved", "proposed"].includes(t.status)) return redirect(`/videos/${v.id}`, msg);
+  const rows = await activityOf(env, `t:${id}`), open = ["approved", "proposed"].includes(t.status);
+  return page(t.title, "/topics", `<p><span class="chip">${open ? "In line" : esc(String(t.status).replace(/^./, (c) => c.toUpperCase()))}</span> <small>Explainer</small></p>
+    ${live("where", t.status === "rejected" ? `<p class="muted">This topic was removed.</p>` : panel(whereTopic(t.status), reached(rows, t.created_at, topicStop), open ? `<p>${topicWait(env)}</p>` : ""))}
+    ${open ? `<div class="row">${button(`/topics/${id}/now`, "Make now", "main")}${button(`/topics/${id}/reject`, "Remove", "quiet")}</div>` : ""}
+    ${talk(rows, `/topics/${id}/comment`, { hint: "Before it is started, your comments are added to the notes the writer reads." })}
+    ${t.detail ? `<h2>Your notes</h2><p class="pre">${esc(t.detail)}</p>` : ""}`, { msg, poll: open || t.status === "making" ? 10 : undefined, back: ["/topics", "Explainer topics"] });
+}
+
+async function topicComment(request: Request, env: Env, id: number, who: string): Promise<Response> {
+  const [t, v] = await Promise.all([env.DB.prepare("SELECT * FROM topics WHERE id = ?").bind(id).first<any>(), env.DB.prepare("SELECT id, status, metadata FROM videos WHERE topic_id = ? ORDER BY id DESC LIMIT 1").bind(id).first<any>()]);
+  if (!t) return redirect("/topics", "That topic is not here.");
+  const open = ["approved", "proposed"].includes(t.status), back = v && !open ? `/videos/${v.id}` : `/topics/${id}`;
+  const text = await commentText(request), author = by(who), at = now();
+  if (!text) return redirect(back, "Write something first.");
+  let kept = "Noted, for everyone who signs in. It doesn't change this video.";
+  if (open && !isQuestion(text)) {
+    await env.DB.prepare("UPDATE topics SET note = substr(note || ?, 1, 4000) WHERE id = ?").bind(`${t.note ? "\n" : ""}${text}`, id).run();
+    kept = "Added to the notes the writer reads.";
+  }
+  const w = whereTopic(t.status, jsonOr<any>(v?.metadata ?? "", {}).progress);
+  const status = open ? `It's in line and hasn't been started. ${topicWait(env)}` : t.status === "making" ? `It's on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now} I can't say exactly when it will be ready.` : v ? `${statusWords(v.status)}.` : "This topic is closed.";
+  await env.DB.batch([noteStatement(env, `t:${id}`, "comment", text, { author, at }), noteStatement(env, `t:${id}`, "reply", answer(status, text, kept), { at: new Date(Date.parse(at) + 1).toISOString() })]);
+  return redirect(back, "Comment added.", "#comments");
+}
+
+export async function handlePages(request: Request, env: Env, who = ""): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
   const msg = url.searchParams.get("msg") ?? "";
   let m: RegExpExecArray | null;
   if (request.method === "GET") {
-    if (path === "/") return home(env, msg);
     if (path === "/videos") return videoList(env, msg);
     if ((m = /^\/videos\/(\d+)$/.exec(path))) return videoPage(env, Number(m[1]), msg);
     if (path === "/topics") return topicsPage(env, msg);
+    if ((m = /^\/topics\/(\d+)$/.exec(path))) return topicPage(env, Number(m[1]), msg);
     if (path === "/comments") return commentsPage(env, msg);
     if (path === "/settings") return settingsPage(env, msg);
     return notFound();
   }
   if (request.method !== "POST") return notFound();
+  if ((m = /^\/topics\/(\d+)\/comment$/.exec(path))) return topicComment(request, env, Number(m[1]), who);
   const f = await form(request);
   if (!f) return new Response("Bad form", { status: 400 });
   if ((m = /^\/videos\/(\d+)\/(approve|reject|edit|publish)$/.exec(path))) return videoAction(env, Number(m[1]), m[2], f);
@@ -145,14 +163,12 @@ export async function handlePages(request: Request, env: Env): Promise<Response>
   return notFound();
 }
 
-// ---------- Needs attention ----------
+// ---------- For Home ----------
 
-async function home(env: Env, msg: string): Promise<Response> {
-  return layout("Needs attention", await attentionCards(env), msg);
-}
+const JOBS: Record<string, string> = { trends: "Looking for new topics", comments: "Reading and answering YouTube comments", learn: "Learning from your decisions", make: "Making the explainer" };
 
-/** The explainer side of "needs you": videos to check, stuck replies, failed jobs. */
-export async function attentionCards(env: Env): Promise<string> {
+/** The explainer side of Home: what to review, and what needs a hand. `toReview` counts the videos only. */
+export async function attention(env: Env): Promise<{ review: string; problems: string; toReview: number }> {
   const db = env.DB;
   const settings = await getSettings(env);
   const [attn, waiting, replies, runs, approved] = await db.batch([
@@ -162,32 +178,29 @@ export async function attentionCards(env: Env): Promise<string> {
     db.prepare("SELECT * FROM runs WHERE status = 'failed'"),
     db.prepare("SELECT COUNT(*) AS n FROM topics WHERE profile = ? AND status = 'approved'").bind(settings.active_profile),
   ]);
-  let body = "";
   const card = (inner: string) => `<div class="card">${inner}</div>`;
-  for (const v of attn.results as unknown as VideoRow[]) {
-    body += card(`<a href="/videos/${v.id}">${esc(videoTitle(v))}</a> <small>needs attention</small><ul>${issueList(v.issues)}</ul>`);
-  }
+  let review = "", problems = "";
   for (const v of waiting.results as unknown as VideoRow[]) {
-    body += card(`<a href="/videos/${v.id}">${esc(videoTitle(v))}</a> <small>waiting for your approval</small><br>${button(`/videos/${v.id}/approve`, "Approve")}<a href="/videos/${v.id}">Watch first</a>`);
+    review += card(`<h3><a href="/videos/${v.id}">${esc(videoTitle(v))}</a></h3><small>Explainer, waiting for your approval</small><div class="row"><a class="btn main" href="/videos/${v.id}">Watch first</a>${button(`/videos/${v.id}/approve`, "Approve")}</div>`);
   }
-  for (const c of replies.results as any[]) {
-    const label =
-      c.reply_status === "drafted"
-        ? "reply waiting for you"
-        : c.reply_status === "posting"
-          ? "reply stuck while posting (check YouTube before trying again)"
-          : "reply could not be posted";
-    body += card(
-      `<a href="/comments">${esc(c.author)}</a>: ${esc(c.text)}<br><small>${esc(label)}</small><br>${esc(c.reply || c.draft)}`,
-    );
+  const all = replies.results as any[];
+  for (const c of all.slice(0, 5)) {
+    const drafted = c.reply_status === "drafted";
+    const inner = card(`<small>${drafted ? "Reply waiting for you" : c.reply_status === "posting" ? "Reply stuck while posting. Check YouTube before trying again." : "Reply could not be posted"}</small>
+      <p><b>${esc(c.author)}</b>: ${esc(c.text)}</p><p class="muted">${esc(c.reply || c.draft)}</p><a class="btn" href="/comments">Open replies</a>`);
+    if (drafted) review += inner; else problems += inner;
+  }
+  if (all.length > 5) review += card(`<h3><a href="/comments">${count(all.length - 5, "more reply", "more replies")} to look at</a></h3>`);
+  for (const v of attn.results as unknown as VideoRow[]) {
+    problems += card(`<h3><a href="/videos/${v.id}">${esc(videoTitle(v))}</a></h3><small>Explainer</small> <span class="chip needs_attention">Needs a look</span><ul>${issueList(v.issues)}</ul><a class="btn" href="/videos/${v.id}">Open</a>`);
   }
   for (const r of runs.results as any[]) {
-    body += card(`Job <b>${esc(r.job)}</b> failed${r.last_end ? ` at ${esc(when(r.last_end))}, Dhaka time` : ""}<br><span class="bad">${esc(r.detail)}</span>`);
+    problems += card(`<h3>${esc(JOBS[r.job] ?? r.job)} didn't work</h3><small>${r.last_end ? `${esc(when(r.last_end))}, Dhaka time. ` : ""}It is tried again at its next run.</small><p>${esc(r.detail)}</p>`);
   }
   if (settings.topic_mode === "manual" && (approved.results[0] as { n: number }).n === 0) {
-    body += card(`No topic chosen for this week. <a href="/topics">Pick one</a>.`);
+    problems += card(`<h3>No topic chosen for the next explainer</h3><p class="muted">One is made every Monday from the topics you approve.</p><a class="btn" href="/topics">Pick one</a>`);
   }
-  return body || "<p>Nothing needs you right now.</p>";
+  return { review, problems, toReview: waiting.results.length };
 }
 
 // ---------- Videos ----------
@@ -195,9 +208,9 @@ export async function attentionCards(env: Env): Promise<string> {
 async function videoList(env: Env, msg: string): Promise<Response> {
   const rows = (await env.DB.prepare("SELECT * FROM videos ORDER BY id DESC LIMIT 100").all<VideoRow>()).results;
   const body = rows
-    .map((v) => `<div class="card"><a href="/videos/${v.id}">${esc(videoTitle(v))}</a> <small>${esc(statusWords(v.status))}</small></div>`)
+    .map((v) => `<div class="item"><div class="body"><a class="t" href="/videos/${v.id}">${esc(videoTitle(v))}</a><br><span class="chip ${esc(v.status)}">${esc(statusWords(v.status))}</span></div></div>`)
     .join("");
-  return layout("Videos", body || "<p>No videos yet.</p>", msg);
+  return page("Explainers", "/videos", libraryTabs("/videos") + (body ? `<div class="list">${body}</div>` : `<p class="muted">No explainers yet. <a href="/new?kind=explainer">Create one</a>.</p>`), { msg });
 }
 
 async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
@@ -207,56 +220,57 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
   const script = jsonOr<any>(v.script, {});
   const files = jsonOr<FileEntry[]>(v.files, []);
   const tags = Array.isArray(meta.tags) ? meta.tags.join(", ") : "";
-  let body = `<p>Status: <b>${esc(statusWords(v.status))}</b>${v.note ? `<br>Note: ${esc(v.note)}` : ""}</p>`;
-  if (meta.progress) body += `<p>${v.status === "making" ? "Now" : "Stopped during"}: ${esc(meta.progress)}</p>`;
-  if (v.issues !== "[]") body += `<h2>Issues</h2><ul>${issueList(v.issues)}</ul>`;
-  const notes = [...(Array.isArray(meta.qa) ? meta.qa : []).filter((q: any) => q?.check !== "qa:info"), ...(Array.isArray(meta.degraded) ? meta.degraded : [])];
-  if (notes.length) body += `<h2>Quality notes</h2><ul>${notes.map((q: any) => `<li>${esc(q?.detail)}</li>`).join("")}</ul>`;
-
   let players = "";
   for (const f of files) {
     if (!watchable(f)) continue;
     const link = await signedUrl(env, f.key);
-    if (link) players += `<p>${esc(f.role)}: ${esc(f.file)}<br><video controls preload="metadata" src="${esc(link)}"></video></p>`;
+    if (link) players += `<figure style="margin:0 0 16px"><video controls playsinline preload="metadata" src="${esc(link)}"></video>${files.length > 1 ? `<figcaption><small>${esc(String(f.role).replace(/^./, (c) => c.toUpperCase()))}</small></figcaption>` : ""}</figure>`;
   }
-  body += `<h2>Video</h2>${players || "<p>No stored video files (they are deleted after publishing or rejecting, or storage is not set up).</p>"}`;
-
-  const open = v.status !== "published" && v.status !== "rejected";
-  if (open) {
-    body += `<h2>Title, description, tags</h2><form method="post" action="/videos/${id}/edit">
-<label>Title<input type="text" name="title" value="${esc(meta.title ?? "")}"></label>
-<label>Description<textarea name="description">${esc(meta.description ?? "")}</textarea></label>
-<label>Tags (separated by commas)<input type="text" name="tags" value="${esc(tags)}"></label>
-<button>Save changes</button></form>`;
-  }
-  if (v.status === "awaiting_approval") body += button(`/videos/${id}/approve`, "Approve");
-  if (v.status === "needs_attention" && files.some(watchable)) body += button(`/videos/${id}/approve`, "Approve anyway");
-  if (open) {
-    body += `<form method="post" action="/videos/${id}/reject"><label>Why reject? (required)<input type="text" name="note"></label><button>Reject and delete files</button></form>`;
-  }
+  const open = v.status !== "published" && v.status !== "rejected", making = v.status === "making";
+  const rows = await activityOf(env, `t:${v.topic_id}`), started = String((v as any).created_at);
+  let body = `${players || (making ? "" : `<p class="msg">${open ? "There is no video to play here yet." : "The video files were deleted when this was closed."}</p>`)}<h1>${esc(videoTitle(v))}</h1>
+<p><span class="chip ${esc(v.status)}">${esc(statusWords(v.status))}</span> <small>Explainer</small></p>`;
+  if (v.note) body += `<p>Note: ${esc(v.note)}</p>`;
+  if (making) body += live("where", panel(whereTopic("making", meta.progress), reached(rows, started, topicStop), `<p class="muted">You can close this page. The finished video appears on Home.</p>`));
+  else if (meta.progress) body += `<p>Stopped during: ${esc(meta.progress)}</p>`;
+  if (v.youtube_url) body += `<p>${youtubeId(v.youtube_url) ? `<a class="btn" href="https://youtu.be/${esc(youtubeId(v.youtube_url))}" rel="noreferrer">Open on YouTube</a>` : esc(v.youtube_url)}</p>`;
+  if (v.issues !== "[]") body += `<h2>What needs a look</h2><ul>${issueList(v.issues)}</ul>`;
+  const notes = [...(Array.isArray(meta.qa) ? meta.qa : []).filter((q: any) => q?.check !== "qa:info"), ...(Array.isArray(meta.degraded) ? meta.degraded : [])];
+  if (notes.length) body += `<h2>Quality notes</h2><ul>${notes.map((q: any) => `<li>${esc(q?.detail)}</li>`).join("")}</ul>`;
+  if (v.status === "awaiting_approval") body += `<div class="decide"><div class="row">${button(`/videos/${id}/approve`, "Approve", "go")}<a class="btn" href="#reject">Reject</a></div></div>`;
+  if (v.status === "needs_attention" && files.some(watchable)) body += `<div class="decide"><div class="row">${button(`/videos/${id}/approve`, "Approve anyway", "go")}<a class="btn" href="#reject">Reject</a></div></div>`;
   if (v.status === "approved") {
-    body += `<h2>Ready to upload</h2><p>Copy these into YouTube Studio, upload the files by hand, then paste the link below.</p>
+    body += `<h2>Put it on YouTube</h2><p class="muted">Copy these into YouTube Studio, upload the files by hand, then paste the link below.</p>
 <label>Title<textarea readonly rows="2">${esc(meta.title ?? "")}</textarea></label>
 <label>Description<textarea readonly rows="8">${esc(meta.description ?? "")}</textarea></label>
 <label>Tags<textarea readonly rows="3">${esc(tags)}</textarea></label>
-<form method="post" action="/videos/${id}/publish"><label>YouTube link<input type="text" name="link" placeholder="https://youtu.be/..."></label><button>Mark as published and delete files</button></form>`;
+<form method="post" action="/videos/${id}/publish"><label>YouTube link<input type="text" name="link" placeholder="https://youtu.be/..."></label><button class="main">Mark as published and delete the stored files</button></form>`;
   }
-  if (v.youtube_url) body += `<p>YouTube link: ${esc(v.youtube_url)}</p>`;
+  if (making || rows.length) body += talk(rows, `/topics/${v.topic_id}/comment`, { hint: "Notes stay with this explainer for everyone who signs in." });
+  if (open && !making) {
+    body += `<details${v.status === "approved" ? "" : " open"}><summary>Title, description and tags</summary><form method="post" action="/videos/${id}/edit">
+<label>Title<input type="text" name="title" value="${esc(meta.title ?? "")}"></label>
+<label>Description<textarea name="description">${esc(meta.description ?? "")}</textarea></label>
+<label>Tags <small>separated by commas</small><input type="text" name="tags" value="${esc(tags)}"></label>
+<button>Save changes</button></form></details>
+<h2 id="reject">Reject it</h2><form method="post" action="/videos/${id}/reject"><label>Why? <small>The writer learns from this.</small><input type="text" name="note" required></label><button class="no">Reject and delete the files</button></form>`;
+  }
 
   const sections: any[] = Array.isArray(script.sections) ? script.sections : [];
   if (sections.length) {
-    body += "<h2>Script</h2>";
+    body += "<details><summary>Script and sources</summary>";
     sections.forEach((s, i) => {
-      body += `<div class="card"><b>Section ${i + 1}</b><p>${esc(s?.narration)}</p>`;
+      body += `<div class="card"><b>Part ${i + 1}</b><p>${esc(s?.narration)}</p>`;
       const claims: any[] = Array.isArray(s?.claims) ? s.claims : [];
       if (claims.length) {
         body += "<ul>" + claims.map((c) => `<li>${esc(c?.text)}<br><small>${esc(c?.source_url)}<br>&ldquo;${esc(c?.quote)}&rdquo;</small></li>`).join("") + "</ul>";
       }
       body += "</div>";
     });
+    body += "</details>";
   }
-  body += `<p class="muted">AI calls: ${esc(v.ai_calls)}, minutes: ${esc(v.minutes)}</p>`;
-  return layout(videoTitle(v), body, msg);
+  if (!making) body += `<p><small>Took ${esc(Math.round(Number(v.minutes) || 0))} minutes and ${esc(v.ai_calls)} AI requests.</small></p>`;
+  return page(videoTitle(v), "/videos", body, { msg, poll: making ? 10 : undefined, heading: false, back: ["/videos", "Explainers"] });
 }
 
 async function deleteVideoFiles(env: Env, v: VideoRow): Promise<number> {
@@ -340,20 +354,19 @@ async function topicsPage(env: Env, msg: string): Promise<Response> {
       .bind(settings.active_profile)
       .all<any>()
   ).results;
-  let body = `<p class="muted">Profile: ${esc(settings.active_profile)}</p>`;
+  const cap = (x: unknown) => esc(String(x).replace(/^./, (c) => c.toUpperCase()));
+  let body = `<p class="lead">What the ${esc(settings.active_profile)} channel explains next. The top approved topic is made every Monday, or straight away if you ask.</p>
+<form method="post" action="/topics/add" class="card"><label style="margin-top:0">Add your own<input type="text" name="title" required placeholder="A topic or a question"></label>
+<details><summary>Details or source links</summary><textarea name="detail" aria-label="Details or source links"></textarea></details><button class="main">Add topic</button></form>`;
   for (const t of failedTopics) {
-    body += `<div class="card"><b>${esc(t.title)}</b> <small class="bad">failed</small>
-${button(`/topics/${t.id}/approve`, "Try again")}</div>`;
+    body += `<div class="card"><h3>${esc(t.title)}</h3><span class="chip failed">Didn't work</span><div class="row">${button(`/topics/${t.id}/approve`, "Try again")}</div></div>`;
   }
-  for (const t of rows) {
-    body += `<div class="card"><b>${esc(t.title)}</b> <small>${esc(t.status)}, ${esc(t.source)}, score ${esc(Number(t.score).toFixed(2))}${t.priority ? `, priority ${esc(t.priority)}` : ""}</small>
-<p>${esc(t.detail)}</p>${button(`/topics/${t.id}/approve`, "Approve")}${button(`/topics/${t.id}/reject`, "Reject")}${button(`/topics/${t.id}/next`, "Make next")}${button(`/topics/${t.id}/now`, "Make now")}</div>`;
-  }
-  body += `<h2>Add a topic</h2><form method="post" action="/topics/add">
-<label>Title<input type="text" name="title"></label>
-<label>Details or source links (optional)<textarea name="detail"></textarea></label>
-<button>Add topic</button></form>`;
-  return layout("Topics", body, msg);
+  const lined = rows.filter((t) => t.status === "approved"), fresh = rows.filter((t) => t.status !== "approved");
+  const card = (t: any) => `<div class="card"><h3><a href="/topics/${t.id}">${esc(t.title)}</a></h3><small>${({ manual: "Added by hand", trend: "Trending", comment: "Asked in a comment" } as Record<string, string>)[t.source] ?? cap(t.source)}</small>${t.detail ? `<p>${esc(t.detail)}</p>` : ""}
+<div class="row">${t.status === "approved" ? button(`/topics/${t.id}/now`, "Make now", "main") + button(`/topics/${t.id}/next`, "Make next") : button(`/topics/${t.id}/approve`, "Approve", "main") + button(`/topics/${t.id}/now`, "Make now")}${button(`/topics/${t.id}/reject`, "Remove", "quiet")}</div></div>`;
+  body += `<h2>Lined up</h2>${lined.length ? `<div class="grid">${lined.map(card).join("")}</div>` : `<p class="muted">None yet. Approve a suggestion or add your own.</p>`}
+<h2>Suggestions</h2>${fresh.length ? `<div class="grid">${fresh.map(card).join("")}</div>` : `<p class="muted">New suggestions arrive with the daily run.</p>`}`;
+  return page("Explainer topics", "/topics", body, { msg });
 }
 
 async function topicAdd(env: Env, f: FormData): Promise<Response> {
@@ -390,10 +403,11 @@ async function topicAction(env: Env, id: number, action: string, f: FormData): P
     .bind(id)
     .run();
   await decide(env, "topic", ref, "approve", t.title, "", action === "now" ? "make now" : "make next");
+  await noteStatement(env, `t:${id}`, "step", action === "now" ? "Asked to make this one now." : "Moved to the front of the line.").run();
   if (action === "next") return redirect("/topics", "This topic will be made next.");
   const settings = await getSettings(env);
   const result = await dispatch(env, settings.github_ref, id);
-  return redirect("/topics", result.message);
+  return redirect(`/topics/${id}`, result.message);
 }
 
 // ---------- Comments ----------
@@ -407,15 +421,15 @@ async function commentsPage(env: Env, msg: string): Promise<Response> {
     const q = encodeURIComponent(c.id);
     if (c.reply_status !== "drafted") {
       const stuck = c.reply_status === "posting";
-      body += `<div class="card"><b>${esc(c.author)}</b> <small class="bad">${stuck ? "stuck while posting (check YouTube first)" : "could not be posted"}</small><p>${esc(c.text)}</p>
-<p>${esc(c.reply || c.draft)}</p>${stuck ? "" : button(`/comments/${q}/approve`, "Approve again")}${button(`/comments/${q}/reject`, "Dismiss")}</div>`;
+      body += `<div class="card"><b>${esc(c.author)}</b> <span class="chip failed">${stuck ? "Stuck while posting, check YouTube first" : "Could not be posted"}</span><p>${esc(c.text)}</p>
+<p class="muted">${esc(c.reply || c.draft)}</p><div class="row">${stuck ? "" : button(`/comments/${q}/approve`, "Approve again")}${button(`/comments/${q}/reject`, "Dismiss", "quiet")}</div></div>`;
       continue;
     }
-    body += `<div class="card"><b>${esc(c.author)}</b> <small>${esc(c.category)}</small><p>${esc(c.text)}</p>
-<form method="post" action="/comments/${q}/edit"><label>Reply<textarea name="reply">${esc(c.reply || c.draft)}</textarea></label><button>Save edit</button></form>
-${button(`/comments/${q}/approve`, "Approve")}${button(`/comments/${q}/reject`, "Reject")}</div>`;
+    body += `<div class="card"><b>${esc(c.author)}</b><p>${esc(c.text)}</p>
+<form method="post" action="/comments/${q}/edit"><label>Reply<textarea name="reply" rows="3">${esc(c.reply || c.draft)}</textarea></label><button>Save edit</button></form>
+<div class="row">${button(`/comments/${q}/approve`, "Approve", "go")}${button(`/comments/${q}/reject`, "Reject", "no")}</div></div>`;
   }
-  return layout("Comments", body || "<p>No replies waiting.</p>", msg);
+  return page("YouTube replies", "/comments", `<p class="lead">Answers drafted for comments on your explainers. Approved ones are posted at the next daily run. If you change the words, save before you approve.</p>${body ? `<div class="grid">${body}</div>` : `<p class="muted">No replies waiting.</p>`}`, { msg });
 }
 
 async function commentAction(env: Env, id: string, action: string, f: FormData): Promise<Response> {
@@ -442,24 +456,45 @@ async function commentAction(env: Env, id: string, action: string, f: FormData):
 
 // ---------- Settings ----------
 
-const sel = (name: string, options: string[], current: string): string =>
-  `<select name="${esc(name)}">${options.map((o) => `<option value="${esc(o)}"${o === current ? " selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+const sel = (name: string, options: [string, string][], current: string): string =>
+  `<select name="${esc(name)}">${options.map(([o, l]) => `<option value="${esc(o)}"${o === current ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+
+/** What the dashboard is connected to. Only whether each value is there is shown, never the value. */
+async function connections(env: Env): Promise<string> {
+  const [shows, st] = await env.DB.batch([
+    env.DB.prepare("SELECT slug, name, yt_channel, yt_problem FROM shows WHERE kind = 'series' AND status = 'ready' ORDER BY name"),
+    env.DB.prepare("SELECT seen_at FROM engine_status WHERE id = 1"),
+  ]);
+  const seen = (st.results[0] as { seen_at: string } | undefined)?.seen_at;
+  const line = (ok: boolean, name: string, text: string) => `<div class="item"><div class="body"><b>${esc(name)}</b><br><small>${esc(text)}</small></div><span class="chip ${ok ? "approved" : ""}">${ok ? "Connected" : "Not yet"}</span></div>`;
+  const start = Boolean(env.GITHUB_TOKEN && env.GITHUB_REPO), store = Boolean(env.S3_ENDPOINT && env.S3_BUCKET && env.S3_REGION && env.S3_ACCESS_KEY_ID && env.S3_SECRET_ACCESS_KEY);
+  return `<h2>Connections</h2><div class="list">
+    ${line(start, "Instant start", start ? "Create starts the cloud straight away." : "Your requests wait for the cloud's own check, every few hours. It needs a GitHub key from the repository's owner.")}
+    ${line(store, "Video storage", store ? "Finished videos play here." : "Finished videos can't play here until the storage details are added.")}
+    ${(shows.results as any[]).map((s) => line(Boolean(s.yt_channel) && !s.yt_problem, `YouTube: ${s.name}`, s.yt_problem || s.yt_channel || "Approved videos wait on the schedule until a channel is connected.")).join("")}</div>
+    <p><a class="btn" href="/channels">YouTube channels</a></p>
+    <p><small>${seen ? `The cloud last reported ${esc(when(seen))}, Dhaka time.` : "The cloud has not reported yet."}</small></p>`;
+}
 
 async function settingsPage(env: Env, msg: string): Promise<Response> {
   const s = await getSettings(env);
   const p = s.active_profile;
-  const body = `<form method="post" action="/settings">
-<label>Active niche profile${sel("active_profile", PROFILES, p)}</label>
+  const ask: [string, string][] = [["on", "Yes, ask me"], ["off", "No, go ahead"]];
+  const body = `${await connections(env)}
+<p>Posting times, look and channel name are set on each <a href="/projects">show's page</a>.</p>
+<h2>Explainers</h2><form method="post" action="/settings">
+<label>Subject${sel("active_profile", PROFILES.map((x) => [x, x.replace(/^./, (c) => c.toUpperCase())]), p)}</label>
 <input type="hidden" name="keywords_for" value="${esc(p)}">
-<label>Trend keywords for ${esc(p)} (separated by commas; empty means no filter)<textarea name="keywords">${esc(s[`keywords:${p}`])}</textarea></label>
-<label>Who picks topics (manual: you; auto: the system)${sel("topic_mode", ["manual", "auto"], s.topic_mode)}</label>
-<label>Ask me before a video is ready${sel("video_approval", ["on", "off"], s.video_approval)}</label>
-<label>Ask me before replies are posted${sel("reply_approval", ["on", "off"], s.reply_approval)}</label>
-<label>Most replies posted per day<input type="number" name="reply_daily_cap" min="0" max="1000" value="${esc(s.reply_daily_cap)}"></label>
-<label>What the system has learned from your decisions<textarea name="learned_notes" rows="8">${esc(s.learned_notes)}</textarea></label>
-<label>GitHub branch for runs<input type="text" name="github_ref" value="${esc(s.github_ref)}"></label>
-<button>Save settings</button></form>`;
-  return layout("Settings", body, msg);
+<label>Words to look for in trends <small>separated by commas; empty means everything</small><textarea name="keywords" rows="2">${esc(s[`keywords:${p}`])}</textarea></label>
+<label>Who picks the topics?${sel("topic_mode", [["manual", "I do"], ["auto", "Pick for me"]], s.topic_mode)}</label>
+<label>Ask me before a video is ready to upload?${sel("video_approval", ask, s.video_approval)}</label>
+<label>Ask me before a reply is posted?${sel("reply_approval", ask, s.reply_approval)}</label>
+<label>Most replies posted in a day<input type="number" name="reply_daily_cap" min="0" max="1000" value="${esc(s.reply_daily_cap)}"></label>
+<details><summary>Advanced</summary>
+<label>What the writer has learned from your decisions<textarea name="learned_notes" rows="8">${esc(s.learned_notes)}</textarea></label>
+<label>Code version the explainer jobs run <small>a GitHub branch; leave it unless asked</small><input type="text" name="github_ref" value="${esc(s.github_ref)}"></label></details>
+<button class="big">Save settings</button></form>`;
+  return page("Settings", "/settings", body, { msg });
 }
 
 async function settingsSave(env: Env, f: FormData): Promise<Response> {

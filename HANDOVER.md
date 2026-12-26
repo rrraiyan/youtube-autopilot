@@ -17,8 +17,8 @@ Steps in "Next steps" are tagged so nobody waits on the wrong person:
 
 ## Start here (next cloud chat)
 
-Updated 24 December 2026. When the owner says "continue", do this:
-1. **Start from `main`.** It holds the explainer engine and the dashboard. `feat/engine-refine` and the other branches named further down are history. The shows engine is not in `main` yet: check the open pull requests (8 is the PC version, 10 holds all of 8 plus the cloud job).
+Updated 26 December 2026. When the owner says "continue", do this:
+1. **Start from `main`.** It holds the explainer engine, the dashboard and, since 24 December, the shows engine with its cloud job (pull requests 8 and 10). `feat/engine-refine` and the other branches named further down are history. The redesigned dashboard is on `claude/project-thread-mcmtyi` and not in `main`: deploying the dashboard from `main` would bring the old design back.
 2. **Read `docs/2026-12-23-handover-for-raiyan.md`** for the dashboard and shows, and `README.md` for keys and how to run.
 3. Install with `uv sync --extra voice`. Check the picture model with `uv run --no-sync python -c "from autopilot import relevance as r; print(r.status())"`: it should print `{'available': True}`.
 4. Videos are made by GitHub Actions ("Engine make video" from the dashboard, "Make video" by hand). Modal, started from Raiyan's PC, was the earlier route.

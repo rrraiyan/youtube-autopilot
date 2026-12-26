@@ -10,7 +10,7 @@ For explainer videos it never uploads anything: you watch the video and upload i
 
 This part explains Prangon's work in plain words. The short version: the project started as an explainer-video maker. It can now also make **drama and comedy series with a fixed cast**, and a **private web dashboard** runs it all from a phone.
 
-Status on 23 December 2026: the newest parts arrive in two pull requests, the [dashboard (#7)](https://github.com/rrraiyan/youtube-autopilot/pull/7) first, then the [shows engine (#8)](https://github.com/rrraiyan/youtube-autopilot/pull/8).
+Status on 26 December 2026: the [dashboard (#7)](https://github.com/rrraiyan/youtube-autopilot/pull/7), the [shows engine (#8)](https://github.com/rrraiyan/youtube-autopilot/pull/8) and [its cloud job (#10)](https://github.com/rrraiyan/youtube-autopilot/pull/10) are all in `main`.
 
 ### How the pieces fit
 

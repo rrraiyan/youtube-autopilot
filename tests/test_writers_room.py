@@ -224,3 +224,14 @@ def test_a_viewer_who_does_not_retell_is_asked_again():
     llm = FakeLLM([verdict(9, retell=""), verdict(9)] + [verdict(9)] * (len(wr.JUDGES) - 1))
     wr.judge(llm, "B", SAMPLE, SHOW)
     assert "retell is missing" in llm.prompts[1]
+
+
+def test_a_saved_script_is_made_as_it_is_when_its_title_is_the_idea(tmp_path, monkeypatch):
+    from unicodedata import normalize
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    monkeypatch.setattr(wr, "ask_json", lambda *a, **k: pytest.fail("no model may be asked"))
+    idea = " " + normalize("NFD", SAMPLE["title"]) + "\n"
+    assert wr.main(["write", "--bible", str(BIBLE), "--brief", idea, "--out", str(tmp_path), "--name", "script"]) == 0
+    assert json.loads((tmp_path / "script.json").read_text(encoding="utf-8")) == SAMPLE
+    assert "not asked" in (tmp_path / "script.md").read_text(encoding="utf-8")
+    assert wr.saved_script(BIBLE.parent, SAMPLE["title"] + " again") is None and wr.saved_script(BIBLE.parent, "") is None

@@ -563,13 +563,25 @@ def report(history: list[Round], writer_name: str) -> str:
            "| Round | " + " | ".join(final.verdicts) + " | Average |", "|---" * (len(final.verdicts) + 2) + "|"]
     for i, r in enumerate(history, 1):
         out.append(f"| {i} | " + " | ".join(f"{v['score']} {v['verdict']}" for v in r.verdicts.values()) + f" | {r.average():.1f} |")
-    out += ["", f"**Panel result:** {'passed' if passed(final.verdicts) else 'not passed yet'}. "
+    out += ["", f"**Panel result:** {'not asked, this is a saved script' if not final.verdicts else 'passed' if passed(final.verdicts) else 'not passed yet'}. "
             f"**Owner sign-off needed:** {'yes' if signoff else 'no'}. Words: {words(ep)}.", "", "## Script", "", "```", numbered(ep), "```",
             "", "## Final panel notes", "", notes_text(final.verdicts)]
     for name, v in final.verdicts.items():
         if v.get("best"):
             out.append(f"\nBest moment ({name}): {v['best']}")
     return "\n".join(out) + "\n"
+
+
+def saved_script(show_dir: Path, brief: str) -> dict | None:
+    """The show's own finished script whose title is the whole idea, so that one already agreed on can be made from the
+    dashboard's New page as it is, instead of being written again."""
+    from unicodedata import normalize
+    same = lambda text: normalize("NFC", str(text)).strip().lower()  # noqa: E731  (keyboards spell Bangla vowels in two ways)
+    for f in sorted((show_dir / "episodes").glob("*.json")):
+        ep = json.loads(f.read_text(encoding="utf-8"))
+        if same(brief) and same(ep.get("title", "")) == same(brief):
+            return ep
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -600,7 +612,13 @@ def main(argv: list[str] | None = None) -> int:
     from autopilot.shows.show import load as load_show
     show = load_show(a.bible)
     profile = {**profile_for(show), "able": can_show(a.bible.parent, show.art)}
-    if a.mode == "write":
+    saved = saved_script(a.bible.parent, a.brief) if a.mode == "write" else None
+    if saved and (problems := not_shown(saved, profile["able"])):
+        print("the saved script cannot be shown:\n- " + "\n- ".join(problems))
+        return 1
+    if saved:
+        history = [Round(saved)]
+    elif a.mode == "write":
         history = run_room(writer, judges, bible, a.brief, a.rounds, profile)
     else:
         ep = json.loads(a.script.read_text(encoding="utf-8"))

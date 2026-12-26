@@ -18,13 +18,13 @@ Steps in "Next steps" are tagged so nobody waits on the wrong person:
 ## Start here (next cloud chat)
 
 Updated 26 December 2026. When the owner says "continue", do this:
-1. **Start from `main`.** It holds the explainer engine, the dashboard and, since 24 December, the shows engine with its cloud job (pull requests 8 and 10). `feat/engine-refine` and the other branches named further down are history. The redesigned dashboard is on `claude/project-thread-mcmtyi` and not in `main`: deploying the dashboard from `main` would bring the old design back.
+1. **Start from `main`.** It holds the explainer engine, the dashboard and, since 24 December, the shows engine with its cloud job (pull requests 8 and 10). `feat/engine-refine` and the other branches named further down are history. The redesigned dashboard is in `main` too, since 26 December (pull request 12).
 2. **Read `docs/2026-12-23-handover-for-raiyan.md`** for the dashboard and shows, and `README.md` for keys and how to run.
 3. Install with `uv sync --extra voice`. Check the picture model with `uv run --no-sync python -c "from autopilot import relevance as r; print(r.status())"`: it should print `{'available': True}`.
 4. Videos are made by GitHub Actions ("Engine make video" from the dashboard, "Make video" by hand). Modal, started from Raiyan's PC, was the earlier route.
 5. Then follow "Next steps" below, and check each against the code first: several are done.
 
-**Explainers, 24 December.** All five test runs of December stopped at the same rule, too many repeated or stand-in pictures (18 to 82, the limit is 5, counted over the long video and its reels together). Causes fixed since: the picture judge ran out of free allowance with no spare, and searches for named things gave up too early. **Not yet proven by a new test video.**
+**Explainers, 24 December.** All five test runs of December stopped at the same rule, too many repeated or stand-in pictures (18 to 82, the limit is 5, counted over the long video and its reels together). Causes fixed since: the picture judge ran out of free allowance with no spare, and searches for named things gave up too early. The first test video with the fixes (26 December) had 8: 2 in the long video, 6 in the reels, so the reel pictures are the next thing to improve.
 
 Rules for every cloud chat:
 - The chat runs on a cloud machine, so the owner can close the laptop and follow along on the phone. Once Modal is reachable from the chat (see step 3), launch Modal runs with `modal run --detach`, fetch outputs from the volume with `modal volume get`, and look at an ffmpeg frame contact sheet before reporting.

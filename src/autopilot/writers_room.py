@@ -302,6 +302,20 @@ def only_these(able: dict) -> str:
     return "\n\nHard limits for this episode, whatever the bible lists:\n" + "\n".join(out) if out else ""
 
 
+def examples(show_dir: Path) -> str:
+    """The show's episodes the owner marked "approved": true, newest two, as the standard for new ones."""
+    eps = [json.loads(f.read_text(encoding="utf-8")) for f in sorted((show_dir / "episodes").glob("*.json"))]
+    return "\n\n".join([numbered(ep) for ep in eps if ep.get("approved") is True][-2:])
+
+
+EXAMPLE = """
+
+APPROVED BY THE OWNER, the standard for this show. Match how clear it is, how people speak to each other, how short the
+lines are and how the ending grows out of the start. Never reuse its situation, its objects, its jokes or its turns:
+
+{example}"""
+
+
 def in_room(ep: dict, key=lambda who: str(who).split()[0].lower()):
     """(line, who is in the room while it is spoken, who is there after it) for every line of a script with staging."""
     for sc in ep.get("scenes", []):
@@ -491,11 +505,14 @@ def _judge_check(v) -> list[str]:
 
 def judge(llm, bible: str, ep: dict, profile: dict | None = None) -> dict[str, dict]:
     verdicts = {}
+    example = (profile or {}).get("example")
     for name, brief in (profile or {}).get("judges", JUDGES).items():
         if name == "viewer":  # sees no bible and no logline
             verdicts[name] = ask_json(llm, brief + BLIND_TAIL.format(script=numbered(ep, blind=True)),
                                       lambda v: _judge_check(v) or ([] if str(v.get("retell") or "").strip() else ["retell is missing"]))
             continue
+        if example and name in ("humour", "bangla_ear"):
+            brief += EXAMPLE.format(example=example) + "\n\nThat episode scores 8. Mark down one that copies it.\n"
         if name == "hook_plot" and "viewer" in verdicts:
             brief += RETOLD.format(retell=verdicts["viewer"]["retell"])
         extra = ', "needs_owner_signoff": <true or false>, "reasons": ["<...>"]' if name == "safety" else ""
@@ -538,7 +555,7 @@ def run_room(writer, judges, bible: str, brief: str, rounds: int = 3, profile: d
     check = lambda ep: validate(ep, names, prof)  # noqa: E731
     least, most = prof.get("words", (MIN_WORDS, MAX_WORDS))
     fill = dict(bible=bible, min_w=least, max_w=most)
-    limits = STAGE_RULES + only_these(prof.get("able", {}))
+    limits = STAGE_RULES + only_these(prof.get("able", {})) + (EXAMPLE.format(example=prof["example"]) if prof.get("example") else "")
     ep = ask_json(writer, prof["writer"].format(brief=brief, schema=prof["schema"], expressions=prof["expressions"], poses=POSES,
                                                 camera=CAMERA, **fill, **prof["fill"]) + limits, check)
     history = []
@@ -555,8 +572,13 @@ def run_room(writer, judges, bible: str, brief: str, rounds: int = 3, profile: d
     return history
 
 
+def best(history: list[Round]) -> Round:
+    """The round to make: one the panel passed, else the one with the fewest weak spots. A rewrite can be worse."""
+    return max(history, key=lambda r: (passed(r.verdicts), sum(v["score"] >= PASS_SCORE for v in r.verdicts.values()), r.average()))
+
+
 def report(history: list[Round], writer_name: str) -> str:
-    final = history[-1]
+    final = best(history)
     ep = final.script
     signoff = needs_signoff(ep, final.verdicts)
     out = [f"# {ep.get('title')} ({writer_name})", "", f"_{ep.get('logline')}_", "",
@@ -611,7 +633,7 @@ def main(argv: list[str] | None = None) -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     from autopilot.shows.show import load as load_show
     show = load_show(a.bible)
-    profile = {**profile_for(show), "able": can_show(a.bible.parent, show.art)}
+    profile = {**profile_for(show), "able": can_show(a.bible.parent, show.art), "example": examples(a.bible.parent)}
     saved = saved_script(a.bible.parent, a.brief) if a.mode == "write" else None
     if saved and (problems := not_shown(saved, profile["able"])):
         print("the saved script cannot be shown:\n- " + "\n- ".join(problems))
@@ -628,10 +650,10 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         history = [Round(ep, judge(judges, bible, ep, profile))]
     stem = a.out / a.name
-    stem.with_suffix(".json").write_text(json.dumps(history[-1].script, ensure_ascii=False, indent=1), encoding="utf-8")
+    stem.with_suffix(".json").write_text(json.dumps(best(history).script, ensure_ascii=False, indent=1), encoding="utf-8")
     (a.out / f"{a.name}-panel.json").write_text(json.dumps([r.verdicts for r in history], ensure_ascii=False, indent=1), encoding="utf-8")
     stem.with_suffix(".md").write_text(report(history, a.name), encoding="utf-8")
-    print(f"{a.name}: {len(history)} round(s), average {history[-1].average():.1f}, passed={passed(history[-1].verdicts)}, "
+    print(f"{a.name}: {len(history)} round(s), average {best(history).average():.1f}, passed={passed(best(history).verdicts)}, "
           f"Gemini calls {writer.calls + judges.calls}")
     return 0
 

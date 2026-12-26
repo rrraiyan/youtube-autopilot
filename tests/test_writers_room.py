@@ -235,3 +235,20 @@ def test_a_saved_script_is_made_as_it_is_when_its_title_is_the_idea(tmp_path, mo
     assert json.loads((tmp_path / "script.json").read_text(encoding="utf-8")) == SAMPLE
     assert "not asked" in (tmp_path / "script.md").read_text(encoding="utf-8")
     assert wr.saved_script(BIBLE.parent, SAMPLE["title"] + " again") is None and wr.saved_script(BIBLE.parent, "") is None
+
+
+def test_the_approved_episode_is_the_standard_for_writer_and_ear_but_not_for_the_first_time_viewer():
+    example = wr.examples(BIBLE.parent)
+    assert SAMPLE["title"] in example and example.count("TITLE:") == 1  # ep01 is not marked approved
+    writer, judges = FakeLLM([episode()]), FakeLLM([verdict(9)] * len(wr.JUDGES))
+    wr.judge(judges, "B", episode(), {**COMEDY, "example": example})
+    seen = {name: SAMPLE["title"] in p for name, p in zip(wr.JUDGES, judges.prompts)}
+    assert seen["humour"] and seen["bangla_ear"] and not seen["viewer"]
+    wr.run_room(writer, FakeLLM([verdict(9)] * len(wr.JUDGES)), BIBLE.read_text(encoding="utf-8"), "an idea", profile={**COMEDY, "example": example})
+    assert SAMPLE["title"] in writer.prompts[0] and "Never reuse its situation" in writer.prompts[0]
+
+
+def test_a_worse_rewrite_does_not_replace_a_better_draft():
+    good, bad = wr.Round({"title": "first"}, {"a": verdict(9), "b": verdict(7, "fix")}), wr.Round({"title": "second"}, {"a": verdict(7, "fix"), "b": verdict(7, "fix")})
+    assert wr.best([good, bad]) is good and wr.best([bad, good]) is good
+    assert wr.report([good, bad], "x").startswith("# first")

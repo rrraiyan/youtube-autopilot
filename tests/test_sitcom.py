@@ -246,3 +246,12 @@ def test_speak_lines_keeps_directions_out_of_the_spoken_text(tmp_path, monkeypat
     assert [c["text"] for c in content] == ["এক", "<long pause>", "দুই"]
     assert content[0]["annotations"][0]["style"] == "smug; cheeky sister; in this episode: cashes in"
     assert sent["url"].endswith("/interactions")
+
+
+def test_a_script_without_staging_can_be_drawn_for_the_bangla_comedy():
+    """Scripts from the dashboard have no hand-written staging, and may call Ammu by her name."""
+    from autopilot.shows.paint import auto_staging
+    show = Path("series/bangla-comedy")
+    cast = json.loads((show / "cast.json").read_text(encoding="utf-8"))
+    ep = {"scenes": [{"place": "bedroom", "lines": [{"who": "Tahsin"}, {"who": "Shahana"}, {"who": "Mahmud sir"}]}]}
+    assert auto_staging(ep, show / "places", cast)["scenes"][0]["start"] == ["tahsin", "ammu", "mahmud"]

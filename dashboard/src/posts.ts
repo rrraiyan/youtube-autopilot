@@ -1,23 +1,21 @@
-// Posting to YouTube: approving puts a video in its project's next free slot, /calendar shows the plan, and the PC
-// uploads each one ahead of time as private with a go-live time, so YouTube publishes it even if the PC is off by then.
-// The Google sign-in lives only on the PC; nothing secret is stored here.
+// Posting to YouTube: approving puts a video in its project's next free slot, /calendar shows the plan, and the engine
+// uploads each one ahead of time as private with a go-live time, so YouTube publishes it even if the engine is not running then.
+// The Google sign-in stays with the engine; nothing secret is stored here.
 import { requireEngine } from "./auth";
 import { Env, now } from "./db";
-import { esc } from "./pages";
 import { parseSlots, Slot } from "./shows";
-import { CSP, FOOT, masthead, THEME_CSS } from "./theme";
+import { by as nameOf, esc, form, page, redirect } from "./ui";
 
 const DHAKA = 6 * 3600_000; // no summer time in Bangladesh
 const DAY = 86_400_000;
-const LEAD = 30 * 60_000; // the PC needs time to upload before a slot
+const LEAD = 30 * 60_000; // the engine needs time to upload before a slot
 const AHEAD = DAY; // uploaded at most this long before going live, so there is time to change your mind
 const STALE = 2 * 3600_000;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,60}$/;
 const WEEK = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
-const redirect = (path: string, msg: string) => new Response(null, { status: 303, headers: { location: `${path}?msg=${encodeURIComponent(msg)}`, "cache-control": "no-store" } });
 
-export interface PostRow { id: number; show: string; episode: string; n: number; type: string; slot_at: string; status: string; youtube_id: string; error: string; views: number | null; likes: number | null; comments: number | null; minutes: number | null; avg_pct: number | null; subs: number | null; title?: string; updated_at: string }
+export interface PostRow { id: number; show: string; episode: string; n: number; type: string; slot_at: string; status: string; youtube_id: string; error: string; views: number | null; likes: number | null; comments: number | null; minutes: number | null; avg_pct: number | null; subs: number | null; show_name?: string; title?: string; updated_at: string }
 
 /** Is this slot on that weekday (0 = Sunday, Dhaka)? */
 export const runsOn = (s: Slot, day: number) =>
@@ -71,7 +69,7 @@ export async function unschedule(env: Env, episode: string, n: number): Promise<
   return !(await env.DB.prepare("SELECT 1 FROM posts WHERE episode = ? AND n = ?").bind(episode, n).first());
 }
 
-export const slotNote = (at: string | null) => (at ? ` Goes live ${when(at)}.` : " No posting slot is set for it: add one in the project's settings.");
+export const slotNote = (at: string | null) => (at ? ` Its posting time is ${when(at)}.` : " No posting slot is set for it: add one in the project's settings.");
 export const ON_YOUTUBE = " It is already on YouTube: remove it in YouTube Studio.";
 
 // ---------- engine side ----------
@@ -90,13 +88,13 @@ export async function handlePostsApi(request: Request, env: Env): Promise<Respon
   const t = now();
   if (url.pathname === "/api/posts") {
     if (request.method !== "GET") return json({ error: "not found" }, 404);
-    // only projects whose channel is connected on the PC are asked for, so nothing moves for the others
+    // only projects whose channel is connected in the engine are asked for, so nothing moves for the others
     const shows = (url.searchParams.get("shows") ?? "").split(",").filter((x) => SLUG.test(x)).slice(0, 50);
     const due = [], live = [];
     for (const show of shows) {
       await env.DB.prepare("UPDATE posts SET status = 'failed', error = 'The upload was cut off. Check YouTube Studio before trying again.', updated_at = ? WHERE show = ? AND status = 'uploading' AND updated_at < ?")
         .bind(t, show, new Date(Date.now() - STALE).toISOString()).run();
-      // a slot that went by (PC off, channel not connected yet) moves to the next free one, so videos never go out in a burst
+      // a slot that went by (engine not running, channel not connected yet) moves to the next free one, so videos never go out in a burst
       const late = (await env.DB.prepare("SELECT * FROM posts WHERE show = ? AND status = 'scheduled' AND slot_at < ? ORDER BY slot_at").bind(show, t).all<PostRow>()).results;
       for (const p of late) await schedule(env, show, p.episode, p.n);
       due.push(...(await env.DB.prepare(`${TEXTS} WHERE p.show = ? AND p.status = 'scheduled' AND p.slot_at >= ? AND p.slot_at <= ? ORDER BY p.slot_at LIMIT 20`)
@@ -133,31 +131,27 @@ export async function handlePostsApi(request: Request, env: Env): Promise<Respon
 
 // ---------- team side ----------
 
-const page = (title: string, path: string, body: string, msg: string) =>
-  new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${THEME_CSS}</style></head><body>
-${masthead(path)}${msg ? `<p class="msg">${esc(msg)}</p>` : ""}<h1>${esc(title)}</h1>${body}${FOOT}</body></html>`,
-  { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": CSP, "x-content-type-options": "nosniff", "cache-control": "no-store" } });
-
 const kindWord = (p: { n: number }) => (p.n === 0 ? "Full episode" : `Short ${p.n}`);
-const link = (p: PostRow) => (p.youtube_id ? `<a href="https://youtu.be/${esc(p.youtube_id)}" rel="noreferrer">Open on YouTube</a>` : "");
-const NAMED = `SELECT p.*, COALESCE(CASE WHEN p.n = 0 THEN COALESCE(NULLIF(e.post_title,''), e.title) ELSE s.title END, p.episode) AS title
-  FROM posts p LEFT JOIN episodes e ON e.id = p.episode LEFT JOIN shorts s ON s.episode = p.episode AND s.n = p.n AND p.n > 0`;
+const link = (p: PostRow) => (p.youtube_id ? `<a href="https://youtu.be/${esc(p.youtube_id)}" rel="noreferrer">Watch on YouTube</a>` : "");
+const NAMED = `SELECT p.*, COALESCE(CASE WHEN p.n = 0 THEN COALESCE(NULLIF(e.post_title,''), e.title) ELSE s.title END, p.episode) AS title,
+  (SELECT name FROM shows w WHERE w.slug = p.show) AS show_name FROM posts p LEFT JOIN episodes e ON e.id = p.episode LEFT JOIN shorts s ON s.episode = p.episode AND s.n = p.n AND p.n > 0`;
 
-export function postCard(p: PostRow, buttons = true): string {
+/** One post as a row: time, title, state and what can still be changed. `day` adds the date. */
+export function postCard(p: PostRow, buttons = true, day = false): string {
   const live = p.status === "uploaded" && p.slot_at <= now();
   const word = live ? "Posted" : { scheduled: "Scheduled", uploading: "Uploading", uploaded: "On YouTube, waiting", failed: "Failed" }[p.status] ?? p.status;
-  const b = (act: string, label: string) => `<form method="post" action="/calendar/${p.id}/${act}"><button>${label}</button></form>`;
-  const acts = !buttons ? "" : p.status === "scheduled" ? b("later", "Next slot") + b("off", "Take off") : p.status === "failed" ? b("retry", "↻ Try again") + b("off", "Take off") : "";
-  return `<div class="card"><b>${esc(when(p.slot_at).split(", ")[1])}</b> <a href="/episodes/${encodeURIComponent(p.episode)}${p.n ? `#short-${p.n}` : ""}">${esc(p.title ?? p.episode)}</a>
-    <span class="chip ${live ? "approved" : p.status === "failed" ? "failed" : "running"}">${word}</span><br><small class="muted">${esc(p.show)} · ${kindWord(p)}${p.error ? ` · ${esc(p.error)}` : ""}</small> ${link(p)}${acts ? `<div class="row">${acts}</div>` : ""}</div>`;
+  const b = (act: string, label: string) => form(`/calendar/${p.id}/${act}`, label);
+  const acts = !buttons ? "" : p.status === "scheduled" ? b("later", "Next slot") + b("off", "Take off") : p.status === "failed" ? b("retry", "Try again") + b("off", "Take off") : "";
+  const [date, time] = when(p.slot_at).split(", ");
+  return `<div class="item"><span class="when">${day ? `<small>${esc(date)}</small><br>` : ""}${esc(time)}</span><div class="body"><a class="t" href="/episodes/${encodeURIComponent(p.episode)}${p.n ? `#short-${p.n}` : ""}">${esc(p.title ?? p.episode)}</a><br>
+    <small>${esc(p.show_name ?? p.show)} · ${kindWord(p)}</small>${p.error ? `<br><small class="bad">${esc(p.error)}</small>` : ""}<br><span class="chip ${live ? "approved" : p.status === "failed" ? "failed" : p.status === "uploading" ? "running" : ""}">${word}</span> ${link(p)}${acts ? `<div class="row">${acts}</div>` : ""}</div></div>`;
 }
 
-/** Today's posts (Dhaka day) and anything that failed, for the Today page. */
-export async function todayPosts(env: Env): Promise<string> {
+/** Anything that failed, then the next posts, for Home. */
+export async function comingPosts(env: Env): Promise<string> {
   const start = Math.floor((Date.now() + DHAKA) / DAY) * DAY - DHAKA;
-  const rows = (await env.DB.prepare(`${NAMED} WHERE (p.slot_at >= ? AND p.slot_at < ?) OR p.status = 'failed' ORDER BY p.slot_at`)
-    .bind(new Date(start).toISOString(), new Date(start + DAY).toISOString()).all<PostRow>()).results;
-  return rows.map((p) => postCard(p, p.status === "failed")).join("");
+  const rows = (await env.DB.prepare(`${NAMED} WHERE p.slot_at >= ? OR p.status = 'failed' ORDER BY p.status <> 'failed', p.slot_at LIMIT 5`).bind(new Date(start).toISOString()).all<PostRow>()).results;
+  return rows.map((p) => postCard(p, p.status === "failed", true)).join("");
 }
 
 export async function handleCalendar(request: Request, env: Env, who = ""): Promise<Response | null> {
@@ -166,7 +160,7 @@ export async function handleCalendar(request: Request, env: Env, who = ""): Prom
   if (request.method === "GET" && url.pathname === "/calendar") return calendar(env, msg);
   if (request.method === "GET" && url.pathname === "/results") return results(env, msg);
   if (request.method !== "POST") return null;
-  const by = who.startsWith("invite:") ? who.slice(7) : "owner";
+  const by = nameOf(who);
   const log = (ref: string, note: string) => env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('post', ?, 'edit', '', ?, ?, ?)").bind(ref, note, `by ${by}`, now()).run();
   const add = /^\/calendar\/add\/([^/]+)\/(\d{1,2})$/.exec(url.pathname);
   if (add) {
@@ -201,40 +195,46 @@ async function calendar(env: Env, msg: string): Promise<Response> {
       UNION ALL SELECT s.episode, s.n, s.title FROM shorts s WHERE s.status = 'approved' AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.episode = s.episode AND p.n = s.n) LIMIT 60`),
   ]);
   const all = posts.results as unknown as PostRow[];
-  const banners = (shows.results as any[]).map((s) => s.yt_problem
-    ? `<p class="msg">${esc(s.name)}: ${esc(s.yt_problem)}</p>`
-    : s.yt_channel ? "" : `<p class="msg">${esc(s.name)}: YouTube is not connected yet. Approved videos keep their place here, and nothing is uploaded until it is.</p>`).join("");
+  const linkless = (shows.results as any[]).filter((s) => !s.yt_problem && !s.yt_channel).map((s) => s.name);
+  const banners = (shows.results as any[]).filter((s) => s.yt_problem).map((s) => `<p class="msg warn">${esc(s.name)}: ${esc(s.yt_problem)}</p>`).join("")
+    + (linkless.length ? `<p class="msg">YouTube is not connected yet for ${esc(linkless.join(" and "))}. Approved videos keep their place here, and nothing is uploaded until it is.</p>` : "");
   const failed = all.filter((p) => p.status === "failed");
   let days = "";
+  const free: { at: string; show: string; type: string }[] = [];
   for (let d = 0; d < SPAN; d++) {
     const from = start + d * DAY, to = from + DAY;
     const mine = all.filter((p) => p.status !== "failed" && Date.parse(p.slot_at) >= from && Date.parse(p.slot_at) < to);
-    const rows = mine.map((p) => ({ at: p.slot_at, html: postCard(p) }));
+    if (mine.length) days += `<h2>${d === 0 ? "Today" : d === 1 ? "Tomorrow" : esc(dayName(new Date(from + DHAKA)))}</h2><div class="list">${mine.map((p) => postCard(p)).join("")}</div>`;
     for (const s of shows.results as any[]) {
       for (const x of slotTimes(parseSlots(s.slots), Math.max(from, Date.now()), 1)) {
-        if (Date.parse(x.at) < to && !all.some((p) => p.show === s.slug && p.slot_at === x.at))
-          rows.push({ at: x.at, html: `<p class="muted free">${esc(when(x.at).split(", ")[1])} free · ${esc(s.name)} · ${x.type === "short" ? "Short" : x.type === "video" ? "full video" : "anything"}</p>` });
+        if (Date.parse(x.at) < to && !all.some((p) => p.show === s.slug && p.slot_at === x.at)) free.push({ at: x.at, show: s.name, type: x.type });
       }
     }
-    if (rows.length) days += `<h2>${d === 0 ? "Today" : d === 1 ? "Tomorrow" : esc(dayName(new Date(from + DHAKA)))}</h2>${rows.sort((a, b) => a.at.localeCompare(b.at)).map((r) => r.html).join("")}`;
   }
+  const next = free.sort((a, b) => a.at.localeCompare(b.at)).slice(0, 5).map((f) => { const [date, time] = when(f.at).split(", ");
+    return `<div class="item"><span class="when"><small>${esc(date)}</small><br>${esc(time)}</span><div class="body">${f.type === "short" ? "A Short" : f.type === "video" ? "A full video" : "Anything ready"}<br><small>${esc(f.show)}</small></div></div>`; }).join("");
   const later = all.filter((p) => p.status !== "failed" && Date.parse(p.slot_at) >= start + SPAN * DAY);
   const past = all.filter((p) => p.status !== "failed" && Date.parse(p.slot_at) < start).reverse();
-  const waiting = (loose.results as any[]).map((p) => `<div class="card">${esc(p.title || p.episode)} <small class="muted">${kindWord(p)}</small><form method="post" action="/calendar/add/${encodeURIComponent(p.episode)}/${p.n}"><button>Schedule</button></form></div>`).join("");
-  return page("Calendar", "/calendar", `${banners}<p class="muted center">Dhaka time. Each video is uploaded up to a day early as private, and YouTube makes it public at its time. · <a href="/results">Results</a></p>
-    ${failed.length ? `<h2>Failed</h2>${failed.map((p) => postCard(p)).join("")}` : ""}${days || `<p class="muted center">No posting slots yet. Add them in a project's settings.</p>`}
-    ${later.length ? `<h2>Later</h2>${later.map((p) => `<p class="muted">${esc(dayName(new Date(Date.parse(p.slot_at) + DHAKA)))}</p>${postCard(p)}`).join("")}` : ""}
-    ${waiting ? `<h2>Approved, not scheduled</h2>${waiting}` : ""}
-    ${past.length ? `<h2>Last 7 days</h2>${past.map((p) => `<p class="muted">${esc(dayName(new Date(Date.parse(p.slot_at) + DHAKA)))}</p>${postCard(p, false)}`).join("")}` : ""}`, msg);
+  const waiting = (loose.results as any[]).map((p) => `<div class="item"><div class="body"><a class="t" href="/episodes/${encodeURIComponent(p.episode)}">${esc(p.title || p.episode)}</a><br><small>${kindWord(p)}</small></div>${form(`/calendar/add/${encodeURIComponent(p.episode)}/${p.n}`, "Schedule")}</div>`).join("");
+  const box = (rows: string) => `<div class="list">${rows}</div>`;
+  return page("Schedule", "/calendar", `<p class="lead">When each approved video goes public, in Dhaka time. It is uploaded up to a day early as private, so you can still change your mind.</p>${banners}
+    ${failed.length ? `<h2>Needs a hand</h2>${box(failed.map((p) => postCard(p, true, true)).join(""))}` : ""}
+    ${waiting ? `<h2>Approved, not scheduled</h2>${box(waiting)}` : ""}
+    ${days || (next ? `<p class="muted">Nothing is scheduled yet. Approve a video and it takes the next free time below.</p>` : `<p class="muted">No posting times yet. Add them in a show's settings.</p>`)}
+    ${later.length ? `<h2>Later</h2>${box(later.map((p) => postCard(p, true, true)).join(""))}` : ""}
+    ${next ? `<h2>Next free times</h2><div class="list">${next}</div>` : ""}
+    ${past.length ? `<h2>Last 7 days</h2>${box(past.map((p) => postCard(p, false, true)).join(""))}` : ""}`, { msg });
 }
 
 const nice = (n: number | null, d = 0) => (n === null || n === undefined ? "–" : n.toLocaleString("en-GB", { maximumFractionDigits: d }));
 async function results(env: Env, msg: string): Promise<Response> {
   const rows = (await env.DB.prepare(`${NAMED} WHERE p.status = 'uploaded' AND p.slot_at <= ? ORDER BY COALESCE(p.views, -1) DESC LIMIT 200`).bind(now()).all<PostRow>()).results;
   const sum = (k: "views" | "minutes" | "subs") => rows.reduce((a, r) => a + (r[k] ?? 0), 0);
-  const tile = (label: string, v: string) => `<div><small class="muted">${label}</small><br><b>${v}</b></div>`;
-  return page("Results", "/calendar", rows.length ? `<div class="card strip">${tile("VIEWS", nice(sum("views")))}${tile("HOURS WATCHED", nice(sum("minutes") / 60, 1))}${tile("NEW SUBSCRIBERS", nice(sum("subs")))}</div>
-    ${rows.map((p) => `<div class="card"><b>${esc(p.title ?? p.episode)}</b> <small class="muted">${esc(p.show)} · ${kindWord(p)} · ${esc(when(p.slot_at))}</small><br>
-      ${nice(p.views)} views · ${nice(p.avg_pct)}% watched on average · ${nice(p.likes)} likes · ${nice(p.comments)} comments · ${nice(p.subs)} subscribers ${link(p)}</div>`).join("")}
-    <p class="muted center">Updated every 6 hours. YouTube's watch figures run about two days behind.</p>` : `<p class="muted center">Nothing has been posted yet. Views, watch time and subscribers for each video appear here.</p>`, msg);
+  const tile = (label: string, v: string) => `<div><small>${label}</small><br><b>${v}</b></div>`;
+  const most = Math.max(1, ...rows.map((r) => r.views ?? 0));
+  return page("Results", "/results", rows.length ? `<p class="lead">How the posted videos are doing, best first. These numbers also shape the next episode ideas.</p>
+    <div class="card facts">${tile("Views", nice(sum("views")))}${tile("Hours watched", nice(sum("minutes") / 60, 1))}${tile("New subscribers", nice(sum("subs")))}${tile("Videos posted", nice(rows.length))}</div>
+    <h2>Every video</h2><div class="list">${rows.map((p) => `<div class="item"><div class="body"><a class="t" href="/episodes/${encodeURIComponent(p.episode)}${p.n ? `#short-${p.n}` : ""}">${esc(p.title ?? p.episode)}</a><br><small>${esc(p.show_name ?? p.show)} · ${kindWord(p)} · ${esc(when(p.slot_at))}</small>
+      <div class="bar" style="width:${Math.round(((p.views ?? 0) / most) * 100)}%"></div><b>${nice(p.views)} views</b> <small>· ${nice(p.avg_pct)}% watched on average · ${nice(p.likes)} likes · ${nice(p.comments)} comments · ${nice(p.subs)} subscribers</small><br>${link(p)}</div></div>`).join("")}</div>
+    <p class="foot">Updated through the day. YouTube's watch figures run about two days behind.</p>` : `<p class="lead">Views, watch time and new subscribers for every video you post.</p><div class="card"><h3>Nothing has been posted yet</h3><p class="muted">Create a video, approve it, and it goes out at its posting time. Its numbers then appear here.</p><a class="btn main" href="/new">Create a video</a></div>`, { msg });
 }

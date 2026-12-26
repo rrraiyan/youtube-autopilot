@@ -1,8 +1,8 @@
-// Shorts of an episode: the PC sends each one with its texts and a small preview copy; the team watches, edits the
-// texts and approves each. The full-quality file stays on the PC (posting uploads it from there).
-import { requireEngine } from "./auth";
+// Shorts of an episode: the engine sends each one with its texts and a small preview copy; the team watches, edits the
+// texts and approves each. The full-quality file stays with the engine, which posts it.
 import { Env, now } from "./db";
-import { esc } from "./pages";
+import { requireRunner } from "./runners";
+import { by as nameOf, esc, picture } from "./ui";
 import { ON_YOUTUBE, schedule, slotNote, unschedule } from "./posts";
 
 const ID = /^[A-Za-z0-9._-]{1,80}$/;
@@ -23,10 +23,11 @@ const tagText = (v: unknown): string =>
 export async function handleShortsApi(request: Request, env: Env): Promise<Response | null> {
   const m = /^\/api\/episodes\/([^/]+)\/shorts(?:\/(\d{1,2}))?$/.exec(new URL(request.url).pathname);
   if (!m) return null;
-  const denied = await requireEngine(request, env);
-  if (denied) return denied;
+  const me = await requireRunner(request, env);
+  if (me instanceof Response) return me;
   const id = decodeURIComponent(m[1]);
   if (!ID.test(id)) return json({ error: "bad episode id" }, 400);
+  if (me.runner && !(await env.DB.prepare("SELECT 1 FROM episodes WHERE id = ? AND run_by = ?").bind(id, me.runner).first())) return json({ error: "someone else's episode" }, 403);
   if (request.method === "GET" && !m[2]) return json({ shorts: (await env.DB.prepare(`SELECT ${COLS.replace(" cover,", "")} FROM shorts WHERE episode = ? ORDER BY n`).bind(id).all()).results });
   if (request.method !== "POST") return json({ error: "not found" }, 404);
   let b: any;
@@ -68,8 +69,11 @@ export async function handleShortPages(request: Request, env: Env, who = ""): Pr
   const path = new URL(request.url).pathname;
   let m = /^\/episodes\/([^/]+)\/shorts\/(\d{1,2})\/preview\.mp4$/.exec(path);
   if (m && request.method === "GET") return previewFile(request, env, decodeURIComponent(m[1]), Number(m[2]));
+  if ((m = /^\/episodes\/([^/]+)\/shorts\/(\d{1,2})\/cover$/.exec(path)) && request.method === "GET") {
+    return picture((await env.DB.prepare("SELECT cover FROM shorts WHERE episode = ? AND n = ?").bind(decodeURIComponent(m[1]), Number(m[2])).first<{ cover: string }>())?.cover);
+  }
   if (request.method !== "POST") return null;
-  const by = who.startsWith("invite:") ? who.slice(7) : "owner";
+  const by = nameOf(who);
   const t = now();
   const record = (ref: string, act: string, before: string, after: string) =>
     env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('short', ?, ?, ?, ?, ?, ?)").bind(ref, act, before, after, `by ${by}`, t);
@@ -131,19 +135,19 @@ export async function shortsHtml(env: Env, id: string): Promise<string> {
   const waiting = rows.filter((s) => s.status === "awaiting_approval").length;
   const base = `/episodes/${encodeURIComponent(id)}/shorts`;
   const cards = rows.map((s) => {
-    const poster = s.cover ? ` poster="${esc(s.cover)}"` : "";
-    const media = s.has_preview ? `<video controls playsinline preload="none"${poster} src="${base}/${s.n}/preview.mp4"></video>` : s.cover ? `<img src="${esc(s.cover)}" alt="">` : "";
+    const poster = s.cover ? ` poster="${base}/${s.n}/cover"` : "";
+    const media = s.has_preview ? `<video controls playsinline preload="none"${poster} src="${base}/${s.n}/preview.mp4"></video>` : s.cover ? `<img src="${base}/${s.n}/cover" alt="" loading="lazy">` : "";
     const acts = [`<button formaction="${base}/${s.n}/save">Save texts</button>`];
-    if (s.status !== "rejected") acts.push(`<button formaction="${base}/${s.n}/reject" formnovalidate>✗ Reject</button>`);
-    if (s.status !== "approved") acts.unshift(`<button class="go" formaction="${base}/${s.n}/approve">✓ Approve</button>`);
+    if (s.status !== "rejected") acts.push(`<button class="no" formaction="${base}/${s.n}/reject" formnovalidate>Reject</button>`);
+    if (s.status !== "approved") acts.unshift(`<button class="go" formaction="${base}/${s.n}/approve">Approve</button>`);
     return `<div class="card short" id="short-${s.n}"><div>${media}</div><form method="post" action="${base}/${s.n}/save">
       <p><b>Short ${s.n}</b> · ${Math.round(s.seconds)} s <span class="chip ${esc(s.status)}">${esc(STATUS[s.status] ?? s.status)}</span></p>
       ${s.why ? `<small class="muted">${esc(s.why)}</small>` : ""}
       <label>Title<input type="text" name="title" required maxlength="100" value="${esc(s.title)}"></label>
-      <label>Description<textarea name="description" rows="3" maxlength="4000">${esc(s.description)}</textarea></label>
-      <label>Hashtags<input type="text" name="tags" maxlength="300" value="${esc(s.tags)}"></label>
+      <details><summary>Description and hashtags</summary><label>Description<textarea name="description" rows="3" maxlength="4000">${esc(s.description)}</textarea></label>
+      <label>Hashtags<input type="text" name="tags" maxlength="300" value="${esc(s.tags)}"></label></details>
       <div class="row">${acts.join("")}</div></form></div>`;
   }).join("");
-  const all = waiting > 1 ? `<form method="post" action="${base}/approve-all" class="center"><button class="go">✓ Approve all ${waiting}</button></form>` : "";
-  return `<h2 id="shorts">Shorts</h2>${all}${cards}<p class="muted center">Previews are small copies; the full-quality files are on the PC.</p>`;
+  const all = waiting > 1 ? `<form method="post" action="${base}/approve-all" class="row" style="margin-bottom:14px"><button class="go">Approve all ${waiting}</button></form>` : "";
+  return `<h2 id="shorts">Shorts</h2>${all}${cards}<p class="muted center">These are small previews. YouTube gets the full quality.</p>`;
 }

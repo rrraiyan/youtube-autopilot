@@ -57,7 +57,9 @@ describe("team invite links", () => {
   it("collaborators cannot manage the team", async () => {
     const { link } = await invite("C");
     const c = cookieOf(await call(new Request(link)));
-    expect((await call(new Request(`${O}/team`, { headers: { Cookie: c } }))).status).toBe(403);
+    const own = await call(new Request(`${O}/team`, { headers: { Cookie: c } }));
+    expect(await own.text()).not.toContain("/team/invite"); // only their own engine, not the team
+    for (const p of ["invite", "revoke"]) expect((await call(new Request(`${O}/team/${p}`, { method: "POST", headers: { Cookie: c, Origin: O }, body: new URLSearchParams({ name: "X", id: "1" }) }))).status).toBe(403);
   });
 
   it("invites stay off without a session secret", async () => {

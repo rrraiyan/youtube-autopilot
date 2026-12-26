@@ -137,7 +137,9 @@ describe("videos", () => {
 
   it("video_being_made_shows_its_step", async () => {
     const id = await addVideo("making", { files: [], meta: { progress: "Script: writing <x>" } });
-    expect((await get(`/videos/${id}`)).text).toContain("Script: writing &lt;x&gt;");
+    const { text } = await get(`/videos/${id}`);
+    expect(text).toContain("Writing the script.");
+    expect(text).toContain('data-poll="10"');
   });
 
   it("reject_requires_note_and_deletes_files", async () => {

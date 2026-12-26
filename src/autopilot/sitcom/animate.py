@@ -109,7 +109,7 @@ class Animator:
         self.shape = "vertical" if size[1] > size[0] else "landscape"
         if "staging" not in ep:  # shows other than the Bangla comedy: nobody hand-writes staging
             from autopilot.shows.paint import auto_staging
-            ep["staging"] = auto_staging(ep, places)
+            ep["staging"] = auto_staging(ep, places, cast)
         self.staging = ep["staging"]
         self.show_dir = places.parent
         self._figures = {}

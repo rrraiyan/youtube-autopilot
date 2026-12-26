@@ -186,14 +186,15 @@ def paint_place(p: Painter, show_dir: Path, name: str, description: str, look: s
     return path
 
 
-def auto_staging(ep: dict, places: Path) -> dict:
+def auto_staging(ep: dict, places: Path, cast: dict | None = None) -> dict:
     """Who stands where, when no one wrote it: every speaker of a scene is there from the start, spread across the room."""
     from autopilot.sitcom.stage import HEIGHT, load_place
+    from autopilot.sitcom.voices import character
     scenes = []
     for sc in ep.get("scenes", []):
         who = []
         for ln in sc.get("lines", []):
-            k = str(ln.get("who", "")).split()[0].lower()
+            k = character(cast, ln["who"]) if cast else str(ln.get("who", "")).split()[0].lower()  # "Shahana" stands as ammu
             if k and k not in who:
                 who.append(k)
         width = load_place(places / f"{sc['place']}.jpg").width

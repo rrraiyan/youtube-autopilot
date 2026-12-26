@@ -12,11 +12,14 @@ def line(who="Tahsin", text="আম্মু, কাল আমার office এ 
     return {"who": who, "text": text, "expression": "worried", "pose": "stop", "camera": "pan", **kw}
 
 
-def episode(n_lines=40, **kw):
+def episode(n_lines=17, **kw):
     ln = line(text="আম্মু কাল আমার office এ একটা বড় meeting আছে বুঝছো")  # 9 words
     return {"title": "রিশতা vs Meeting", "logline": "A rishta lands on presentation day.", "flags": [],
-            "scenes": [{"place": "family flat", "lines": [dict(ln) for _ in range(n_lines)]}],
+            "scenes": [{"place": "bedroom", "start": ["Tahsin"], "lines": [dict(ln, pause=1, reactions={"Tahsin": "sad"}), *(dict(ln) for _ in range(n_lines - 1))]}],
             "reels": [{"from_line": 0, "to_line": 5, "why": "own hook"}], **kw}
+
+
+COMEDY = wr.profile_for(None)
 
 
 class FakeLLM:
@@ -31,7 +34,7 @@ class FakeLLM:
 
 
 def verdict(score, v="pass", **kw):
-    return {"score": score, "verdict": v, "notes": [] if v == "pass" else ["weak ending"], "fixes": [], "best": "x", **kw}
+    return {"score": score, "verdict": v, "notes": [] if v == "pass" else ["weak ending"], "fixes": [], "best": "x", "retell": "He has a meeting.", **kw}
 
 
 def test_cast_names_include_nicknames():
@@ -41,7 +44,7 @@ def test_cast_names_include_nicknames():
 
 
 def test_good_episode_passes_free_checks():
-    assert wr.validate(episode(), ["Tahsin"]) == []
+    assert wr.validate(episode(), ["Tahsin"], COMEDY) == []
 
 
 @pytest.mark.parametrize("change, problem", [
@@ -59,8 +62,8 @@ def test_bad_lines_are_caught(change, problem):
 def test_mostly_bangla_but_english_lines_allowed():
     ep = episode()
     ep["scenes"][0]["lines"][0]["text"] = "Synergy is the key, Tahsin!"
-    assert wr.validate(ep, ["Tahsin"]) == []
-    for ln in ep["scenes"][0]["lines"][:20]:
+    assert wr.validate(ep, ["Tahsin"], COMEDY) == []
+    for ln in ep["scenes"][0]["lines"][:10]:
         ln["text"] = "this whole line is in English now ok"
     assert any("Bangla script" in p for p in wr.validate(ep, ["Tahsin"]))
 
@@ -153,12 +156,11 @@ def test_a_script_may_only_use_people_and_places_the_show_can_draw():
 
 def test_the_writer_is_told_who_and_where_and_a_wrong_draft_goes_back():
     bad, good = episode(), episode()
-    good["scenes"][0]["place"] = "bedroom"
     bad["scenes"][0]["lines"][0]["who"] = "Nabila"
     writer = FakeLLM([bad, good])
     judges = FakeLLM([verdict(9, needs_owner_signoff=False, reasons=[]) for _ in wr.JUDGES])
     history = wr.run_room(writer, judges, BIBLE.read_text(encoding="utf-8"), "an idea", profile={**wr.profile_for(None), "able": ABLE})
-    assert history[-1].script["scenes"][0]["place"] == "bedroom"
+    assert history[-1].script["scenes"][0]["lines"][0]["who"] == "Tahsin"
     assert "Only these characters can speak or appear: Tahsin, Ammu, Samira, Abbu, Mahmud" in writer.prompts[0]
     assert "'Nabila' has no drawing or voice" in writer.prompts[1]
 
@@ -168,3 +170,85 @@ def test_painted_shows_get_their_places_painted_so_only_the_cast_is_limited(tmp_
     (tmp_path / "places" / "hut.jpg").write_bytes(b"x")
     assert wr.can_show(tmp_path, "painted") == {}
     assert wr.can_show(tmp_path, "rig") == {"places": ["hut"]}
+
+
+SAMPLE = json.loads((BIBLE.parent / "episodes" / "ep02.json").read_text(encoding="utf-8"))
+SHOW = {**COMEDY, "able": ABLE}
+
+
+def broken(line, **change):
+    ep = json.loads(json.dumps(SAMPLE))
+    wr.lines(ep)[line].update(change)
+    return wr.validate(ep, wr.cast_names(BIBLE.read_text(encoding="utf-8")), SHOW)
+
+
+def test_the_approved_sample_passes_every_free_check():
+    assert broken(0) == []
+
+
+@pytest.mark.parametrize("line, change, problem", [
+    (0, dict(enter=["Ammu"]), "kept from Ammu, who is standing in the room"),  # the fault of the first cloud episode
+    (2, dict(enter=[]), "Abbu speaks but is not in the room"),
+    (6, dict(offscreen=False), "Ammu speaks but is not in the room"),
+    (8, dict(offscreen=True), "voice cannot come from outside"),
+    (6, dict(reactions={"Ammu": "angry"}), "reacts but is not in the room"),
+    (6, dict(reactions={}), "a pause needs"),
+    (6, dict(pause=9), "pause must be"),
+    (6, dict(sound="explosion"), "sound"),
+    (1, dict(show={"phone": {"from": "Ammu", "text": "এক " * 20}}), "1 to 12 words"),
+    (1, dict(show={"car": 1}), "one \"phone\" or one \"money\""),
+    (3, dict(exit=["Mahmud sir"]), "leaves but was not in the room"),
+    (3, dict(enter="Ammu"), "must be a list of names"),
+])
+def test_staging_that_does_not_fit_the_words_is_caught(line, change, problem):
+    assert any(problem in p for p in broken(line, **change)), broken(line, **change)
+
+
+def test_one_situation_has_a_size():
+    ep = episode(n_lines=40)
+    ep["scenes"][0]["lines"][0].update(pause=0, reactions={})
+    problems = " ".join(wr.validate(ep, ["Tahsin"], COMEDY))
+    assert "40 lines" in problems and "spoken words" in problems and "no pause anywhere" in problems
+
+
+def test_the_first_time_viewer_sees_only_what_a_viewer_sees_and_the_plot_judge_hears_the_retelling():
+    llm = FakeLLM([verdict(9, retell="A son hides money.")] + [verdict(9)] * (len(wr.JUDGES) - 1))
+    wr.judge(llm, "THE-BIBLE", SAMPLE, SHOW)
+    viewer, plot = llm.prompts[:2]
+    assert "THE-BIBLE" not in viewer and SAMPLE["logline"] not in viewer and "kept from" not in viewer
+    assert "[Abbu comes in]" in viewer and "heard from outside the room" in viewer
+    assert "A son hides money." in plot and SAMPLE["logline"] in plot and "kept from Ammu" in plot
+
+
+def test_a_viewer_who_does_not_retell_is_asked_again():
+    llm = FakeLLM([verdict(9, retell=""), verdict(9)] + [verdict(9)] * (len(wr.JUDGES) - 1))
+    wr.judge(llm, "B", SAMPLE, SHOW)
+    assert "retell is missing" in llm.prompts[1]
+
+
+def test_a_saved_script_is_made_as_it_is_when_its_title_is_the_idea(tmp_path, monkeypatch):
+    from unicodedata import normalize
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    monkeypatch.setattr(wr, "ask_json", lambda *a, **k: pytest.fail("no model may be asked"))
+    idea = " " + normalize("NFD", SAMPLE["title"]) + "\n"
+    assert wr.main(["write", "--bible", str(BIBLE), "--brief", idea, "--out", str(tmp_path), "--name", "script"]) == 0
+    assert json.loads((tmp_path / "script.json").read_text(encoding="utf-8")) == SAMPLE
+    assert "not asked" in (tmp_path / "script.md").read_text(encoding="utf-8")
+    assert wr.saved_script(BIBLE.parent, SAMPLE["title"] + " again") is None and wr.saved_script(BIBLE.parent, "") is None
+
+
+def test_the_approved_episode_is_the_standard_for_writer_and_ear_but_not_for_the_first_time_viewer():
+    example = wr.examples(BIBLE.parent)
+    assert SAMPLE["title"] in example and example.count("TITLE:") == 1  # ep01 is not marked approved
+    writer, judges = FakeLLM([episode()]), FakeLLM([verdict(9)] * len(wr.JUDGES))
+    wr.judge(judges, "B", episode(), {**COMEDY, "example": example})
+    seen = {name: SAMPLE["title"] in p for name, p in zip(wr.JUDGES, judges.prompts)}
+    assert seen["humour"] and seen["bangla_ear"] and not seen["viewer"]
+    wr.run_room(writer, FakeLLM([verdict(9)] * len(wr.JUDGES)), BIBLE.read_text(encoding="utf-8"), "an idea", profile={**COMEDY, "example": example})
+    assert SAMPLE["title"] in writer.prompts[0] and "Never reuse its situation" in writer.prompts[0]
+
+
+def test_a_worse_rewrite_does_not_replace_a_better_draft():
+    good, bad = wr.Round({"title": "first"}, {"a": verdict(9), "b": verdict(7, "fix")}), wr.Round({"title": "second"}, {"a": verdict(7, "fix"), "b": verdict(7, "fix")})
+    assert wr.best([good, bad]) is good and wr.best([bad, good]) is good
+    assert wr.report([good, bad], "x").startswith("# first")

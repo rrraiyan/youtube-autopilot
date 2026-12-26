@@ -64,7 +64,7 @@ def numbered(ep: dict) -> str:
     for sc in ep["scenes"]:
         out.append(f"\n[{sc.get('place')}]")
         for ln in sc["lines"]:
-            out.append(f"{i}. {ln['who']} ({ln.get('expression')}): {ln['text']}")
+            out.append(f"{i}. {ln['who']} ({ln.get('expression')}{', calling from outside the room' if ln.get('offscreen') else ''}): {ln['text']}")
             i += 1
     return "\n".join(out)
 

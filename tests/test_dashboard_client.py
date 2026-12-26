@@ -195,6 +195,7 @@ def test_watch_asks_for_ideas_once_per_half_hour():
 def test_a_run_lock_is_seen_from_another_process_and_freed_when_it_ends(tmp_path):
     import subprocess
     import sys
+    import time
     from autopilot import alive
     m = tmp_path / "out" / ".running"
     child = subprocess.Popen([sys.executable, "-c", "import sys,time; from autopilot import alive; alive.hold(sys.argv[1]); "
@@ -203,6 +204,10 @@ def test_a_run_lock_is_seen_from_another_process_and_freed_when_it_ends(tmp_path
     assert alive.is_held(m) and not alive.hold(m)
     child.kill()
     child.wait()
+    for _ in range(50):  # Windows: the .venv's python is a launcher, and the real process ends a moment after it
+        if not alive.is_held(m):
+            break
+        time.sleep(0.1)
     assert not alive.is_held(m) and alive.hold(m)
     alive.release(m)
 

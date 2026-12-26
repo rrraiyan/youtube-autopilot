@@ -278,3 +278,76 @@ def test_a_script_without_staging_can_be_drawn_for_the_bangla_comedy():
     cast = json.loads((show / "cast.json").read_text(encoding="utf-8"))
     ep = {"scenes": [{"place": "bedroom", "lines": [{"who": "Tahsin"}, {"who": "Shahana"}, {"who": "Mahmud sir"}]}]}
     assert auto_staging(ep, show / "places", cast)["scenes"][0]["start"] == ["tahsin", "ammu", "mahmud"]
+
+
+SAMPLE = json.loads((ROOT / "episodes" / "ep02.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def played(tmp_path_factory):
+    """The sample with a silent-but-timed recording: half a second a line."""
+    import numpy as np
+    tmp = tmp_path_factory.mktemp("ep02")
+    lines, wavs = animate.load_lines(SAMPLE, CAST), []
+    for ln in lines:
+        wavs.append(tmp / f"{ln.n}.wav")
+        write_wav(wavs[-1])
+    loud = animate.join_voices(lines, wavs, tmp / "all.wav")
+    with wave.open(str(tmp / "all.wav")) as f:
+        pcm = np.frombuffer(f.readframes(f.getnframes()), np.int16)
+    return animate.Animator(json.loads(json.dumps(SAMPLE)), CAST, ROOT / "places", lines, loud, (480, 270)), loud, pcm
+
+
+def test_ammu_is_only_in_the_room_when_the_story_says_so(played):
+    a, lines = played[0], played[0].lines
+    here = lambda n, after=False: set(animate.present(a.staging, 0, n, lines, after))  # noqa: E731
+    assert here(0) == {"tahsin", "samira"} and here(2) == {"tahsin", "samira", "abbu"}
+    assert not any("ammu" in here(n) for n in range(8)) and "ammu" in here(8) and "ammu" in here(13)
+    assert "ammu" not in here(13, after=True) and "ammu" not in here(15)
+
+
+def test_someone_can_leave_and_come_back():
+    lines = [animate.Line(i, "a", 0, "neutral", "down", "wide", "x") for i in range(4)]
+    st = {"scenes": [{"start": ["a", "b"], "exit": {"0": ["b"]}, "enter": {"2": ["b"]}}]}
+    assert [("b" in animate.present(st, 0, n, lines)) for n in range(4)] == [True, False, True, True]
+
+
+def test_listeners_react_after_the_line_and_then_settle(played):
+    lines = played[0].lines
+    assert animate.last_look(lines, "samira", 6)[0] == "smug"  # she has just spoken; the shout is still being heard
+    assert animate.last_look(lines, "samira", 6, heard=True)[0] == "shocked"
+    assert animate.last_look(lines, "samira", 8)[0] == "shocked"
+    assert animate.last_look(lines, "samira", 9)[0] == "neutral"  # no frozen face for the rest of the scene
+    raised = [animate.Line(i, "a" if i == 0 else "b", 0, "angry", "up", "pan", "x") for i in range(4)]
+    assert [animate.last_look(raised, "a", n)[2] for n in (1, 2, 3)] == ["up", "down", "down"]
+
+
+def test_pauses_hold_the_picture_and_sounds_leave_the_mouths_alone(played):
+    import numpy as np
+    a, loud, pcm = played
+    shout, note = a.lines[6], a.lines[10]
+    assert a.lines[7].start == pytest.approx(shout.end + animate.GAP + 1.5)
+    assert loud.max() == 0 and np.abs(pcm).max() > 2000  # the voices are silent here, so what is heard is the door and the sting
+    assert a.frame(round((note.end + 1) * animate.FPS)).tobytes() == a.insert(10).tobytes()
+    assert a.camera(shout.end + 0.5)[2] > 1500  # everyone in the room
+    assert a.camera(a.lines[9].end + 0.5)[2] < 1100  # one face reacts: go to it
+
+
+def test_a_phone_message_stays_long_enough_to_read_and_is_drawn_with_the_captions():
+    from autopilot import captions
+    from autopilot.sitcom import stage
+    assert animate.pause_of({"show": {"phone": {"from": "Ammu", "text": "এক দুই তিন চার"}}}) == pytest.approx(2.6)
+    assert animate.pause_of({"pause": 1}) == 1 and animate.pause_of({}) == 0
+    ass = captions.with_message(captions.karaoke_ass([], 0, 5), "Ammu", "তাড়াতাড়ি আয়", stage.phone_boxes((1920, 1080)), 1, 3)
+    assert ass.count("Style: Message") == 1 and "0:00:01.00,0:00:03.00,Message" in ass and "তাড়াতাড়ি আয়" in ass
+
+
+@pytest.mark.parametrize("name", ["door", "ding", "sting", "boing", "crickets"])
+def test_every_sound_the_writers_may_ask_for_exists(name):
+    import numpy as np
+
+    from autopilot import writers_room
+    from autopilot.sitcom import sounds
+    x = sounds.make(name, 24000)
+    assert 0.05 < np.abs(x).max() <= 1 and abs(x[-1]) < 0.1
+    assert set(writers_room.SOUNDS) <= {"door", "ding", "sting", "boing", "crickets"}

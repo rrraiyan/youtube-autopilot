@@ -12,6 +12,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from autopilot import calllog, trace
+
 MIN_RATIO = 0.85  # below this the voice skipped, repeated or added words: the recording is not trusted
 # this many words in a row that the script does not have are the voice's own invention. A whole script's ratio hides them: on 23 Dec a
 # Gemini voice added 86 words (35 s) between two reels of the test run and the ratio still passed. The most an honest recording
@@ -87,11 +89,15 @@ def transcribe(path: Path) -> list[Word]:
     if key:
         for attempt in (1, 2):
             try:
+                started, since = calllog.timed()
                 words = transcribe_groq(path, key)
+                trace.ai("Hear when each word is spoken", "groq", GROQ_MODEL, started, since(), bool(words), f"[the recording {path.name}]",
+                         " ".join(w.text for w in words))
                 if words:
                     return words
                 break
             except Exception as e:
+                trace.ai("Hear when each word is spoken", "groq", GROQ_MODEL, started, since(), False, f"[the recording {path.name}]", error=type(e).__name__)
                 print(f"Groq alignment failed ({type(e).__name__}){'; trying once more' if attempt == 1 else '; using local Whisper.'}")
     if "m" not in _model:
         try:
@@ -103,8 +109,12 @@ def transcribe(path: Path) -> list[Word]:
                 f"cannot find where each sentence is spoken: {'Groq failed and ' if key else 'no Groq key and '}the local Whisper model "
                 f"({WHISPER_MODEL}) could not load ({type(e).__name__}: {str(e)[:150]}). This is not the voice's fault"
             ) from e
+    started, since = calllog.timed()
     segments, _ = _model["m"].transcribe(str(path), word_timestamps=True, language="en", beam_size=1)
-    return [Word(w.word.strip(), float(w.start), float(w.end)) for seg in segments for w in (seg.words or []) if w.word.strip()]
+    out = [Word(w.word.strip(), float(w.start), float(w.end)) for seg in segments for w in (seg.words or []) if w.word.strip()]
+    trace.ai("Hear when each word is spoken", "local", f"whisper {WHISPER_MODEL}", started, since(), bool(out), f"[the recording {path.name}]",
+             " ".join(w.text for w in out))
+    return out
 
 
 def _match_compounds(a: list[str], b: list[str], heard: list[Word], times: list, script: tuple[int, int], said: tuple[int, int]) -> None:

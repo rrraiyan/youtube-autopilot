@@ -24,7 +24,7 @@ import httpx
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-from autopilot import usage
+from autopilot import calllog, trace, usage
 
 MODEL = "@cf/black-forest-labs/flux-2-klein-4b"
 URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/" + MODEL
@@ -55,6 +55,17 @@ class Painter:
         self.calls = 0
 
     def paint(self, prompt: str, width: int, height: int, seed: int, refs: list[bytes] = ()) -> bytes:
+        started, since = calllog.timed()
+        asked = prompt + (f"\n[with {len(refs)} picture(s) to follow]" if refs else "")
+        try:
+            out = self._paint(prompt, width, height, seed, refs)
+        except Exception as e:
+            trace.ai("Paint a picture", "cloudflare", "flux-2-klein-4b", started, since(), False, asked, error=f"{type(e).__name__}: {e}")
+            raise
+        trace.ai("Paint a picture", "cloudflare", "flux-2-klein-4b", started, since(), True, asked, "[a picture]")
+        return out
+
+    def _paint(self, prompt: str, width: int, height: int, seed: int, refs: list[bytes] = ()) -> bytes:
         if not (self.account and self.token):
             raise PaintError("CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_AI_TOKEN are not set")
         files = {f"input_image_{i}": (f"ref{i}.jpg", b, "image/jpeg") for i, b in enumerate(refs)}

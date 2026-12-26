@@ -3,6 +3,7 @@
 // and sends back small preview pictures. Explainers are Raiyan's and stay on his pages.
 import { Activity, activityOf, answer, commentText, isQuestion, noteStatement, panel, reached, SHOW_STEPS, talk, Where } from "./activity";
 import { Env, now } from "./db";
+import { logPanel } from "./log";
 import { ART, artOf, engineNote, engineWords, EpisodeRow, pcStatus, runCard } from "./episodes";
 import { forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
 import { queueEpisode } from "./studio";
@@ -226,6 +227,7 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
     <h2>Cast</h2>${live("cast", cast ? `<div class="gallery">${cast}</div>` : `<p class="muted">Pictures appear when the cast is painted.</p>`)}${s.characters ? `<details><summary>Character notes</summary><p class="pre">${esc(s.characters)}</p></details>` : ""}
     ${places ? `<h2>Places</h2><div class="gallery wide">${places}</div>` : ""}
     ${ready ? conversation : ""}
+    ${await logPanel(env, `s:${slug}`, !ready)}
     <h2>Posting</h2>${projectStrip(s)}`, { msg, heading: false, poll: !ready && s.status !== "failed" ? 8 : (eps.results as any[]).some((e) => ["queued", "running", "waiting"].includes(e.status)) ? 10 : undefined, back: ["/projects", "Shows"] });
 }
 

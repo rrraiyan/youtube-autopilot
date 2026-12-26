@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
+from autopilot import choices, trace
 from autopilot.engine.api import Api
 from autopilot.package import slugify
 
@@ -127,6 +128,13 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
     topic = choose_topic(state, topic_id)
     if topic is None:
         return "No topic chosen for this week"
+    trace.start(f"t:{topic['id']}")  # the maker, a process of its own, logs to this topic
+    # the Claude sign-in here is the owner's: it writes only the explainers the owner asked for
+    if topic.get("asked_by") == "":
+        os.environ.pop(choices.NO_CLAUDE, None)
+    else:
+        os.environ[choices.NO_CLAUDE] = "1"
+        os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
     video = api.new_video(topic["id"], topic["profile"])
     started = now()
     try:

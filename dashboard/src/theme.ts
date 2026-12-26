@@ -16,7 +16,7 @@ export const emblem = (size = 34): string =>
 const PATHS: Record<string, string> = {
   home: "M4 11l8-7 8 7v9h-5v-6H9v6H4z", shows: "M4 7h16v13H4zM8 3l4 4 4-4", add: "M12 5v14M5 12h14", calendar: "M4 6h16v14H4zM4 10h16M8 3v5M16 3v5",
   results: "M4 20h16M7 16v-5M12 16V5M17 16V9", library: "M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z", topics: "M9 18h6M10 21h4M12 3a6 6 0 0 0-3 11v1h6v-1a6 6 0 0 0-3-11z",
-  replies: "M4 5h16v11H10l-5 4v-4H4z", team: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-4 3-6 6-6s6 2 6 6M16 4.5a3.5 3.5 0 0 1 0 6M18 14.5c2 .8 3 2.7 3 5.5", settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5",
+  replies: "M4 5h16v11H10l-5 4v-4H4z", team: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-4 3-6 6-6s6 2 6 6M16 4.5a3.5 3.5 0 0 1 0 6M18 14.5c2 .8 3 2.7 3 5.5", ais: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z", settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5",
   play: "M8 5v14l11-7z", menu: "M4 7h16M4 12h16M4 17h16",
 };
 export const icon = (name: string, fill = false): string =>
@@ -111,6 +111,10 @@ meter{width:100%;height:12px}.foot{margin-top:48px;color:var(--soft);font-size:1
 .say{display:flex;gap:10px;margin:0 0 14px;max-width:min(560px,92%)}.say p{margin:0 0 3px;padding:10px 14px;border-radius:4px 16px 16px;background:var(--tint);white-space:pre-wrap;overflow-wrap:anywhere}.say .emblem{flex:none;margin-top:6px}
 .say.me{display:block;margin-left:auto;width:fit-content;text-align:right}.say.me p{text-align:left;border-radius:16px 16px 4px;background:var(--sun);color:#17130c}.say.step p{padding:0;background:none;font-weight:600}.say.step{padding-left:14px;border-left:3px solid var(--green)}
 .talk form{border-top:1px solid var(--line);padding-top:12px}.talk textarea{min-height:3.4em;margin:0}.talk form>button{margin-top:10px}button:disabled{opacity:.55;cursor:default}
+.ais .ai{display:block;padding:14px 0;margin:0;border-bottom:1px solid var(--line);font-weight:400}.ais .ai:last-child{border:0}.ais b{display:block}.ais small{display:block}.ais p{margin:8px 0 0}
+.log{list-style:none;margin:0 0 14px;padding:0}.log li{border-bottom:1px solid var(--line)}.log li:last-child{border:0}.log .head{padding:16px 0 6px;font-weight:700;border:0}.log a{display:flex;gap:10px;align-items:baseline;padding:11px 0;color:inherit;text-decoration:none}
+.log time{flex:none;width:42px;font-size:13px;color:var(--soft);font-variant-numeric:tabular-nums}.log .dot{flex:none;width:10px;height:10px;border-radius:50%;background:var(--line)}.log .dot.ok{background:var(--green)}.log .dot.bad{background:var(--red)}.log .dot.now,.log .dot.switch{background:var(--sun);box-shadow:0 0 0 1px var(--ink)}
+.log .what{flex:1;min-width:0;overflow-wrap:anywhere}.log b{font-weight:600}.log small{display:block}.log em{flex:none;font-style:normal;font-size:13px;font-weight:650}.log em.bad,.tally .bad{color:var(--red)}.tally{list-style:none;margin:0 0 8px;padding:0}.tally li{padding:3px 0}pre.full{max-height:none}
 .gate{max-width:420px;margin:7vh auto 0;padding:0 16px}.gate .hero{padding:34px 26px 66px}.gate form{margin-top:22px}
 @media(min-width:620px){.grid{grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}.short{grid-template-columns:200px minmax(0,1fr)}.pick.three{grid-template-columns:repeat(3,minmax(0,1fr))}.flow a{font-size:15px;padding:16px 8px}.flow b{font-size:32px}.hero{padding:34px 34px 66px}}
 @media(min-width:960px){body{padding-left:236px}.top,.tabs{display:none}.side{display:flex;flex-direction:column;position:fixed;left:0;top:0;bottom:0;width:236px;overflow:auto;padding:22px 14px;border-right:1px solid var(--line);background:var(--card)}
@@ -119,7 +123,7 @@ meter{width:100%;height:12px}.foot{margin-top:48px;color:var(--soft);font-size:1
 `;
 
 const MAIN: [string, string, string][] = [["/", "Home", "home"], ["/projects", "Shows", "shows"], ["/new", "Create", "add"], ["/calendar", "Schedule", "calendar"], ["/results", "Results", "results"]];
-const MORE: [string, string, string][] = [["/library", "Library", "library"], ["/topics", "Explainer topics", "topics"], ["/comments", "YouTube replies", "replies"], ["/channels", "YouTube channels", "play"], ["/team", "Team", "team"], ["/settings", "Settings", "settings"]];
+const MORE: [string, string, string][] = [["/library", "Library", "library"], ["/topics", "Explainer topics", "topics"], ["/comments", "YouTube replies", "replies"], ["/channels", "YouTube channels", "play"], ["/ais", "AIs", "ais"], ["/team", "Team", "team"], ["/settings", "Settings", "settings"]];
 const LIBRARY = ["/library", "/episodes", "/videos"];
 
 /** The menus: tabs and a "More" sheet on phones, a side menu on wide screens. `path` marks the current section. */

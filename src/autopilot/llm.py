@@ -4,7 +4,7 @@ from typing import Callable, Protocol
 
 import httpx
 
-from autopilot import calllog
+from autopilot import calllog, trace
 
 URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 WAITS = (5, 15)  # at most two retries of a busy (429 per minute) or failing (5xx) model
@@ -24,8 +24,16 @@ def _daily_quota_used_up(r: httpx.Response) -> bool:
     return daily and not minute
 
 
+def _body(r) -> str:
+    try:
+        return r.text
+    except Exception:
+        return ""
+
+
 def ask_model(*, name: str, provider: str, model: str, role: str, send: Callable[[], httpx.Response],
-              parse: Callable[[httpx.Response], str], waits: tuple[float, ...], sleep, on_call: Callable[[], None] | None = None) -> str:
+              parse: Callable[[httpx.Response], str], waits: tuple[float, ...], sleep, on_call: Callable[[], None] | None = None,
+              asked: str = "") -> str:
     """One model request with every attempt written to the call log.
 
     A timeout or a network error raises at once (waiting on the same model would only stall the run; a Fallback moves on to the
@@ -34,9 +42,12 @@ def ask_model(*, name: str, provider: str, model: str, role: str, send: Callable
         if on_call:
             on_call()
         started, since = calllog.timed()
+        uid = trace.begin(role, provider, model, started)
 
-        def rec(outcome, detail="", retry_in=None):
+        def rec(outcome, detail="", retry_in=None, answered="", body=""):
             calllog.LOG.record(role, provider, model, started, since(), outcome, attempt, detail, retry_in)
+            trace.ai(role, provider, model, started, since(), outcome == "ok", asked, answered,
+                     "" if outcome == "ok" else f"{detail or outcome}\n{body[:2000]}".strip(), uid=uid)
 
         try:
             r = send()
@@ -49,25 +60,25 @@ def ask_model(*, name: str, provider: str, model: str, role: str, send: Callable
             raise
         code = r.status_code
         if code == 429 and _daily_quota_used_up(r):
-            rec("429 daily quota")
+            rec("429 daily quota", body=_body(r))
             raise RuntimeError(f"{name} request failed with status 429: the daily quota is used up")
         if code == 429 or code >= 500:
             outcome = "429 per-minute" if code == 429 else f"5xx {code}"
             if wait is None:
-                rec(outcome)
+                rec(outcome, body=_body(r))
                 raise RuntimeError(f"{name} request failed with status {code}")
-            rec(outcome, str(code) if code >= 500 else outcome, retry_in=wait)
+            rec(outcome, str(code) if code >= 500 else outcome, retry_in=wait, body=_body(r))
             sleep(wait)
             continue
         if code >= 300:
-            rec(f"http {code}")
+            rec(f"http {code}", body=_body(r))
             r.raise_for_status()
         try:
             text = parse(r)
         except ValueError:
-            rec("bad reply")
+            rec("bad reply", body=_body(r))
             raise
-        rec("ok")
+        rec("ok", answered=text)
         return text
 
 
@@ -157,6 +168,7 @@ class GeminiLLM:
         return ask_model(
             name="Gemini", provider=self.provider, model=self.model, role="preflight" if preflight else self.role, send=send,
             parse=parse, waits=() if preflight else self._waits, sleep=self._sleep, on_call=None if preflight else self._count,
+            asked="\n".join(p.get("text", "[a picture]") for p in parts),
         )
 
 
@@ -195,6 +207,12 @@ class TryEach:
     def calls(self) -> int:
         return sum(getattr(m, "calls", 0) for m in self.models)
 
+    def _switched(self, m, still, e: Exception) -> None:
+        """Tells the video's log who takes over from `m`. `still` is `m` when it stays in the line, else None."""
+        line = self.models
+        after = line[(line.index(still) + 1) % len(line)] if still in line else line[0]
+        trace.switch(getattr(m, "role", ""), trace.name_of(m), trace.name_of(after), trace.why(e), _why(e))
+
     def _ask(self, how):
         errors, daily = [], []
         for m in list(self.models):
@@ -208,8 +226,10 @@ class TryEach:
                         self.models.remove(m)
                     except ValueError:  # the other thread removed it first
                         pass
+                    self._switched(m, None, e)
                     calllog.LOG.note(f"{getattr(m, 'model', 'model')} left out for the rest of the run: its daily quota is used up")
                 elif m is not self.models[-1]:
+                    self._switched(m, m, e)
                     calllog.LOG.note(f"{getattr(m, 'model', 'model')} failed ({_why(e)}); the next model answers this call")
         # "daily" only when every model that was asked is out for the day: one used-up model among 503s is not the end of the judge
         raise AllModelsFailed("every model failed" + (" (every model's daily quota is used up)" if all(daily) else "") + ": " + "; ".join(errors),
@@ -249,6 +269,7 @@ class Fallback:
                 old, new = _leaf(self.primary), _leaf(self.backup)
                 self._timeouts = self._timeouts + 1 if isinstance(e, TimeoutError) else 0
                 self._failed = _is_daily(e) or self._timeouts >= 2
+                trace.switch(getattr(old, "role", ""), trace.name_of(old), trace.name_of(new), trace.why(e), _why(e))
                 after = "for the rest of the run" if self._failed else "for this call"
                 calllog.LOG.note(
                     f"{getattr(old, 'role', '') or 'model'}: {getattr(old, 'model', type(old).__name__)} failed ({_why(e)}); "

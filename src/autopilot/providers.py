@@ -127,6 +127,7 @@ class OpenAIStyleLLM:
         p = self.provider
         body = {"model": p.model, "messages": [{"role": "user", "content": prompt}],
                 "response_format": {"type": "json_object"}, "temperature": 0.6, **p.extra}
+        body = {k: v for k, v in body.items() if v is not None}  # a None in `extra` takes a field out
         headers = {"Authorization": f"Bearer {self._key}"} if self._key else {}
         timeout = httpx.Timeout(preflight, connect=CONNECT) if preflight else self._timeout
         extra = {"timeout": timeout} if timeout else {}
@@ -144,6 +145,7 @@ class OpenAIStyleLLM:
             name=p.name, provider=p.name, model=p.model, role="preflight" if preflight else self.role,
             send=lambda: self._client.post(f"{p.base_url}/chat/completions", json=body, headers=headers, **extra),
             parse=parse, waits=() if preflight else self._waits, sleep=self._sleep, on_call=None if preflight else self._count,
+            asked=prompt if isinstance(prompt, str) else "\n".join(c.get("text", "[a picture]") for c in prompt),
         )
 
 

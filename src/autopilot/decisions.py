@@ -126,4 +126,5 @@ class GeminiDecision:
             send=lambda: self._client.post(URL, json=body, headers={"x-goog-api-key": self._api_key},
                                            timeout=httpx.Timeout(preflight or self._timeout, connect=CONNECT)),
             parse=parse, waits=() if preflight else self._waits, sleep=self._sleep, on_call=None if preflight else self._count,
+            asked=intro + "".join(f"Picture {n}: [a picture]\n" for n in range(1, len(jpegs) + 1)) + json.dumps(asked, ensure_ascii=False),
         ))

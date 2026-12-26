@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 
 from autopilot.footage import pexels_candidates, pick_clip, pixabay_candidates
-from autopilot import aiimage, archives, calllog, captions, library, music, nasa, relevance
+from autopilot import aiimage, archives, calllog, captions, choices, library, music, nasa, relevance, trace
 from autopilot.images import STILL_SECONDS, _words, pick_image
 from autopilot.images import search as search_images
 from autopilot.maps import map_clip
@@ -18,7 +18,7 @@ from autopilot.models import Clip
 from autopilot.decisions import DECISION_MODEL, GeminiDecision
 from autopilot.judge import PictureJudge
 from autopilot.providers import OPENROUTER_VISION_BACKUP, build_models, check_models, openrouter_vision
-from autopilot.llm import DEFAULT_CHEAP, GeminiLLM, TryEach, _names, tiny_jpeg
+from autopilot.llm import DEFAULT_CHEAP, Fallback, GeminiLLM, TryEach, _leaf, _names, tiny_jpeg
 from autopilot.package import slugify
 from autopilot import pipeline
 from autopilot.pipeline import _direct_sections, _write_reels, load_avoid, load_package, make_video, music_track, render_package, save_directed
@@ -60,7 +60,9 @@ def make_voice(profile: Profile, env=None) -> VoiceSlot:
     """The profile's voice order: its Gemini models (when there is a key), then Kokoro, which is only built if it is needed."""
     env = os.environ if env is None else env
     key = env.get("GEMINI_API_KEY")
-    gemini = [GeminiVoice(key, e, profile.gemini_voice, profile.style_tags) for e in profile.engines if e != "kokoro"] if key else []
+    first = choices.picked("explainer.voice").partition(":")[2]
+    engines = [e for e in dict.fromkeys([first, *profile.engines]) if e and e != "kokoro"]
+    gemini = [GeminiVoice(key, e, profile.gemini_voice, profile.style_tags) for e in engines] if key else []
     kokoro = (lambda: KokoroVoice(profile.kokoro_voice, profile.speed)) if "kokoro" in profile.engines else None
     return VoiceSlot(gemini, kokoro)
 
@@ -194,6 +196,8 @@ def _make_judge(key: str, cheap_names: list[str], env=os.environ, retry_wait: fl
     decision = env.get("GEMINI_DECISION_MODEL", DECISION_MODEL)  # set it empty to judge without the decision model
     models += [GeminiDecision(key, decision)] if decision else []
     models += [m for m in (openrouter_vision(env), openrouter_vision(env, model=OPENROUTER_VISION_BACKUP)) if m is not None]
+    first = choices.picked("explainer.pictures")
+    models.sort(key=lambda m: trace.name_of(m) != first)  # the one chosen on the dashboard leads; the rest keep their order
     alive = []
     for attempt in (1, 2):
         alive = [m for m, ok in zip(models, check_models(models, jpeg=tiny_jpeg())) if ok]
@@ -205,6 +209,8 @@ def _make_judge(key: str, cheap_names: list[str], env=os.environ, retry_wait: fl
     if not alive:
         print("No model answered a picture check, twice")
         return None
+    if first and trace.name_of(alive[0]) != first:
+        trace.switch("judge", first, trace.name_of(alive[0]), "it didn't answer when it was checked")
     only_openrouter = all(getattr(m, "provider", None) is not None and getattr(m.provider, "name", "") == "openrouter" for m in alive)
     later = [m for m in models if m not in alive]
     print(f"Picture judge: {' then '.join(m.model for m in alive)}" + (f"; last, if they answer later: {', '.join(m.model for m in later)}" if later else ""))
@@ -218,6 +224,18 @@ class Kit:
     writer: object
     judge: PictureJudge
     voice: VoiceSlot
+
+
+def _lead(job: str, role: str, usual, env):
+    """The AI chosen on the dashboard in front of the usual ones, which take over call by call when it fails."""
+    ai = choices.picked(job)
+    if not ai:
+        return usual
+    try:
+        return Fallback(choices.text_ai(ai, role, env), usual)
+    except choices.NotConnected as e:
+        trace.switch(role, ai, trace.name_of(_leaf(usual)), "it isn't connected", str(e))
+        return usual
 
 
 def build_kit(profile: Profile, env=None) -> Kit:
@@ -244,6 +262,7 @@ def build_kit(profile: Profile, env=None) -> Kit:
     llm, writer, extra = build_models(env, gemini_cheap, gemini_writer, preflight=True)
     if extra:
         print(f"Other AI providers: {', '.join(extra)}")
+    writer, llm = _lead("explainer.write", "writer", writer, env), _lead("explainer.check", "checks", llm, env)
     judge = _make_judge(key, cheap_names, env)
     if judge is None:
         raise RunStopped("no model could check pictures (the picture judge): the run stops rather than keep pictures unchecked")

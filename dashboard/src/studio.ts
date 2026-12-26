@@ -66,6 +66,7 @@ async function newPage(env: Env, msg: string, kind: string, show: string): Promi
     <label><span class="foryarn">What happens in it?</span><span class="forfact">What should it explain? <small>Topic on the first line, any notes below.</small></span>
     <textarea name="brief" rows="5" required maxlength="2000" placeholder="A sentence or two is enough"></textarea></label>
     <button class="big"><span class="foryarn">Start episode</span><span class="forfact">Start explainer</span></button></form>
+    <p class="muted"><a href="/ais">Choose which AI does each step</a></p>
     ${ideas.results.length ? `<h2>Or pick an episode idea</h2>${ideaCards(ideas.results as any[])}` : ""}`, { msg });
 }
 
@@ -99,6 +100,7 @@ async function start(request: Request, env: Env, who: string): Promise<Response>
       return redirect(`/topics/${there?.id}`, "You already have this one. Here is how it stands.");
     }
     const id = Number(res.meta.last_row_id);
+    await env.DB.prepare("UPDATE topics SET asked_by = ? WHERE id = ?").bind(runnerOf(who), id).run();
     await decide(env, "topic", String(id), "approve", "", title, `started from New by ${by(who)}`);
     const result = await dispatch(env, settings.github_ref, id);
     return redirect(`/topics/${id}`, result.ok ? "Explainer started." : `Explainer saved, first in line. ${result.message}`);

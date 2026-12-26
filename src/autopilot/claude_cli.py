@@ -11,9 +11,14 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from autopilot import calllog, trace
+
 
 class ClaudeError(Exception):
-    pass
+    @property
+    def daily(self) -> bool:
+        """Asking again in this run cannot help: the plan's allowance is used up, or nobody is signed in."""
+        return bool(trace.GONE.search(str(self)))
 
 
 def find_claude() -> str:
@@ -36,12 +41,26 @@ def strip_fences(text: str) -> str:
 
 
 class ClaudeCLI:
-    def __init__(self, model: str = "opus", timeout: float = 900, run=subprocess.run, binary: str | None = None):
+    provider = "claude"
+
+    def __init__(self, model: str = "opus", timeout: float = 900, run=subprocess.run, binary: str | None = None, role: str = ""):
+        self.role = role or "Claude"
         self.model, self.timeout, self._run, self._bin = model, timeout, run, binary
         self.calls = 0
 
     def complete(self, prompt: str) -> str:
         self.calls += 1
+        started, since = calllog.timed()
+        uid = trace.begin(self.role, "claude", self.model, started)
+        try:
+            answer = self._ask(prompt)
+        except Exception as e:
+            trace.ai(self.role, "claude", self.model, started, since(), False, prompt, error=f"{type(e).__name__}: {e}", uid=uid)
+            raise
+        trace.ai(self.role, "claude", self.model, started, since(), True, prompt, answer, uid=uid)
+        return answer
+
+    def _ask(self, prompt: str) -> str:
         args = [self._bin or find_claude(), "-p", "--output-format", "json", "--model", self.model,
                 "--tools", "", "--no-session-persistence"]
         # the prompt goes in on stdin: Bangla text and 10,000+ characters do not survive a Windows command line

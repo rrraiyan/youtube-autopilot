@@ -21,7 +21,7 @@ from autopilot.sitcom import animate
 
 SHORTEST, LONGEST, TAIL = 15, 58, 0.6  # seconds
 HOOK_SECONDS = 3.5
-DRAWING = 2  # raise it when the look of a Short changes, so old ones are drawn again
+DRAWING = 3  # raise it when the look of a Short changes, so old ones are drawn again
 WORKERS = 3  # Shorts drawn at the same time
 PREVIEW_MAX = 1_300_000  # bytes: a small copy the dashboard's database can hold (2 MB a row)
 
@@ -51,12 +51,12 @@ def timed(lines: list, wavs: list[Path]) -> None:
     for ln, w in zip(lines, wavs):
         with wave.open(str(w)) as f:
             ln.start, ln.end = t, t + f.getnframes() / f.getframerate()
-        t = ln.end + animate.GAP
+        t = ln.end + ln.gap
 
 
 def how_many(total: float) -> tuple[int, int]:
     high = max(1, min(5, int(total // 25)))
-    return min(3, high), high
+    return 1 if total <= 100 else min(3, high), high  # a one-situation episode may hold only one moment that stands alone
 
 
 def _texts(x: dict, where: str) -> list[str]:
@@ -82,7 +82,7 @@ def check(answer, lines: list, low: int, high: int) -> list[str]:
         if type(a) is not int or type(b) is not int or not 0 <= a <= b < len(lines):
             p.append(f"short {i} does not point at real lines")
             continue
-        seconds = lines[b].end - lines[a].start
+        seconds = lines[b].end + lines[b].pause - lines[a].start
         if not SHORTEST <= seconds <= LONGEST:
             p.append(f"short {i} lasts {seconds:.0f} s; it must last {SHORTEST} to {LONGEST} s")
         if lines[a].scene != lines[b].scene:
@@ -196,7 +196,7 @@ def main(argv=None, llm=None, dash=None) -> int:
     chosen = choose(llm, show, lines, a.out)
     audio, jobs = a.out / "episode.wav", []
     for n, s in enumerate(chosen["shorts"], 1):
-        start, end = lines[s["from_line"]].start, lines[s["to_line"]].end + TAIL
+        start, end = lines[s["from_line"]].start, lines[s["to_line"]].end + lines[s["to_line"]].pause + TAIL
         video, key = a.out / f"short {n}.mp4", digest(DRAWING, chosen["stamp"], s["from_line"], s["to_line"], s["headline"])
         if video.exists() and s.get("drawn") == key:
             continue

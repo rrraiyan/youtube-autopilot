@@ -109,6 +109,27 @@ def test_auto_staging_spreads_the_speakers(tmp_path):
     assert st["start"] == ["rafi", "mina"] and st["x"]["rafi"] < st["x"]["mina"]
 
 
+def test_auto_staging_lets_people_come_and_go(tmp_path):
+    Image.new("RGB", (3000, 1920)).save(tmp_path / "gate.jpg")
+    ep = {"scenes": [{"place": "gate", "start": ["Rafi"], "lines": [{"who": "Rafi"}, {"who": "Boss", "offscreen": True}, {"who": "Mina", "enter": ["Mina"], "exit": ["Rafi"]}]},
+                     {"place": "gate", "start": ["Mina"], "lines": [{"who": "Mina"}, {"who": "Rafi", "enter": ["Rafi"]}]}]}
+    a, b = paint.auto_staging(ep, tmp_path)["scenes"]
+    assert a["start"] == ["rafi"] and a["enter"] == {"2": ["mina"]} and a["exit"] == {"2": ["rafi"]}
+    assert list(a["x"]) == ["mina", "rafi"] and a["x"]["mina"] < a["x"]["rafi"]  # by the door; a voice from outside gets no spot
+    assert b["enter"] == {"4": ["rafi"]}  # numbered through the whole episode
+
+
+def test_ideas_the_show_cannot_draw_go_back():
+    from autopilot.shows import ideas
+    s, bad = load("series/bangla-comedy"), json.loads(json.dumps(IDEAS))
+    bad["ideas"][1].update(cast=["Tahsin", "Imran"], places=["a café"])
+    size, makeable, able = ideas.limits(s)
+    assert "60 to 90 seconds" in size and "Tahsin, Ammu, Samira, Abbu, Mahmud" in makeable and "bedroom, office" in makeable
+    problems = " ".join(ideas.check(bad, able))
+    assert "'Imran' has no drawing" in problems and "'a café' has no picture" in problems
+    assert ideas.check(IDEAS, able) == []
+
+
 def test_painted_figure_picks_the_face_and_falls_back(tmp_path):
     Image.new("RGBA", (10, 20), (1, 2, 3, 255)).save(tmp_path / "neutral.png")
     Image.new("RGBA", (10, 1000), (9, 9, 9, 255)).save(tmp_path / "scared.png")
@@ -118,7 +139,7 @@ def test_painted_figure_picks_the_face_and_falls_back(tmp_path):
     assert f("scared", talk=1).height > 1000
 
 
-IDEAS = {"ideas": [{"title": f"Idea {i}", "pitch": "Rafi hears the machines again and this time he follows the sound down into the basement.", "why": "the comment"} for i in range(4)]}
+IDEAS = {"ideas": [{"cast": ["Tahsin", "Abbu"], "places": ["bedroom"], "title": f"Idea {i}", "pitch": "Rafi hears the machines again and this time he follows the sound down into the basement.", "why": "the comment"} for i in range(4)]}
 
 
 def test_ideas_use_the_story_so_far_and_the_comments():

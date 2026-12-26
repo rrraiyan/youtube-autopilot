@@ -187,20 +187,27 @@ def paint_place(p: Painter, show_dir: Path, name: str, description: str, look: s
 
 
 def auto_staging(ep: dict, places: Path, cast: dict | None = None) -> dict:
-    """Who stands where, when no one wrote it: every speaker of a scene is there from the start, spread across the room."""
+    """Who stands where, when no one placed them by hand: everyone who is ever in the scene gets a spot, spread across the
+    room, and comes and goes as the script says. An older script without "start" has every speaker there throughout."""
     from autopilot.sitcom.stage import HEIGHT, load_place
     from autopilot.sitcom.voices import character
-    scenes = []
+    key = lambda who: character(cast, who) if cast else str(who).split()[0].lower()  # noqa: E731  ("Shahana" stands as ammu)
+    scenes, n = [], 0
     for sc in ep.get("scenes", []):
-        who = []
+        who, moves = [key(w) for w in sc.get("start", [])], {"enter": {}, "exit": {}}
         for ln in sc.get("lines", []):
-            k = character(cast, ln["who"]) if cast else str(ln.get("who", "")).split()[0].lower()  # "Shahana" stands as ammu
-            if k and k not in who:
-                who.append(k)
+            for move, of in moves.items():
+                if ln.get(move):
+                    of[str(n)] = [key(w) for w in ln[move]]
+            who += [k for k in (moves["enter"].get(str(n), []) if "start" in sc else [key(ln["who"])]) if k not in who]
+            n += 1
         width = load_place(places / f"{sc['place']}.jpg").width
-        xs = {k: round(width * (i + 1) / (len(who) + 1)) for i, k in enumerate(who)}
-        scenes.append({"place": sc["place"], "floor": round(HEIGHT * 0.96), "x": xs, "start": who, "enter": {}, "exit": {}})
-    return {"_note": "automatic: every speaker present from the start, spread evenly", "scenes": scenes}
+        first = len(sc["start"]) if "start" in sc else len(who)
+        spots = who[:first - 1 if first else None:-1] + who[:first]  # who walks in stands on the left, where the bedroom's door is
+        xs = {k: round(width * (i + 1) / (len(spots) + 1)) for i, k in enumerate(spots)}
+        scenes.append({"place": sc["place"], "floor": round(HEIGHT * 0.96), "x": xs,
+                       "start": [key(w) for w in sc["start"]] if "start" in sc else who, **moves})
+    return {"_note": "automatic: from the script's own start, enter and exit, spread evenly", "scenes": scenes}
 
 
 class PaintedFigure:

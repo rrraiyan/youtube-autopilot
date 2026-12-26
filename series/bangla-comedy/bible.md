@@ -1,9 +1,12 @@
 # Series bible: Bangla daily-life comedy (working title, no name yet)
 
 ## Format
-- A 2 to 3 minute episode of dialogue between recurring characters, plus 2 to 3 vertical reels of 30 to 60 seconds cut from it.
+- A 60 to 90 second episode: ONE situation, in one room, told in full. Up to three people carry it, plus at most one who can walk in. 1 to 3 vertical Shorts are cut from it.
 - Still pictures of 2D characters in rickshaw-painting style; the camera pans between speakers and cuts with a zoom on punchlines.
 - Dialogue only, no narrator. Every line is spoken by a character.
+- People come in and leave as the story says. Nobody says a secret in front of the person it is kept from.
+- Trouble happens in the room, in front of the viewer. A message that matters fills the screen as a phone; nobody reads it out.
+- The biggest jokes get a short silence and the faces of the people who heard them.
 
 ## Language
 - Dhaka colloquial Bangla (চলিত, how people in Dhaka actually talk: "করতেসি", "কী অবস্থা", "আচ্ছা শোন"), with the English words middle-class Dhaka people really mix in (office, meeting, deadline, chill, seriously, literally, sorry, plan, boss).
@@ -11,8 +14,10 @@
 - Each character has their own voice. Ammu uses more Bangla and old sayings; Tahsin and friends mix more English; Mahmud sir speaks corporate English, often wrong.
 
 ## Story
+- A stranger who has never seen the show can retell the episode in two sentences.
+- Three steps: set up (who wants what and what is in the way, within 10 to 15 seconds), make it worse, pay it off.
 - One through-line per episode: Tahsin wants one thing, something stands in his way, and the pressure builds to the end.
-- Every scene and every joke pushes him closer to that goal or further from it; a joke that does neither is cut.
+- Every line and every joke pushes him closer to that goal or further from it; a joke that does neither is cut.
 - The ending pays off the goal (he gets it, loses it, or gets it in the worst possible way).
 
 ## Humour
@@ -33,8 +38,10 @@
 - **Zubair "Zubu" (friend):** sells perfume on Facebook; every conversation becomes a sales pitch.
 - **Mahmud sir (office boss):** ends every meeting with a motivational quote he got wrong.
 
+Only Tahsin, Ammu, Abbu, Samira and Mahmud sir have a drawing and a voice so far. The others can be talked about, but not appear, call or be quoted.
+
 ## Places
-The family flat (drawing room, dining table, Tahsin's bedroom), the Gulshan office, a car in traffic, a café, a relative's wedding.
+The family flat (drawing room, dining table, Tahsin's bedroom), the Gulshan office, a car in traffic, a café, a relative's wedding. Only the bedroom and the office have a picture so far.
 
 ## Themes
 Rishta, load-shedding, traffic, office politics, relatives, food delivery, social media, Eid and weddings.

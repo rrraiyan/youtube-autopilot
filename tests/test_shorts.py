@@ -34,7 +34,7 @@ def test_check_catches_bad_picks(bad, word):
 
 def test_check_accepts_good_picks_and_count_follows_length():
     assert shorts.check({"episode": EP, "shorts": [pick(0, 2), pick(3, 5), pick(6, 9)]}, lines(), 3, 5) == []
-    assert shorts.how_many(176) == (3, 5) and shorts.how_many(60) == (2, 2) and shorts.how_many(20) == (1, 1)
+    assert shorts.how_many(176) == (3, 5) and shorts.how_many(60) == (1, 2) and shorts.how_many(75) == (1, 3) and shorts.how_many(20) == (1, 1)
 
 
 def test_timing_matches_the_real_audio(tmp_path):
@@ -45,9 +45,12 @@ def test_timing_matches_the_real_audio(tmp_path):
             f.writeframes(b"\1\1" * int(24000 * s))
         wavs.append(tmp_path / f"{i}.wav")
     a, b = lines(n=3), lines(n=3)
+    for x in (a, b):
+        x[1].pause = 1.5
     animate.join_voices(a, wavs, tmp_path / "all.wav")
     shorts.timed(b, wavs)
     assert [t for x in a for t in (x.start, x.end)] == pytest.approx([t for x in b for t in (x.start, x.end)])
+    assert a[2].start == pytest.approx(1.5 + 2 * animate.GAP + 1.5)
 
 
 class LLM:

@@ -1,0 +1,199 @@
+{
+ "title": "পাঁচশো টাকা",
+ "logline": "Abbu secretly gives Tahsin 500 taka he found behind the almirah to treat his office, but it is the money Ammu had hidden from Abbu, and she takes it back.",
+ "flags": [],
+ "scenes": [
+  {
+   "place": "bedroom",
+   "start": [
+    "Samira",
+    "Tahsin"
+   ],
+   "lines": [
+    {
+     "who": "Tahsin",
+     "text": "আজকে office-এর সবাইরে আমার খাওয়ানোর কথা। আর আমার পকেটে আছে মাত্র বিশ টাকা!",
+     "expression": "worried",
+     "pose": "stop",
+     "camera": "wide"
+    },
+    {
+     "who": "Samira",
+     "text": "বিশ টাকা? বিশ টাকায় তো একজনের চা-ও ঠিকমতো হবে না, ভাইয়া।",
+     "expression": "smug",
+     "pose": "hip",
+     "camera": "pan"
+    },
+    {
+     "who": "Abbu",
+     "text": "আস্তে কথা বল। এই নে, পাঁচশো টাকা। কিন্তু তোর আম্মু যেন কিছুতেই না জানে!",
+     "expression": "worried",
+     "pose": "up",
+     "camera": "pan",
+     "enter": [
+      "Abbu"
+     ],
+     "secret_from": [
+      "Ammu"
+     ],
+     "reactions": {
+      "Tahsin": "shocked",
+      "Samira": "smug"
+     }
+    },
+    {
+     "who": "Tahsin",
+     "text": "আব্বু! তুমি এত টাকা পাইলা কই?",
+     "expression": "shocked",
+     "pose": "stop",
+     "camera": "pan",
+     "secret_from": [
+      "Ammu"
+     ]
+    },
+    {
+     "who": "Abbu",
+     "text": "আলমারির পিছনে পাইসি। মনে হয় আমিই কোনোদিন লুকায় রাখসিলাম, পরে ভুলে গেসি।",
+     "expression": "smug",
+     "pose": "shrug",
+     "camera": "pan",
+     "secret_from": [
+      "Ammu"
+     ]
+    },
+    {
+     "who": "Samira",
+     "text": "আমি কিন্তু সব দেখসি, আব্বু। একশো টাকা দিলে আমি কিছুই দেখি নাই।",
+     "expression": "smug",
+     "pose": "hip",
+     "camera": "pan",
+     "secret_from": [
+      "Ammu"
+     ],
+     "reactions": {
+      "Abbu": "shocked"
+     }
+    },
+    {
+     "who": "Ammu",
+     "text": "এই! দরজা বন্ধ করে তোমরা কী করতেসো?",
+     "expression": "angry",
+     "pose": "down",
+     "camera": "wide",
+     "offscreen": true,
+     "pause": 1.5,
+     "reactions": {
+      "Tahsin": "shocked",
+      "Samira": "shocked",
+      "Abbu": "shocked"
+     },
+     "sound": "sting"
+    },
+    {
+     "who": "Abbu",
+     "text": "কিছু না! ছেলেরে একটু উপদেশ দিতেসি!",
+     "expression": "worried",
+     "pose": "stop",
+     "camera": "pan"
+    },
+    {
+     "who": "Ammu",
+     "text": "উপদেশ দিতে দরজা বন্ধ করা লাগে? তাহসিন, তোর হাতে কী?",
+     "expression": "angry",
+     "pose": "hip",
+     "camera": "pan",
+     "enter": [
+      "Ammu"
+     ],
+     "reactions": {
+      "Tahsin": "worried",
+      "Abbu": "worried"
+     }
+    },
+    {
+     "who": "Tahsin",
+     "text": "হাতে? হাতে... উপদেশ।",
+     "expression": "embarrassed",
+     "pose": "down",
+     "camera": "cut_zoom",
+     "pause": 1.2,
+     "reactions": {
+      "Ammu": "angry"
+     }
+    },
+    {
+     "who": "Ammu",
+     "text": "আচ্ছা। দেখি, উপদেশটা আমার হাতে দে।",
+     "expression": "smug",
+     "pose": "up",
+     "camera": "pan",
+     "show": {
+      "money": 500
+     },
+     "pause": 1.6
+    },
+    {
+     "who": "Ammu",
+     "text": "এই নোট তো আমি চিনি! এইটা আমিই আলমারির পিছনে লুকায় রাখসিলাম।",
+     "expression": "shocked",
+     "pose": "up",
+     "camera": "pan",
+     "reactions": {
+      "Abbu": "shocked",
+      "Tahsin": "shocked"
+     }
+    },
+    {
+     "who": "Abbu",
+     "text": "তুমি? তুমি টাকা লুকাও কার কাছ থেকে?",
+     "expression": "shocked",
+     "pose": "stop",
+     "camera": "pan"
+    },
+    {
+     "who": "Ammu",
+     "text": "তোমার কাছ থেকে!",
+     "expression": "angry",
+     "pose": "up",
+     "camera": "cut_zoom",
+     "exit": [
+      "Ammu"
+     ],
+     "pause": 2.0,
+     "reactions": {
+      "Abbu": "embarrassed",
+      "Tahsin": "shocked",
+      "Samira": "happy"
+     },
+     "sound": "crickets"
+    },
+    {
+     "who": "Tahsin",
+     "text": "আব্বু, এখন আমি কী নিয়ে যাবো?",
+     "expression": "sad",
+     "pose": "shrug",
+     "camera": "pan"
+    },
+    {
+     "who": "Abbu",
+     "text": "এখন? এখন তো খালি উপদেশটাই আছে, বাবা।",
+     "expression": "sad",
+     "pose": "shrug",
+     "camera": "cut_zoom",
+     "pause": 1.2,
+     "reactions": {
+      "Tahsin": "bored",
+      "Samira": "happy"
+     }
+    }
+   ]
+  }
+ ],
+ "reels": [
+  {
+   "from_line": 6,
+   "to_line": 15,
+   "why": "Ammu at the door, the note in the hand, and the reveal"
+  }
+ ]
+}
